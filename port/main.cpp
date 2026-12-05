@@ -494,6 +494,34 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
     ppu_guest_call(opd, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
+/* A fixed-step game timer copies its config's step, 1000000 * vblanks / rate *
+ * scale us (config +0x00, +0x18 / +0x10 / +0x14), every frame: 33.3 ms at the
+ * original 30 FPS (tools/patch_frame_step.py). With the cap lifted, rescale the
+ * copy to the measured flip interval so game speed stays real-time; the scale
+ * (slow motion) is kept. */
+extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
+{
+    static unsigned last_flips;
+    static int64_t last_ns, frame_us;
+    if (!frame_vblanks) return;
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const unsigned flips = cellGcm_flip_request_count();
+    if (flips != last_flips) {
+        if (last_ns) frame_us = (now - last_ns) / 1000 / (int64_t)(flips - last_flips);
+        last_flips = flips;
+        last_ns = now;
+    }
+    const uint32_t vblanks = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x18));
+    const uint32_t rate = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x10));
+    if (!frame_us || vblanks - 1 >= 8 || rate - 1 >= 240) return;
+    /* Bound hitches (loading, a stall) like a 20 FPS frame instead of a jump. */
+    const int64_t real_us = frame_us < 8333 ? 8333 : frame_us > 50000 ? 50000 : frame_us;
+    uint64_t* d = (uint64_t*)(vm_base + delta);
+    const int64_t step = (int64_t)__builtin_bswap64(*d);
+    *d = __builtin_bswap64((uint64_t)(step * real_us * rate / (1000000ll * vblanks)));
+}
+
 static uint32_t guest_entry;
 static std::atomic<bool> guest_finished{false};
 static int guest_result;

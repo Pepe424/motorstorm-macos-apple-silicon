@@ -17,3 +17,4 @@ python3 "$sdk/build_spu_workloads.py" --input "$elf" --lifted port/spu \
 python3 tools/lift_policy.py
 python3 tools/lift_motorstorm_jobs.py
 python3 tools/patch_job_wait.py
+python3 tools/patch_frame_step.py

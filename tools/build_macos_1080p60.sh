@@ -8,6 +8,8 @@ if [ ! -f port/recompiled/ppu_recomp.h ]; then
     sh tools/analyze_game.sh
     python3 tools/lift_motorstorm_audio.py
 fi
+# Real-time game timers once the frame cap is lifted (idempotent).
+python3 tools/patch_frame_step.py
 # BUILD_DIR and EXTRA_FLAGS (C/C++ and link flags) allow PGO/tuning builds.
 build="${BUILD_DIR:-build/game}"
 cmake -S port -B "$build" -G Ninja \

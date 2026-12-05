@@ -13,9 +13,9 @@ EOF
 # 2 = 2560x1440 from the 720p game (GPU cost measured equal to 1080p on an
 # M1 Max); 1.5 = 1920x1080; 3 = 3840x2160.
 export PS3RECOMP_METAL_RES_SCALE="${PS3RECOMP_METAL_RES_SCALE:-2}"
-# The game waits two vblanks per frame (30 FPS). Wait one instead and keep the
-# real 59.94 Hz vblank, so game timing stays real-time. (MOTORSTORM_VBLANK_HZ=119.88
-# without this also allows 60 FPS but doubles vblank-timed game speed.)
+# The game waits two vblanks per frame (30 FPS). Wait one instead, and scale the
+# game's fixed 33.3 ms timer step to the real frame time so game speed stays
+# real-time at any frame rate (port/main.cpp motorstorm_fixed_delta).
 export MOTORSTORM_FRAME_VBLANKS="${MOTORSTORM_FRAME_VBLANKS:-1}"
 # Serve the per-frame auto-exposure readback from the previous frame instead of draining the GPU.
 export RSX_ENGINE_ASYNC_READBACK="${RSX_ENGINE_ASYNC_READBACK:-1}"
