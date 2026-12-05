@@ -892,7 +892,7 @@ index 9ef5a4e..255a759 100644
  void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width) { (void)addr; (void)val; (void)width; }
  
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
-index 85b05f8..896ce24 100644
+index 85b05f8..8ce9698 100644
 --- a/libs/input/cellPad.c
 +++ b/libs/input/cellPad.c
 @@ -12,6 +12,9 @@
@@ -905,7 +905,38 @@ index 85b05f8..896ce24 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -484,6 +487,39 @@ static unsigned long long pad_now_ms(void)
+@@ -352,6 +355,8 @@ static void pad_poll_sdl2(void)
+             /* Try to open newly connected controllers */
+             if (SDL_IsGameController(i)) {
+                 s_sdl_controllers[i] = SDL_GameControllerOpen(i);
++                if (s_sdl_controllers[i])
++                    printf("[cellPad] controller %d: %s\n", i, SDL_GameControllerName(s_sdl_controllers[i]));
+             }
+         }
+ 
+@@ -423,6 +428,9 @@ static void pad_poll_sdl2(void)
+ static void pad_init_backend(void)
+ {
+     if (!s_sdl_inited) {
++        /* The game renders into its own Cocoa window, not an SDL one, so SDL
++         * never sees a focused window; without this it drops pad input. */
++        SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+         if (SDL_WasInit(SDL_INIT_GAMECONTROLLER) == 0) {
+             SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
+         }
+@@ -435,8 +443,11 @@ static void pad_init_backend(void)
+     for (int i = 0; i < num && i < PAD_MAX_HOST_PORTS; i++) {
+         if (SDL_IsGameController(i)) {
+             s_sdl_controllers[i] = SDL_GameControllerOpen(i);
++            if (s_sdl_controllers[i])
++                printf("[cellPad] controller %d: %s\n", i, SDL_GameControllerName(s_sdl_controllers[i]));
+         }
+     }
++    printf("[cellPad] SDL sees %d joystick(s)\n", num);
+ }
+ 
+ static void pad_shutdown_backend(void)
+@@ -484,6 +495,39 @@ static unsigned long long pad_now_ms(void)
  #endif
  }
  
@@ -945,7 +976,7 @@ index 85b05f8..896ce24 100644
  static void pad_poll_backend(void)
  {
      /* Benign race: two threads may poll in the same tick. That costs one extra
-@@ -505,6 +541,9 @@ static void pad_poll_backend(void)
+@@ -505,6 +549,9 @@ static void pad_poll_backend(void)
  #ifdef _WIN32
      if (!s_host_state[0].connected) pad_poll_keyboard();
  #endif
@@ -955,7 +986,7 @@ index 85b05f8..896ce24 100644
  }
  
  /* ---------------------------------------------------------------------------
-@@ -567,6 +606,10 @@ void cellPad_poll(void)
+@@ -567,6 +614,10 @@ void cellPad_poll(void)
  
  s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
  {
@@ -966,7 +997,7 @@ index 85b05f8..896ce24 100644
      { static int _once = 0;
        if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
      if (!s_pad_initialized)
-@@ -683,8 +726,11 @@ skip_inject: ;
+@@ -683,8 +734,11 @@ skip_inject: ;
      { static int s_sc = -1;
        static struct { double t; unsigned mask; } ev[256]; static int n_ev = 0;
        static unsigned long long t0 = 0;   /* not ULONGLONG: this builds on POSIX too */
@@ -978,7 +1009,7 @@ index 85b05f8..896ce24 100644
            const char* e = getenv("PAD_SCRIPT");
            if (e && *e) {
                s_sc = 1; t0 = GetTickCount64();
-@@ -701,6 +747,29 @@ skip_inject: ;
+@@ -701,6 +755,29 @@ skip_inject: ;
            }
        }
        if (s_sc && port_no == 0) {
@@ -1008,7 +1039,7 @@ index 85b05f8..896ce24 100644
            double now = pad_clock(t0);
            /* Latch, do not window. A fixed time window is missed whenever the
             * title stops polling the pad for longer than the window (it does
-@@ -720,6 +789,7 @@ skip_inject: ;
+@@ -720,6 +797,7 @@ skip_inject: ;
                        printf("[cellPad] PAD_SCRIPT t=%.1fs press 0x%04X\n", ev[i].t, ev[i].mask); }
                }
            }
@@ -1016,7 +1047,7 @@ index 85b05f8..896ce24 100644
        } }
  
      /* PAD_FILE=<path> -- closed-loop input. Each poll, if the file holds a
-@@ -731,33 +801,38 @@ skip_inject: ;
+@@ -731,33 +809,38 @@ skip_inject: ;
       *
       *   echo 0x0008 > pad.txt    # START
       *   echo 0x4000 > pad.txt    # CROSS
@@ -1063,7 +1094,7 @@ index 85b05f8..896ce24 100644
        } }
  
      /* Analog sticks */
-@@ -812,6 +887,12 @@ skip_inject: ;
+@@ -812,6 +895,12 @@ skip_inject: ;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = hs->analog_ly;
@@ -1076,7 +1107,7 @@ index 85b05f8..896ce24 100644
  
      /* Pressure-sensitive buttons (only meaningful if PRESS_ON) */
      if (setting & CELL_PAD_SETTING_PRESS_ON) {
-@@ -893,6 +974,10 @@ emit:
+@@ -893,6 +982,10 @@ emit:
              else                        s_data_fresh[port_no] = 0;
          }
      }
