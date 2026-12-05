@@ -70,7 +70,7 @@ message(STATUS "Lifted sources:  ${RECOMP_SOURCE_COUNT} file(s)")
 # The pass writes only into this platform's build tree; RECOMP_DIR is immutable.
 option(MOTORSTORM_PPU_LOCALS "Conservative PPU register-local pilot on iOS" OFF)
 if(MOTORSTORM_PPU_LOCALS)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    if(NOT APPLE)
         message(FATAL_ERROR "The PPU locals pilot is iOS-only")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -92,7 +92,7 @@ endif()
 
 # iOS scheduling for the measured physics counting-semaphore wait. The
 # immutable macOS source/builder never consumes this generated copy.
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(APPLE)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(COUNTING_WAIT_ORIGINAL "${RECOMP_DIR}/ppu_recomp_083.cpp")
     set(COUNTING_WAIT_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/counting_wait/ppu_recomp_083.cpp")
@@ -331,7 +331,7 @@ endif()
 # in the iOS build directory and retain its original loop for A/B comparisons.
 option(MOTORSTORM_AUDIO_FILTER_NATIVE "Native MotorStorm audio filter variants on iOS" OFF)
 if(MOTORSTORM_AUDIO_FILTER_NATIVE)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    if(NOT APPLE OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
         message(FATAL_ERROR "The native audio filter is an ARM64 iOS experiment")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -355,7 +355,7 @@ endif()
 # The immutable macOS baseline never consumes these generated iOS copies.
 option(MOTORSTORM_JOB_MERGE "Fuse bounded WWS blocks in the iOS runtime" OFF)
 if(MOTORSTORM_JOB_MERGE)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    if(NOT APPLE)
         message(FATAL_ERROR "WWS block fusion is an iOS-only experiment")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -387,7 +387,7 @@ endif()
 
 option(MOTORSTORM_NATIVE_GEOMETRY "Native ARM box/plane predicates for iOS" OFF)
 if(MOTORSTORM_NATIVE_GEOMETRY)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    if(NOT APPLE)
         message(FATAL_ERROR "Native geometry is an iOS-only experiment")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -418,7 +418,7 @@ endif()
 
 # Whole-batch iOS adapter; baseline remains in the same generated translation
 # unit. No shared runtime sources or pinned macOS build are changed.
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND MOTORSTORM_NATIVE_GEOMETRY)
+if(APPLE AND MOTORSTORM_NATIVE_GEOMETRY)
     set(WWS_CHAIN_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wws_chain/${GEOMETRY_MODULE}.c")
     add_custom_command(OUTPUT "${WWS_CHAIN_OUTPUT}"
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_wws_chain.py"
@@ -656,7 +656,7 @@ endif()
 # platforms retain their old defaults. Apply the same definition to generated
 # SPU code and runtime helpers, without rebuilding unrelated generated PPU TUs.
 option(MOTORSTORM_SPU_LS_DIAGNOSTICS "Legacy per-access SPU local-store probes" ON)
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(APPLE)
     if(MOTORSTORM_SPU_LS_DIAGNOSTICS)
         set(SPU_LS_DIAGNOSTICS_VALUE 1)
     else()
@@ -674,7 +674,7 @@ endif()
 # The build-time switch keeps the hot helper free of per-instruction branches.
 option(MOTORSTORM_SPU_SHUFB_NEON "Compact exact ARM64 SHUFB lowering for iOS" OFF)
 if(MOTORSTORM_SPU_SHUFB_NEON)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    if(NOT APPLE OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
         message(FATAL_ERROR "The compact SHUFB lowering is limited to ARM64 iOS")
     endif()
     if(SPU_SOURCES)
@@ -695,7 +695,7 @@ endif()
 
 # The app and runtime must agree: a normal iOS app has no offline recorder and
 # no passive metric/thread/wait counters. The immutable macOS snapshot is separate.
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(APPLE)
     foreach(metric_target IN ITEMS ${PROJECT_NAME} ps3recomp_runtime)
         target_compile_definitions(${metric_target} PRIVATE
             PS3_PASSIVE_METRICS=$<BOOL:${MOTORSTORM_IOS_DIAGNOSTICS}>)

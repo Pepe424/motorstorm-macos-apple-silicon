@@ -1,0 +1,31 @@
+#!/bin/sh
+# macOS development build: 1080p rendering and the 60 FPS frame cap.
+# Built by tools/build_macos_1080p60.sh into build/game. The pinned macOS app
+# (port/macos-baseline.json) is unchanged until this build is validated.
+set -eu
+cd "$(dirname "$0")/.."
+eval "$(python3 - <<'EOF'
+import json, os, shlex
+for k, v in json.load(open('port/macos-launch.json')).items():
+    print(f'export {k}={shlex.quote(os.environ.get(k) or v.replace("${ROOT}", os.getcwd()))}')
+EOF
+)"
+# 1.5 = 1920x1080 from the 720p game; 3 = 3840x2160.
+export PS3RECOMP_METAL_RES_SCALE="${PS3RECOMP_METAL_RES_SCALE:-1.5}"
+# The game waits two vblanks per frame: 119.88 Hz allows 60 FPS, 59.94 is the original 30.
+export MOTORSTORM_VBLANK_HZ="${MOTORSTORM_VBLANK_HZ:-119.88}"
+# Serve the per-frame auto-exposure readback from the previous frame instead of draining the GPU.
+export RSX_ENGINE_ASYNC_READBACK="${RSX_ENGINE_ASYNC_READBACK:-1}"
+# Runtime options validated on iOS (port/ios/runtime-options.json).
+for kv in RSX_VERTEX_TOPOLOGY_CACHE=1 RSX_METAL_DIRECT_VERTEX_SNAPSHOT=1 SPU_LOCKLINE_HOST=1 \
+          SPU_LOCKLINE_STRIPES=64 SPU_LEAN_DISPATCH=1 SPU_ASYNC_REUSE=1 CELL_SYNC_MUTEX_PARK=1 \
+          MOTORSTORM_COUNTING_WAIT=1 MOTORSTORM_SPU_PIPELINE=2 MOTORSTORM_WWS_CHAIN=7 \
+          MOTORSTORM_JOB_SCOPES=0xf1 MOTORSTORM_JOB_CHAIN=0 PS3_AUDIO_OUTPUT_QOS=1 \
+          MOTORSTORM_AUDIO_MERGE=5 MOTORSTORM_AUDIO_BLOCK=1 MOTORSTORM_AUDIO_FILTER=1 \
+          MOTORSTORM_JOB_MERGE=1 MOTORSTORM_NATIVE_GEOMETRY=1 MOTORSTORM_PPU_LOCALS=1; do
+    eval "[ -n \"\${${kv%%=*}:-}\" ] || export $kv"
+done
+mkdir -p logs logs/msl-translation-cache
+play_log="${MOTORSTORM_LOG:-logs/play.log}"
+printf 'MotorStorm 1080p/60 development build. Output: %s\n' "$play_log"
+exec ./build/game/MotorStormRecomp ./game/PS3_GAME/USRDIR/EBOOT.elf > "$play_log" 2>&1
