@@ -476,10 +476,21 @@ static bool alloc_guest_vm(void)
 /* ---------------------------------------------------------------------------
  * Main
  * -----------------------------------------------------------------------*/
+/* MOTORSTORM_FRAME_VBLANKS=1: the vblank handler (0x0087EF88) releases a frame
+ * once its counter reaches the per-frame interval at *(TOC+0x7F44), 2 = 30 FPS.
+ * Capping that interval keeps the guest vblank at its real rate, so anything
+ * timed in vblanks keeps real-time speed, unlike raising MOTORSTORM_VBLANK_HZ. */
+static uint32_t frame_vblanks = 0;
+
 static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
                                  uint64_t a2, uint64_t a3, uint64_t a4,
                                  uint64_t a5, uint64_t a6, uint64_t a7)
 {
+    if (frame_vblanks && __builtin_bswap32(*(uint32_t*)(vm_base + opd)) == 0x0087EF88) {
+        const uint32_t toc = __builtin_bswap32(*(uint32_t*)(vm_base + opd + 4));
+        uint32_t* interval = (uint32_t*)(vm_base + __builtin_bswap32(*(uint32_t*)(vm_base + toc + 0x7F44)));
+        if (__builtin_bswap32(*interval) > frame_vblanks) *interval = __builtin_bswap32(frame_vblanks);
+    }
     ppu_guest_call(opd, a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
@@ -530,6 +541,8 @@ extern "C" int motorstorm_main(int argc, char** argv)
     }
     if (const char* e = getenv("MOTORSTORM_VBLANK_HZ"); e && atof(e) >= 30.0 && atof(e) <= 480.0)
         vblank_period_ns = (int64_t)(1e9 / atof(e));
+    if (const char* e = getenv("MOTORSTORM_FRAME_VBLANKS"); e && atoi(e) >= 1)
+        frame_vblanks = (uint32_t)atoi(e);
 
 #ifdef _WIN32
 #pragma comment(lib, "winmm.lib")
