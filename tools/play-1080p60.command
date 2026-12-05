@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 # a park per job adds a wake-up to each of ~65 waits per frame. Set before the
 # JSON defaults below, which would otherwise enable the park.
 export MOTORSTORM_JOB_EVENT_WAIT="${MOTORSTORM_JOB_EVENT_WAIT:-0}"
+# Wake only the SPURS worker given work, not all five: a wake-all made every
+# worker queue on the scheduler lock (race start 41 -> 43 FPS).
+export SPURS_TARGETED_WAKE="${SPURS_TARGETED_WAKE:-1}"
 eval "$(python3 - <<'EOF'
 import json, os, shlex
 for k, v in json.load(open('port/macos-launch.json')).items():
