@@ -892,7 +892,7 @@ index 9ef5a4e..255a759 100644
  void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width) { (void)addr; (void)val; (void)width; }
  
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
-index 85b05f8..8ce9698 100644
+index 85b05f8..4d27b39 100644
 --- a/libs/input/cellPad.c
 +++ b/libs/input/cellPad.c
 @@ -12,6 +12,9 @@
@@ -905,7 +905,64 @@ index 85b05f8..8ce9698 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -352,6 +355,8 @@ static void pad_poll_sdl2(void)
+@@ -86,6 +89,9 @@ typedef struct {
+     u8   press_square;
+     u8   press_l1;
+     u8   press_r1;
++    /* SIXAXIS accel X/Y/Z and yaw gyro, 0-1023 (512 = zero); valid if has_sensor */
++    int  has_sensor;
++    u16  sensor[4];
+ } PadHostState;
+ 
+ static int           s_pad_initialized = 0;
+@@ -343,6 +349,46 @@ static void pad_sdl_rumble_send(int i)
+     r->sent_ms = on ? pad_now_ms() : 0;
+ }
+ 
++/* DualShock 4 / DualSense motion -> SIXAXIS. SDL reports m/s^2 and rad/s
++ * (+X right, +Y up, +Z toward the player). SIXAXIS is 10-bit, 512 = zero,
++ * ~113 counts per g; at rest it reads Y = 399, so SDL's +1 g on Y maps to
++ * 512 - 113. PAD_SENSOR_INVERT="x", "xz", ... flips axes if tilt is reversed. */
++static u16 pad_sensor_counts(float v)
++{
++    int c = 512 + (int)lroundf(v);
++    return (u16)(c < 0 ? 0 : c > 1023 ? 1023 : c);
++}
++
++static void pad_sdl_sensors(int i, SDL_GameController* gc)
++{
++    static SDL_GameController* enabled[PAD_MAX_HOST_PORTS];
++    static const char* invert = (const char*)1;
++    if (invert == (const char*)1) { invert = getenv("PAD_SENSOR_INVERT"); if (!invert) invert = ""; }
++    if (enabled[i] != gc) {
++        const int accel = SDL_GameControllerHasSensor(gc, SDL_SENSOR_ACCEL) &&
++                          SDL_GameControllerSetSensorEnabled(gc, SDL_SENSOR_ACCEL, SDL_TRUE) == 0;
++        if (SDL_GameControllerHasSensor(gc, SDL_SENSOR_GYRO))
++            SDL_GameControllerSetSensorEnabled(gc, SDL_SENSOR_GYRO, SDL_TRUE);
++        enabled[i] = gc;
++        printf("[cellPad] controller %d motion sensors %s\n", i, accel ? "on" : "unavailable");
++    }
++    float a[3] = {0, 0, 0}, g[3] = {0, 0, 0};
++    if (SDL_GameControllerGetSensorData(gc, SDL_SENSOR_ACCEL, a, 3) != 0) { s_host_state[i].has_sensor = 0; return; }
++    SDL_GameControllerGetSensorData(gc, SDL_SENSOR_GYRO, g, 3);
++    const float per_g = 113.0f / SDL_STANDARD_GRAVITY;
++    float sx = -a[0] * per_g, sy = -a[1] * per_g, sz = -a[2] * per_g;
++    float yaw = -g[1] * 123.0f;          /* ~123 counts per rad/s */
++    if (strchr(invert, 'x')) sx = -sx;
++    if (strchr(invert, 'y')) sy = -sy;
++    if (strchr(invert, 'z')) sz = -sz;
++    if (strchr(invert, 'g')) yaw = -yaw;
++    s_host_state[i].sensor[0] = pad_sensor_counts(sx);
++    s_host_state[i].sensor[1] = pad_sensor_counts(sy);
++    s_host_state[i].sensor[2] = pad_sensor_counts(sz);
++    s_host_state[i].sensor[3] = pad_sensor_counts(yaw);
++    s_host_state[i].has_sensor = 1;
++}
++
+ static void pad_poll_sdl2(void)
+ {
+     SDL_GameControllerUpdate();
+@@ -352,6 +398,8 @@ static void pad_poll_sdl2(void)
              /* Try to open newly connected controllers */
              if (SDL_IsGameController(i)) {
                  s_sdl_controllers[i] = SDL_GameControllerOpen(i);
@@ -914,7 +971,16 @@ index 85b05f8..8ce9698 100644
              }
          }
  
-@@ -423,6 +428,9 @@ static void pad_poll_sdl2(void)
+@@ -406,6 +454,8 @@ static void pad_poll_sdl2(void)
+         s_host_state[i].trigger_l2 = pad_sdl_trigger_to_u8(lt);
+         s_host_state[i].trigger_r2 = pad_sdl_trigger_to_u8(rt);
+ 
++        pad_sdl_sensors(i, gc);
++
+         /* Pressure: SDL has digital buttons, so 0 or 255 */
+         s_host_state[i].press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
+         s_host_state[i].press_down     = (btns & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
+@@ -423,6 +473,9 @@ static void pad_poll_sdl2(void)
  static void pad_init_backend(void)
  {
      if (!s_sdl_inited) {
@@ -924,7 +990,7 @@ index 85b05f8..8ce9698 100644
          if (SDL_WasInit(SDL_INIT_GAMECONTROLLER) == 0) {
              SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
          }
-@@ -435,8 +443,11 @@ static void pad_init_backend(void)
+@@ -435,8 +488,11 @@ static void pad_init_backend(void)
      for (int i = 0; i < num && i < PAD_MAX_HOST_PORTS; i++) {
          if (SDL_IsGameController(i)) {
              s_sdl_controllers[i] = SDL_GameControllerOpen(i);
@@ -936,7 +1002,7 @@ index 85b05f8..8ce9698 100644
  }
  
  static void pad_shutdown_backend(void)
-@@ -484,6 +495,39 @@ static unsigned long long pad_now_ms(void)
+@@ -484,6 +540,39 @@ static unsigned long long pad_now_ms(void)
  #endif
  }
  
@@ -976,7 +1042,7 @@ index 85b05f8..8ce9698 100644
  static void pad_poll_backend(void)
  {
      /* Benign race: two threads may poll in the same tick. That costs one extra
-@@ -505,6 +549,9 @@ static void pad_poll_backend(void)
+@@ -505,6 +594,9 @@ static void pad_poll_backend(void)
  #ifdef _WIN32
      if (!s_host_state[0].connected) pad_poll_keyboard();
  #endif
@@ -986,7 +1052,7 @@ index 85b05f8..8ce9698 100644
  }
  
  /* ---------------------------------------------------------------------------
-@@ -567,6 +614,10 @@ void cellPad_poll(void)
+@@ -567,6 +659,10 @@ void cellPad_poll(void)
  
  s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
  {
@@ -997,7 +1063,7 @@ index 85b05f8..8ce9698 100644
      { static int _once = 0;
        if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
      if (!s_pad_initialized)
-@@ -683,8 +734,11 @@ skip_inject: ;
+@@ -683,8 +779,11 @@ skip_inject: ;
      { static int s_sc = -1;
        static struct { double t; unsigned mask; } ev[256]; static int n_ev = 0;
        static unsigned long long t0 = 0;   /* not ULONGLONG: this builds on POSIX too */
@@ -1009,7 +1075,7 @@ index 85b05f8..8ce9698 100644
            const char* e = getenv("PAD_SCRIPT");
            if (e && *e) {
                s_sc = 1; t0 = GetTickCount64();
-@@ -701,6 +755,29 @@ skip_inject: ;
+@@ -701,6 +800,29 @@ skip_inject: ;
            }
        }
        if (s_sc && port_no == 0) {
@@ -1039,7 +1105,7 @@ index 85b05f8..8ce9698 100644
            double now = pad_clock(t0);
            /* Latch, do not window. A fixed time window is missed whenever the
             * title stops polling the pad for longer than the window (it does
-@@ -720,6 +797,7 @@ skip_inject: ;
+@@ -720,6 +842,7 @@ skip_inject: ;
                        printf("[cellPad] PAD_SCRIPT t=%.1fs press 0x%04X\n", ev[i].t, ev[i].mask); }
                }
            }
@@ -1047,7 +1113,7 @@ index 85b05f8..8ce9698 100644
        } }
  
      /* PAD_FILE=<path> -- closed-loop input. Each poll, if the file holds a
-@@ -731,33 +809,38 @@ skip_inject: ;
+@@ -731,33 +854,38 @@ skip_inject: ;
       *
       *   echo 0x0008 > pad.txt    # START
       *   echo 0x4000 > pad.txt    # CROSS
@@ -1094,7 +1160,7 @@ index 85b05f8..8ce9698 100644
        } }
  
      /* Analog sticks */
-@@ -812,6 +895,12 @@ skip_inject: ;
+@@ -812,6 +940,12 @@ skip_inject: ;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = hs->analog_ly;
@@ -1107,7 +1173,24 @@ index 85b05f8..8ce9698 100644
  
      /* Pressure-sensitive buttons (only meaningful if PRESS_ON) */
      if (setting & CELL_PAD_SETTING_PRESS_ON) {
-@@ -893,6 +982,10 @@ emit:
+@@ -852,11 +986,11 @@ skip_inject: ;
+ 
+     /* Sensor data (only meaningful if SENSOR_ON) */
+     if (setting & CELL_PAD_SETTING_SENSOR_ON) {
+-        /* Default sensor values: accelerometer at rest (512 = 1g center) */
+-        data->button[CELL_PAD_BTN_OFFSET_SENSOR_X] = 512;
+-        data->button[CELL_PAD_BTN_OFFSET_SENSOR_Y] = 399; /* gravity */
+-        data->button[CELL_PAD_BTN_OFFSET_SENSOR_Z] = 512;
+-        data->button[CELL_PAD_BTN_OFFSET_SENSOR_G] = 512;
++        /* The host pad's motion when it has sensors, else at rest (Y = 1 g). */
++        data->button[CELL_PAD_BTN_OFFSET_SENSOR_X] = hs->has_sensor ? hs->sensor[0] : 512;
++        data->button[CELL_PAD_BTN_OFFSET_SENSOR_Y] = hs->has_sensor ? hs->sensor[1] : 399;
++        data->button[CELL_PAD_BTN_OFFSET_SENSOR_Z] = hs->has_sensor ? hs->sensor[2] : 512;
++        data->button[CELL_PAD_BTN_OFFSET_SENSOR_G] = hs->has_sensor ? hs->sensor[3] : 512;
+     }
+     }  /* end connected block */
+ 
+@@ -893,6 +1027,10 @@ emit:
              else                        s_data_fresh[port_no] = 0;
          }
      }
@@ -1118,6 +1201,15 @@ index 85b05f8..8ce9698 100644
      {
          unsigned int ea = (unsigned int)(uintptr_t)data_guest;
          vm_write32((unsigned long long)ea + 0, (unsigned int)data->len);   /* len (s32) */
+@@ -1143,6 +1281,8 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+                       param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE], &lo, &hi);
+     s_rumble[port_no].lo = lo;
+     s_rumble[port_no].hi = hi;
++    { static int logged; if ((lo || hi) && !logged++)
++        printf("[cellPad] first rumble request: port %u large=%u small=%u\n", port_no, lo, hi); }
+ 
+ #if PAD_BACKEND_XINPUT
+     /* XInput keeps the motors at what they were last set to: no renewal. */
 diff --git a/libs/input/tests/test_pad_rumble.c b/libs/input/tests/test_pad_rumble.c
 index b5dec8a..6cd2d92 100644
 --- a/libs/input/tests/test_pad_rumble.c
