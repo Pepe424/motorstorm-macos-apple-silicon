@@ -43,7 +43,11 @@ PURE_HELPERS = {
     'vm_write16', 'ppu_vstu4', 'vmx_vrefp', 'vmx_vminfp', 'vmx_vmaxfp',
     'vmx_vsumsws', 'vmx_vcfsx', 'vmx_vctsxs', 'vmx_vcmpequw', 'vmx_vcmpgefp',
     'vmx_vcmpgtuh', 'vmx_vcmpgtuw',
+    'vm_stack_read8', 'vm_stack_read16', 'vm_stack_read32', 'vm_stack_read64',
+    'vm_stack_write8', 'vm_stack_write16', 'vm_stack_write32', 'vm_stack_write64',
 }
+# --all: r1-relative guest accesses use the raw thread-private stack helpers.
+STACK_ACCESS = re.compile(r'\bvm_(read|write)(8|16|32|64)\((ctx->gpr\[1\])(?=[ ,)])')
 TRANSFERS = {'DRAIN_TRAMPOLINE', 'ps3_indirect_call', 'ps3_hle_call', 'lv2_syscall'}
 
 
@@ -117,13 +121,14 @@ def generate_all(source):
     report = {'converted': 0, 'kept': 0, 'reasons': {}}
     def replace(m):
         address, original = m[1], m[2]
+        original = STACK_ACCESS.sub(r'vm_stack_\1\2(\3', original)
         try:
             optimized = rewrite(original, address, {})
         except ValueError as error:
             report['kept'] += 1
             reason = str(error).split(' in ')[0].split(':')[0]
             report['reasons'][reason] = report['reasons'].get(reason, 0) + 1
-            return m[0]
+            return f'void func_{address}(ppu_context* ctx) {{\n' + original + '}'
         report['converted'] += 1
         return f'void func_{address}(ppu_context* ctx) {{\n' + optimized + '}'
     return '#include "ppu_locals.h"\n' + FUNCTION.sub(replace, source), report
