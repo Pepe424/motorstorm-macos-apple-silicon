@@ -757,6 +757,15 @@ if(MOTORSTORM_IOS_THINLTO)
     endforeach()
 endif()
 
+# macOS: ThinLTO for the runtime only (renderer, pad, fs, HLE). The render
+# thread's per-draw path crosses many small functions in separate files; the
+# generated game code is left out to keep its link time sane.
+option(MOTORSTORM_RUNTIME_THINLTO "ThinLTO for ps3recomp_runtime on Apple" OFF)
+if(MOTORSTORM_RUNTIME_THINLTO AND APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+    target_compile_options(ps3recomp_runtime PRIVATE -flto=thin)
+    target_link_options(ps3recomp_runtime INTERFACE -flto=thin)
+endif()
+
 # Windows system import libraries. dbghelp symbolizes crash-handler addresses
 # against the PDB, user32 and gdi32 are what the backend's window and its GDI
 # present are made of, and winmm is timeBeginPeriod. None of the four names
