@@ -10,8 +10,9 @@ for k, v in json.load(open('port/macos-launch.json')).items():
     print(f'export {k}={shlex.quote(os.environ.get(k) or v.replace("${ROOT}", os.getcwd()))}')
 EOF
 )"
-# 1.5 = 1920x1080 from the 720p game; 3 = 3840x2160.
-export PS3RECOMP_METAL_RES_SCALE="${PS3RECOMP_METAL_RES_SCALE:-1.5}"
+# 2 = 2560x1440 from the 720p game (GPU cost measured equal to 1080p on an
+# M1 Max); 1.5 = 1920x1080; 3 = 3840x2160.
+export PS3RECOMP_METAL_RES_SCALE="${PS3RECOMP_METAL_RES_SCALE:-2}"
 # The game waits two vblanks per frame: 119.88 Hz allows 60 FPS, 59.94 is the original 30.
 export MOTORSTORM_VBLANK_HZ="${MOTORSTORM_VBLANK_HZ:-119.88}"
 # Serve the per-frame auto-exposure readback from the previous frame instead of draining the GPU.
@@ -38,8 +39,5 @@ for kv in RSX_VERTEX_TOPOLOGY_CACHE=1 RSX_METAL_DIRECT_VERTEX_SNAPSHOT=1 SPU_LOC
 done
 mkdir -p logs logs/msl-translation-cache
 play_log="${MOTORSTORM_LOG:-logs/play.log}"
-printf 'MotorStorm 1080p/60 development build. Output: %s\n' "$play_log"
-# The PGO build (tools/build_macos_1080p60.sh + profile) is preferred when present.
-bin=./build/game/MotorStormRecomp
-[ -x ./build/pgo-use/MotorStormRecomp ] && [ ./build/pgo-use/MotorStormRecomp -nt ./build/game/MotorStormRecomp ] && bin=./build/pgo-use/MotorStormRecomp
-exec "$bin" ./game/PS3_GAME/USRDIR/EBOOT.elf > "$play_log" 2>&1
+printf 'MotorStorm 1440p/60 development build. Output: %s\n' "$play_log"
+exec ./build/game/MotorStormRecomp ./game/PS3_GAME/USRDIR/EBOOT.elf > "$play_log" 2>&1
