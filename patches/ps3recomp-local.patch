@@ -2377,7 +2377,7 @@ index b1972b1..7aa7854 100644
  
  static struct { uint32_t nid; void (*fn)(ppu_context*); } s_reg[16];
 diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
-index d7c6f5e..f188333 100644
+index d7c6f5e..d7a4df3 100644
 --- a/libs/video/cellGcmSys.c
 +++ b/libs/video/cellGcmSys.c
 @@ -18,10 +18,15 @@
@@ -2498,27 +2498,7 @@ index d7c6f5e..f188333 100644
 +/* A flip releases the driver's 16-byte semaphore before interrupt delivery.
 + * RPCS3 sys_rsx_context_attribute(0xFEC) documents the same hardware behavior. */
 +static void gcm_release_flip_semaphore(void)
- {
--    /* Block until the pending flip completes (the present thread marks it done
--     * via cellGcmTickFlip, ~once per display refresh). This throttles the title
--     * to vsync; without it the guest loops unthrottled and many frames batch
--     * into a single host present -> the console text stacks/duplicates. */
--#ifdef _WIN32
--    __declspec(dllimport) void __stdcall Sleep(unsigned long);
--#endif  /* elsewhere: runtime/platform/win32_compat.h */
--    for (int i = 0; i < 64 && s_flip_status == CELL_GCM_FLIP_STATUS_WAITING; i++)
--        Sleep(1);
--    /* A flip still WAITING after the bound is left to the tick. Forcing DONE
--     * here skipped its completion: the tick only completes WAITING flips, so
--     * the flip handler never ran for it, and inFAMOUS 2, whose handler writes
--     * the FIFO put it deferred, hung with get == put whenever a frame took
--     * longer than the bound. */
--}
--
--/* NID: 0xDF6476BD. The same wait without libgcm's command-buffer space check;
-- * this HLE writes no command, so it is the same call. GH3 makes it ~36 times
-- * a boot and got a faked CELL_OK (no wait at all) before this was registered. */
--void cellGcmSetWaitFlipUnsafe(void) { cellGcmSetWaitFlip(); }
++{
 +    for (u32 i = 0; i < 16; i += 4)
 +        vm_write32(GCM_LABEL_GUEST_BASE + 0x10 + i, 0);
 +}
@@ -2550,7 +2530,27 @@ index d7c6f5e..f188333 100644
 +/* NID: 0xDF6476BD. Confirmed against libgcm_sys firmware: enqueue a wait for
 + * driver label 1 == 0. This stops the RSX, never the calling PPU thread. */
 +void cellGcmSetWaitFlipUnsafe(void* context)
-+{
+ {
+-    /* Block until the pending flip completes (the present thread marks it done
+-     * via cellGcmTickFlip, ~once per display refresh). This throttles the title
+-     * to vsync; without it the guest loops unthrottled and many frames batch
+-     * into a single host present -> the console text stacks/duplicates. */
+-#ifdef _WIN32
+-    __declspec(dllimport) void __stdcall Sleep(unsigned long);
+-#endif  /* elsewhere: runtime/platform/win32_compat.h */
+-    for (int i = 0; i < 64 && s_flip_status == CELL_GCM_FLIP_STATUS_WAITING; i++)
+-        Sleep(1);
+-    /* A flip still WAITING after the bound is left to the tick. Forcing DONE
+-     * here skipped its completion: the tick only completes WAITING flips, so
+-     * the flip handler never ran for it, and inFAMOUS 2, whose handler writes
+-     * the FIFO put it deferred, hung with get == put whenever a frame took
+-     * longer than the bound. */
+-}
+-
+-/* NID: 0xDF6476BD. The same wait without libgcm's command-buffer space check;
+- * this HLE writes no command, so it is the same call. GH3 makes it ~36 times
+- * a boot and got a faked CELL_OK (no wait at all) before this was registered. */
+-void cellGcmSetWaitFlipUnsafe(void) { cellGcmSetWaitFlip(); }
 +    const u32 ctx = (u32)(uintptr_t)context;
 +    if (!ctx) return;
 +    const u32 cur = vm_read32(ctx + 8);
@@ -2572,7 +2572,7 @@ index d7c6f5e..f188333 100644
  
  /* NID: 0x51C9D62B */
  void cellGcmResetFlipStatus(void)
-@@ -718,28 +781,60 @@ u32 cellGcmGetFlipStatus(void)
+@@ -718,28 +781,66 @@ u32 cellGcmGetFlipStatus(void)
  #ifdef _WIN32
  #include <windows.h>
  static volatile LONG s_gcm_pending = 0;    /* bit0 = vblank, bit1 = flip */
@@ -2600,6 +2600,12 @@ index d7c6f5e..f188333 100644
  #endif
  
 +static void gcm_vblank_queue_reset(void) { (void)GCM_VBLANK_TAKE(); }
++static int gcm_env_on(const char* name, int* cache)
++{
++    if (*cache < 0) *cache = getenv(name) ? 1 : 0;
++    return *cache;
++}
++
 +static int gcm_counted_vblank(void)
 +{
 +    /* Immutable launch setting, latched independently on each caller thread.
@@ -2636,7 +2642,7 @@ index d7c6f5e..f188333 100644
      /* GCM_FLIP_NEEDS_FIFO=1: only mark a flip pending once the walker has
       * actually consumed up to `put`.
       *
-@@ -783,18 +878,27 @@ void ppu_gcm_pump(void)
+@@ -783,18 +884,27 @@ void ppu_gcm_pump(void)
  {
      if (!GCM_PUMP_TRY_ENTER()) return;
      long p = (long)GCM_PENDING_TAKE();
@@ -2668,7 +2674,7 @@ index d7c6f5e..f188333 100644
      }
      if (p & 2) {
          /* Delivery waits for a guest thread to reach an HLE call or a timer
-@@ -823,7 +927,7 @@ void ppu_gcm_pump(void)
+@@ -823,7 +933,7 @@ void ppu_gcm_pump(void)
  
  /* Back-compat: the old direct entry points now just mark a tick pending (so any
   * caller other than the ticker still works) -- delivery stays on the main thread. */
@@ -2677,7 +2683,7 @@ index d7c6f5e..f188333 100644
  /* Only deliver a flip completion when a flip is actually outstanding.
   *
   * Ticking unconditionally at 60 Hz fires the guest's flip handler even when
-@@ -1008,11 +1112,11 @@ static void gcm_row_copy(u32 d, u32 s, u32 n)
+@@ -1008,11 +1118,11 @@ static void gcm_row_copy(u32 d, u32 s, u32 n)
      int reserved = 0;
      for (u32 a = l0; a <= l1 && !reserved; a += 128) reserved = spu_coh_is_reserved(a);
      if (!reserved) { memmove(vm_base + d, vm_base + s, n); return; }
@@ -2691,7 +2697,7 @@ index d7c6f5e..f188333 100644
  }
  
  static void nv3089_blit(void)
-@@ -1417,10 +1521,11 @@ static void gcm_ref_push_at(u32 v, u32 getoff);
+@@ -1417,10 +1527,11 @@ static void gcm_ref_push_at(u32 v, u32 getoff);
  static struct { u32 io_start, io_end; } s_spu_blk[GCM_SPU_BLK_N];
  static int s_spu_blk_w = 0;
  
@@ -2706,7 +2712,7 @@ index d7c6f5e..f188333 100644
          IoMapping* m = &s_io_mappings[i];
          if (!m->active || !m->size) continue;
          if (ea >= m->ea && ea < m->ea + m->size) {
-@@ -1437,11 +1542,56 @@ void gcm_forget_spu_blocks(void)
+@@ -1437,11 +1548,56 @@ void gcm_forget_spu_blocks(void)
      s_spu_blk_w = 0;
  }
  
@@ -2764,7 +2770,7 @@ index d7c6f5e..f188333 100644
      if (io == 0xFFFFFFFFu || size > room) return;   /* not in RSX-visible memory */
  
      /* Coalesce with the previous block when an SPU emits one buffer in several
-@@ -1613,6 +1763,13 @@ static void gcm_ref_publish_one(void)
+@@ -1613,6 +1769,13 @@ static void gcm_ref_publish_one(void)
   * itself performs guest reads) and never blocks a spinning game thread. */
  static SRWLOCK s_gcm_fifo_lock = SRWLOCK_INIT;
  static void gcm_rsx_process_fifo_unlocked(void);
@@ -2778,7 +2784,7 @@ index d7c6f5e..f188333 100644
  
  /* Kick event: a game thread whose fence wait finds the queue DRY signals the
   * present thread to run the FIFO walker NOW instead of on its next 16 ms
-@@ -1627,6 +1784,13 @@ void* cellGcm_fifo_kick_event(void)
+@@ -1627,6 +1790,13 @@ void* cellGcm_fifo_kick_event(void)
      return (void*)s_gcm_kick_ev;
  }
  
@@ -2792,7 +2798,7 @@ index d7c6f5e..f188333 100644
  /* The present thread's idle wait. It used to be a flat Sleep(4), which meant
   * the kick above was created, signalled -- and waited on by nobody, so a
   * starved guest still paid the full tick. Waiting here instead costs nothing
-@@ -1677,11 +1841,13 @@ static uint64_t s_ft_sema_t0;          /* PS3_FTRACE: when the walker began wait
+@@ -1677,11 +1847,13 @@ static uint64_t s_ft_sema_t0;          /* PS3_FTRACE: when the walker began wait
  void cellGcm_rsx_process_fifo(void)
  {
      const uint64_t ft_t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
@@ -2806,7 +2812,37 @@ index d7c6f5e..f188333 100644
          if (t1 - ft_t0 >= ps3_ft_min_ns())
              ps3_ft_span(PS3_FT_DRAIN, 0, s_ft_sema_t0 ? 1u : 0u, 0, ft_t0, t1);
      }
-@@ -1811,7 +1977,17 @@ static void gcm_rsx_process_fifo_unlocked(void)
+@@ -1700,7 +1872,8 @@ static void gcm_rsx_process_fifo_unlocked(void)
+     { static unsigned _n = 0; static unsigned long long _t0 = 0;
+       extern unsigned long long ps3_ms_now(void);
+       _n++;
+-      if (getenv("GCM_RATE")) {
++      static int rate_on = -1;
++      if (gcm_env_on("GCM_RATE", &rate_on)) {
+           unsigned long long now = ps3_ms_now();
+           if (_t0 == 0) _t0 = now;
+           if (now - _t0 >= 2000) {
+@@ -1741,7 +1914,8 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * once at init; if the title repoints gCellGcmCurrentContext at a buffer of
+      * its own, every field below moves with it and the FIFO the runtime walks
+      * stops being the one the title fills. Reported on change, not per tick. */
+-    if (getenv("GCM_CTXDBG") && s_gcm_ctx_out_ea) {
++    static int ctxdbg_on = -1;
++    if (gcm_env_on("GCM_CTXDBG", &ctxdbg_on) && s_gcm_ctx_out_ea) {
+         static u32 last_ptr = 0xFFFFFFFFu, last_cur = 0xFFFFFFFFu;
+         u32 ptr = vm_read32(s_gcm_ctx_out_ea);
+         u32 cur = ptr ? vm_read32(ptr + 0x8) : 0;
+@@ -1757,7 +1931,8 @@ static void gcm_rsx_process_fifo_unlocked(void)
+     }
+ 
+     u32 start_off = s_fifo_getoff;
+-    if (getenv("GCM_DRAINDBG")) {
++    static int draindbg_on = -1;
++    if (gcm_env_on("GCM_DRAINDBG", &draindbg_on)) {
+         static int n = 0;
+         if (n++ % 60 == 0)
+             printf("[DRAIN] getoff=%08X put=%08X ref=%08X ctx.current=%08X\n",
+@@ -1811,7 +1986,17 @@ static void gcm_rsx_process_fifo_unlocked(void)
       * short of `put` every tick is the signature of a FIFO that can never
       * catch up, and the reason is the whole diagnosis. */
      const char* why = "caught-up";
@@ -2824,7 +2860,7 @@ index d7c6f5e..f188333 100644
          u32 ea = gcm_io2ea(s_fifo_getoff);
          if (!ea) {
              /* get is sitting on an IO offset with no mapping -- the title
-@@ -1956,7 +2132,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+@@ -1956,7 +2141,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
          }
          if ((w & 3) == 2) {                    /* CALL: offset | 2 */
              { u32 tgt = w & 0x1FFFFFFCu;
@@ -2833,23 +2869,35 @@ index d7c6f5e..f188333 100644
                s_fifo_calloff = s_fifo_getoff + 4;
                s_fifo_getoff  = tgt; }
              continue;
-@@ -2178,7 +2354,14 @@ static void gcm_rsx_process_fifo_unlocked(void)
+@@ -2009,7 +2194,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                     u32 m = (type == 0) ? method + i * 4 : method;
+                     u32 v = vm_read32(dea);
+                     u32 la = GCM_LABEL_GUEST_BASE + (s_sema_offset & 0xFFFFu);
+-                    { static int sn = 0; if (getenv("GCM_RECDBG") && sn++ < 12)
++                    { static int sn = 0, recdbg_on = -1; if (gcm_env_on("GCM_RECDBG", &recdbg_on) && sn++ < 12)
+                         fprintf(stderr, "[SEMA] m=0x%02X v=0x%08X off=0x%X\n", m, v, s_sema_offset); }
+                     /* PS3_FTRACE: an acquire this walker sat on is satisfied now. */
+                     if (m == 0x68u && s_ft_sema_t0 && vm_read32(la) == v) {
+@@ -2178,7 +2363,17 @@ static void gcm_rsx_process_fifo_unlocked(void)
                  } else if (mfull == 0xE920u || mfull == 0xE924u) {
                      cellGcmSetFlipCommand(vm_read32(dea) & 7u);
                  } else if (subch == 0 || (subch == 1 && !s1_2d)) {
 -                    rsx_process_method(&s_state, m, vm_read32(dea));
-+                    /* Transform-constant uploads are most of the stream (per
-+                     * object matrices before almost every draw). With the draw
-+                     * engine active only its own dispatcher consumes them; the
-+                     * legacy state copy feeds only the unused vtable path. */
++                    /* Transform-constant and transform-program uploads (and
++                     * the constant load slot) are most of the stream: per
++                     * object matrices and a re-uploaded vertex program before
++                     * almost every draw. With the draw engine active only its
++                     * own dispatcher consumes them; the legacy state copy
++                     * feeds only the unused vtable path. */
 +                    static int eng_consts = -1;
 +                    if (eng_consts < 0) eng_consts = rsx_draw_engine_enabled();
-+                    if (!eng_consts || m < 0x1F00u || m >= 0x1F80u)
++                    if (!eng_consts || !((m >= 0x1EFCu && m < 0x1F80u) ||
++                                         (m >= 0x0B80u && m < 0x0C00u)))
 +                        rsx_process_method(&s_state, m, vm_read32(dea));
                      /* NV406E_SET_REFERENCE: queue the fence value for PACED
                       * publication (gcm_ref_publish below) instead of letting a
                       * later fence in the same batch overwrite it. */
-@@ -2271,7 +2454,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+@@ -2271,7 +2466,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
       * for good that way in about one New Marais run in five ("stuck-get" at a
       * self-jump with no "jump-park" before it). */
      { static u32 last = 0xFFFFFFFFu; static int stuck = 0;
@@ -2858,7 +2906,16 @@ index d7c6f5e..f188333 100644
            stuck = 0; last = s_fifo_getoff; s_sema_blocked_pass = 0; s_park_pass = 0; }
        else if (s_fifo_getoff == last && s_fifo_getoff != put) {
            if (++stuck >= 8) { gcm_fifo_dump_around(s_fifo_getoff);
-@@ -2343,7 +2526,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+@@ -2282,7 +2477,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * per tick (gcm_ref_push/gcm_ref_publish_one above) so every SET_REFERENCE
+      * value stays observable to equality-waiters. The wrap recycle path polls
+      * the drained EA. */
+-    if (getenv("GCM_DRAINDBG")) {
++    if (gcm_env_on("GCM_DRAINDBG", &draindbg_on)) {
+         static int n2 = 0;
+         if (n2++ % 60 == 0)
+             fprintf(stderr, "[DRAINEND] %s: %08X -> %08X (%u bytes), put=%08X\n",
+@@ -2343,7 +2538,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
           * writes included, so the title then waits on a reference that never
           * comes (The Simpsons Arcade Game froze at its 4th recycle). The next
           * pass drains to `put` and recycles then. */
@@ -2867,7 +2924,7 @@ index d7c6f5e..f188333 100644
          /* Only once the title has been SEEN to overrun. Near `end` is also
           * where a title whose callback does recycle sits just before calling
           * it: Tornado Outbreak's steps its context through 64 KB segments of a
-@@ -2354,7 +2537,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+@@ -2354,7 +2549,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
           * and near-end recycling is enabled from then on. */
          static int s_title_overran = 0;
          if (begin && end > begin && cur >= end) { head_consumed = 1; s_title_overran = 1; }
@@ -2876,7 +2933,7 @@ index d7c6f5e..f188333 100644
                  && head_consumed && s_title_overran) {
              u32 io_begin = gcm_ea2io(begin);
              if (io_begin != 0xFFFFFFFFu) {
-@@ -2587,15 +2770,23 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+@@ -2587,15 +2782,23 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
          s_flip_request_count++;
          s_flip_direct_pending = 1;
      }
@@ -2903,7 +2960,7 @@ index d7c6f5e..f188333 100644
  
      /* Invoke via OPD resolution, not a raw call into guest code.
       *
-@@ -2661,13 +2852,24 @@ static int gcm_flip_into_fifo(u32 ctx, u32 bufferId)
+@@ -2661,13 +2864,24 @@ static int gcm_flip_into_fifo(u32 ctx, u32 bufferId)
      return 1;
  }
  
@@ -2933,7 +2990,7 @@ index d7c6f5e..f188333 100644
  }
  
  /* NID: 0xD01B570F */
-@@ -2768,7 +2970,10 @@ void cellGcmSetUserHandler(CellGcmUserHandler handler)
+@@ -2768,7 +2982,10 @@ void cellGcmSetUserHandler(CellGcmUserHandler handler)
  /* NID: 0x21AC3697 */
  u64 cellGcmGetLastFlipTime(void)
  {
@@ -2945,7 +3002,7 @@ index d7c6f5e..f188333 100644
  }
  
  /* ---------------------------------------------------------------------------
-@@ -2897,6 +3102,7 @@ s32 cellGcmAddressToOffset(u32 address, u32* offset)
+@@ -2897,6 +3114,7 @@ s32 cellGcmAddressToOffset(u32 address, u32* offset)
          if (m) {
              m->ea = ea_page; m->io = io; m->size = 0x100000u; m->active = 1;
              s_io_mapping_count++;
@@ -2953,7 +3010,7 @@ index d7c6f5e..f188333 100644
          } else {
              printf("[cellGcmSys] WARNING: auto-map has no free IO mapping slot; "
                     "the FIFO will not be able to walk io 0x%08X\n", io);
-@@ -2975,6 +3181,7 @@ s32 cellGcmMapMainMemory(u32 ea, u32 size, u32* offset)
+@@ -2975,6 +3193,7 @@ s32 cellGcmMapMainMemory(u32 ea, u32 size, u32* offset)
      mapping->size   = size;
      mapping->active = 1;
      s_io_mapping_count++;
@@ -2961,7 +3018,7 @@ index d7c6f5e..f188333 100644
  
      populate_offset_table(ea, io_offset, size);
  
-@@ -3014,6 +3221,7 @@ s32 cellGcmMapEaIoAddress(u32 ea, u32 io, u32 size)
+@@ -3014,6 +3233,7 @@ s32 cellGcmMapEaIoAddress(u32 ea, u32 io, u32 size)
      mapping->size   = size;
      mapping->active = 1;
      s_io_mapping_count++;
@@ -2969,7 +3026,7 @@ index d7c6f5e..f188333 100644
  
      populate_offset_table(ea, io, size);
  
-@@ -3063,6 +3271,7 @@ s32 cellGcmUnmapEaIoAddress(u32 ea)
+@@ -3063,6 +3283,7 @@ s32 cellGcmUnmapEaIoAddress(u32 ea)
      clear_offset_table(mapping->ea, mapping->io, mapping->size);
      mapping->active = 0;
      s_io_mapping_count--;
@@ -2977,7 +3034,7 @@ index d7c6f5e..f188333 100644
  
      return CELL_OK;
  }
-@@ -3079,6 +3288,7 @@ s32 cellGcmUnmapIoAddress(u32 io)
+@@ -3079,6 +3300,7 @@ s32 cellGcmUnmapIoAddress(u32 io)
      clear_offset_table(mapping->ea, mapping->io, mapping->size);
      mapping->active = 0;
      s_io_mapping_count--;
@@ -2985,7 +3042,7 @@ index d7c6f5e..f188333 100644
  
      return CELL_OK;
  }
-@@ -3494,7 +3704,8 @@ void cellGcmTerminate(void)
+@@ -3494,7 +3716,8 @@ void cellGcmTerminate(void)
      s_flip_mode   = CELL_GCM_DISPLAY_VSYNC;
      s_flip_status = CELL_GCM_FLIP_STATUS_DONE;
      s_debug_level = CELL_GCM_DEBUG_LEVEL0;
@@ -2995,7 +3052,7 @@ index d7c6f5e..f188333 100644
      s_io_map_reserved = 0;
      s_default_fifo_mode = 0;
      GCM_USER_STORE(0);
-@@ -3521,6 +3732,7 @@ void cellGcmTerminate(void)
+@@ -3521,6 +3744,7 @@ void cellGcmTerminate(void)
      s_queue_handler    = NULL;
      s_local_mem_allocated = 0;
      s_io_mapping_count = 0;
@@ -3003,7 +3060,7 @@ index d7c6f5e..f188333 100644
      /* Unmapped = 0xFFFF. The tables are static (zero-initialized), so without
       * this every unmapped EA page silently aliased io page 0 (and vice versa),
       * producing plausible-but-wrong offsets instead of a translation failure. */
-@@ -3566,11 +3778,11 @@ s32 cellGcmUnreserveIoMapSize(u32 size)
+@@ -3566,11 +3790,11 @@ s32 cellGcmUnreserveIoMapSize(u32 size)
      return CELL_OK;
  }
  
@@ -3019,7 +3076,7 @@ index d7c6f5e..f188333 100644
  }
  
  /* Return tile info for a given index */
-@@ -3723,6 +3935,7 @@ void cellGcmQueueUserCommand(u32 cmd)
+@@ -3723,6 +3947,7 @@ void cellGcmQueueUserCommand(u32 cmd)
  {
      GCM_USER_STORE(cmd);
      GCM_USER_PENDING_STORE((1ULL << 32) | cmd);
@@ -3027,7 +3084,7 @@ index d7c6f5e..f188333 100644
  }
  
  /* Invalidate a tile region (unbind + clear) */
-@@ -3854,6 +4067,7 @@ void cellGcm_syscall_iomap(u32 ea, u32 io, u32 size)
+@@ -3854,6 +4079,7 @@ void cellGcm_syscall_iomap(u32 ea, u32 io, u32 size)
      if (m) {
          m->ea = ea; m->io = io; m->size = size; m->active = 1;
          s_io_mapping_count++;
@@ -3074,7 +3131,7 @@ index b58a830..ed5aeca 100644
      u32 depth_format;
      u32 raster_type;     /* 1 = pitch (linear), 2 = swizzle                */
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index bb7675c..6c12089 100644
+index bb7675c..790ecec 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -1,3 +1,6 @@
@@ -4837,17 +4894,25 @@ index bb7675c..6c12089 100644
  static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
                                u32 current_zslot, u32 tex_used,
                                u32 textures[RSX_BE_MAX_TEXTURES],
-@@ -2065,6 +3040,8 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -2065,56 +3040,93 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
  {
      u32 mask = 0;
      u32 feedback[RSX_BE_MAX_COLOR_TARGETS] = {0};
+-    for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
 +    static int volume_audit=-1;
 +    if (volume_audit<0) { const char* e=getenv("RSX_VOLUME_AUDIT"); volume_audit=e && atoi(e); }
-     for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
++    /* A unit left enabled by an earlier draw but not sampled by this program
++     * is skipped: resolving it would cost a cache check, and an aliased
++     * surface a store to guest memory, for nothing. */
++    for (u32 left = tex_used & ((1u << RSX_BE_MAX_TEXTURES) - 1u); left; left &= left - 1u) {
++        const u32 u = (u32)__builtin_ctz(left);
          rsx_dsp_texture t;
          rsx_dsp_get_texture(&g.rsx, u, &t);
-@@ -2074,47 +3051,81 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
-         if (!t.enabled || !((tex_used >> u) & 1u)) continue;
+-        /* A unit left enabled by an earlier draw but not sampled by this
+-         * program is skipped: resolving it would cost a cache check, and an
+-         * aliased surface a store to guest memory, for nothing. */
+-        if (!t.enabled || !((tex_used >> u) & 1u)) continue;
++        if (!t.enabled) continue;
          mask |= 1u << u;
          eng_decode_sampler(t.filter, t.wrap, t.control0, &samplers[u]);
 +        if (t.dimension==3 && !t.cubemap && volume_audit) {
@@ -4948,7 +5013,7 @@ index bb7675c..6c12089 100644
          if (own && zsrc < 0 && g.be->color_snapshot) {
              eng_surface* s = &g.surfaces[surface_at];
              rsx_dsp_surface sf;
-@@ -2125,36 +3136,64 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -2125,36 +3137,64 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
              while (k < n_targets && target_slots[k] != (u32)surface_at) k++;
              if (k == n_targets) return eng_color_feedback_failure(u, s, &t);
              if (!feedback[k]) {
@@ -5018,7 +5083,7 @@ index bb7675c..6c12089 100644
                  : 0;
              textures[u] = view ? view : g.surfaces[sampled].handle;
              continue;
-@@ -2163,7 +3202,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -2163,7 +3203,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
              for (u32 i = 0; i < g.n_zdepths; i++)
                  if (g.zdepths[i].location == t.location &&
                      g.zdepths[i].offset == t.offset && current_zslot != i) {
@@ -5027,7 +5092,7 @@ index bb7675c..6c12089 100644
                      if (snap) textures[u] = snap;
                      break;
                  }
-@@ -2171,7 +3210,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -2171,7 +3211,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
          }
          textures[u] = eng_texture_slot(t.location, t.offset, t.format,
                                         t.width, t.height, t.mipmaps, t.pitch,
@@ -5036,7 +5101,7 @@ index bb7675c..6c12089 100644
                                         (t.dimension == 3 && !t.cubemap) ? t.depth : 1u);
      }
      return mask;
-@@ -2447,6 +3486,18 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -2447,6 +3487,18 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
                      t.format & 0xFFu, t.width, t.height);
          }
          fprintf(s_pd.draws_log, "\n");
@@ -5055,7 +5120,7 @@ index bb7675c..6c12089 100644
      }
      if (s_pd.draws++) return;
  
-@@ -2486,7 +3537,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -2486,7 +3538,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
          at += (size_t)snprintf(s_pd.first + at, sizeof s_pd.first - at,
              " t%u %u:0x%08X f%02X %ux%u p%u%s r%04X zf%u %s", u, t.location, t.offset,
              t.format & 0xFFu, t.width, t.height, t.pitch, t.cubemap ? " cube" : "",
@@ -5064,7 +5129,7 @@ index bb7675c..6c12089 100644
      }
  }
  
-@@ -2514,6 +3565,124 @@ static void pd_present(u32 presented)
+@@ -2514,6 +3566,124 @@ static void pd_present(u32 presented)
      }
  }
  
@@ -5189,7 +5254,7 @@ index bb7675c..6c12089 100644
  static void sink_end(void* user, const rsx_dispatch* r)
  {
      (void)user; (void)r;
-@@ -2541,14 +3710,21 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -2541,14 +3711,21 @@ static void sink_end(void* user, const rsx_dispatch* r)
          if (topology == RSX_TOPOLOGY_UNSUPPORTED) return;
      }
  
@@ -5212,7 +5277,7 @@ index bb7675c..6c12089 100644
          if (!eng_topology_rebuild(prim, dc.refs_remapped, &indexed)) return;
          n_draw = indexed
              ? rsx_draw_engine_topology_index_count(prim, dc.n_source_refs,
-@@ -2557,6 +3733,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -2557,6 +3734,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
      }
      if (!n_draw) return;
  
@@ -5220,7 +5285,7 @@ index bb7675c..6c12089 100644
      rsx_be_render_state rs;
      rsx_draw_engine_decode_render_state(&g.rsx, &rs);
  
-@@ -2571,6 +3748,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -2571,6 +3749,7 @@ static void sink_end(void* user, const rsx_dispatch* r)
      rsx_dsp_get_viewport(&g.rsx, &vp);
      const u32 zslot = eng_zdepth_get(sf.zeta_location, sf.zeta_offset,
                                       sf.clip_w, sf.clip_h);
@@ -5228,7 +5293,7 @@ index bb7675c..6c12089 100644
  
      /* A guest program pair that will not translate has no fallback: the draw
       * is dropped, as the reference engine drops it. Substituting the built-in
-@@ -2579,10 +3757,12 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -2579,10 +3758,12 @@ static void sink_end(void* user, const rsx_dispatch* r)
      int pipeline_is_fixed = 1;
      u32 tex_used = 0;
      u64 fp_hash = 0;
@@ -5241,7 +5306,7 @@ index bb7675c..6c12089 100644
      if (!pipeline) return;
      if (fp_hash && eng_debug_fp(fp_hash, pipeline)) return;
  
-@@ -2596,19 +3776,30 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -2596,19 +3777,30 @@ static void sink_end(void* user, const rsx_dispatch* r)
      memset(samplers, 0, sizeof samplers);
      memset(vtextures, 0, sizeof vtextures);
      memset(vsamplers, 0, sizeof vsamplers);
@@ -5273,7 +5338,7 @@ index bb7675c..6c12089 100644
  
      /* The transform constant block, then the viewport epilogue the vertex
       * program's tail multiplies by: RSX window coordinates mapped into the
-@@ -2628,7 +3819,17 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -2628,7 +3820,17 @@ static void sink_end(void* user, const rsx_dispatch* r)
          xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
          xf[6] = vp.translate[2];
      }
@@ -5292,7 +5357,7 @@ index bb7675c..6c12089 100644
      memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
  
      /* The buffered fragment constants, then fp_alpha: the layout
-@@ -2661,11 +3862,28 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -2661,11 +3863,28 @@ static void sink_end(void* user, const rsx_dispatch* r)
          g.zdepths[zslot].had_write = 0;
      }
  
@@ -5322,7 +5387,7 @@ index bb7675c..6c12089 100644
      g.be->bind_ps_constants(g.be->user, g.fp_cb, fp_bytes);
      g.be->bind_textures(g.be->user, textures, samplers, tex_mask);
      g.be->bind_vertex_textures(g.be->user, vtextures, vsamplers, vtex_mask);
-@@ -2708,9 +3926,33 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -2708,9 +3927,33 @@ static void sink_end(void* user, const rsx_dispatch* r)
          g.be->set_depth_bounds(g.be->user, fmin, fmax);
      }
  
@@ -5359,7 +5424,7 @@ index bb7675c..6c12089 100644
      /* Counted only when the draw ran the guest's OWN programs, which is what
       * the test hook means: a draw through the built-in pair is a draw, not
       * evidence that the decompile-translate-compile path worked. */
-@@ -2771,8 +4013,7 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -2771,8 +4014,7 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
           * 0xFFFFFF00 seeded by rsx_dispatch_init clears to 1.0 / 0. */
          const u32 zs = rsx_dsp_reg(&g.rsx, M_ZSTENCIL_CLEAR);
          const int z16 = sf.depth_format == 1u;
@@ -5369,7 +5434,7 @@ index bb7675c..6c12089 100644
                                  : (float)(zs >> 8) / 16777215.0f;
          g.be->clear_depth_stencil(g.be->user, g.zdepths[zslot].handle, flags,
                                    depth, z16 ? 0 : (u8)(zs & 0xFFu));
-@@ -2806,6 +4047,28 @@ static u32 eng_present_surface(u32 buffer_id)
+@@ -2806,6 +4048,28 @@ static u32 eng_present_surface(u32 buffer_id)
  static void eng_present(u32 buffer_id)
  {
      if (!g.ready) return;
@@ -5398,7 +5463,7 @@ index bb7675c..6c12089 100644
      const u32 target = eng_present_surface(buffer_id);
      if (target == ENG_INVALID) return;
      if (getenv("PS3RECOMP_METAL_FRAME_DUMP") && g.frames % 120 == 0) {
-@@ -2820,7 +4083,84 @@ static void eng_present(u32 buffer_id)
+@@ -2820,7 +4084,84 @@ static void eng_present(u32 buffer_id)
      pd_present(target);
      g.last_present_surface = target;
      g.be->present(g.be->user, g.surfaces[target].handle);
@@ -5483,7 +5548,7 @@ index bb7675c..6c12089 100644
      g.last_guest_draws = g.guest_draws;
      g.guest_draws = 0;
  }
-@@ -2865,7 +4205,35 @@ int rsx_draw_engine_enabled(void)
+@@ -2865,7 +4206,35 @@ int rsx_draw_engine_enabled(void)
  
  int rsx_draw_engine_init(u32 width, u32 height)
  {
@@ -5519,7 +5584,7 @@ index bb7675c..6c12089 100644
      g.width  = width  ? width  : 1280;
      g.height = height ? height : 720;
      { const char* e = getenv("PS3RECOMP_ENG_TEXHASH_FULL");
-@@ -2906,19 +4274,28 @@ void rsx_draw_engine_shutdown(void)
+@@ -2906,19 +4275,28 @@ void rsx_draw_engine_shutdown(void)
          if (g.pipelines[i].handle) g.be->pipeline_release(g.be->user, g.pipelines[i].handle);
      for (u32 i = 0; i < g.n_surfaces; i++) {
          if (g.surfaces[i].feedback) g.be->texture_release(g.be->user, g.surfaces[i].feedback);
@@ -12610,7 +12675,7 @@ index 9a3bfc0..fc1378a 100644
      ctx->status = SPU_STATUS_RUNNING;
      uint64_t steps = 0;
 diff --git a/runtime/spu/spu_workload.c b/runtime/spu/spu_workload.c
-index ff2e0f7..036b0b3 100644
+index ff2e0f7..072ed65 100644
 --- a/runtime/spu/spu_workload.c
 +++ b/runtime/spu/spu_workload.c
 @@ -6,6 +6,7 @@
@@ -12621,15 +12686,64 @@ index ff2e0f7..036b0b3 100644
  #include "spu_lifted_job.h"   /* spu_run_lifted_job */
  #include "../ps3_log.h"      /* ps3_log_verbose */
  #include <stdio.h>
-@@ -17,6 +18,7 @@
+@@ -17,6 +18,9 @@
  #include <pthread.h>
  #include <errno.h>
  #include "../platform/win32_compat.h"   /* LONG, InterlockedExchange, Sleep */
 +#include "spu_async_reuse.h"
++#define XXH_INLINE_ALL
++#include "../../third_party/xxhash/xxhash.h"
  #endif
  
  /* Set by the MFC DMA engine (spu_dma.h) when the cri task (image 22) issues a
-@@ -803,7 +805,36 @@ static DWORD WINAPI spu_async_thread(LPVOID p) {
+@@ -38,6 +42,37 @@ uint64_t spu_workload_fingerprint(const void* data, size_t n)
+     return h;
+ }
+ 
++/* The FNV fingerprint names a lifted image, but it is a byte-serial pass over
++ * the whole ELF on every dispatch (Havok creates a SPURS task several times a
++ * frame). XXH3 re-checks the same bytes at memory speed and maps them to the
++ * FNV value computed the first time. */
++static uint64_t spu_workload_fingerprint_cached(const void* data, size_t n)
++{
++#ifdef _WIN32
++    return spu_workload_fingerprint(data, n);
++#else
++    enum { N = 16 };
++    static struct { uint64_t xx, fp; size_t n; } cache[N];
++    static unsigned used;
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    const uint64_t xx = XXH3_64bits(data, n);
++    pthread_mutex_lock(&lock);
++    for (unsigned i = 0; i < used; i++)
++        if (cache[i].xx == xx && cache[i].n == n) {
++            const uint64_t fp = cache[i].fp;
++            pthread_mutex_unlock(&lock);
++            return fp;
++        }
++    pthread_mutex_unlock(&lock);
++    const uint64_t fp = spu_workload_fingerprint(data, n);
++    pthread_mutex_lock(&lock);
++    const unsigned slot = used < N ? used++ : (unsigned)(xx % N);
++    cache[slot].xx = xx; cache[slot].fp = fp; cache[slot].n = n;
++    pthread_mutex_unlock(&lock);
++    return fp;
++#endif
++}
++
+ /* ---- registry ---------------------------------------------------------- */
+ 
+ #ifndef SPU_WORKLOAD_MAX
+@@ -199,7 +234,7 @@ int spu_workload_dispatch(const uint8_t* image, uint32_t image_size,
+ {
+     if (!image || image_size == 0) return 0;
+ 
+-    uint64_t fp = spu_workload_fingerprint(image, image_size);
++    uint64_t fp = spu_workload_fingerprint_cached(image, image_size);
+     spu_lifted_entry_fn fn = NULL;
+     int image_id = 0;
+     for (unsigned i = 0; i < s_registry_count; i++)
+@@ -803,7 +838,36 @@ static DWORD WINAPI spu_async_thread(LPVOID p) {
      return 0;
  }
  #else
@@ -12667,7 +12781,16 @@ index ff2e0f7..036b0b3 100644
  #endif
  
  int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
-@@ -1025,12 +1056,12 @@ static void spu_signalled_update(uint32_t taskset_ea, uint32_t taskId, int set)
+@@ -811,7 +875,7 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
+ {
+     if (!image || image_size == 0) return 0;
+ 
+-    uint64_t fp = spu_workload_fingerprint(image, image_size);
++    uint64_t fp = spu_workload_fingerprint_cached(image, image_size);
+     spu_lifted_entry_fn fn = NULL;
+     int image_id = 0;
+     for (unsigned i = 0; i < s_registry_count; i++)
+@@ -1025,12 +1089,12 @@ static void spu_signalled_update(uint32_t taskset_ea, uint32_t taskId, int set)
      const uint32_t word = taskset_ea + CSTS_SIGNALLED + (taskId / 32u) * 4u;
      const uint32_t mask = (1u << 31) >> (taskId % 32u);
      uint8_t* p = vm_base + word;
@@ -12682,16 +12805,31 @@ index ff2e0f7..036b0b3 100644
  }
  
  /* Deliver a signal to a task (callable from any PPU/host thread). */
-@@ -1262,7 +1293,7 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
+@@ -1205,7 +1269,7 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
+ {
+     if (!image || image_size == 0) return 0;
+ 
+-    uint64_t fp = spu_workload_fingerprint(image, image_size);
++    uint64_t fp = spu_workload_fingerprint_cached(image, image_size);
+     spu_lifted_entry_fn fn = NULL;
+     int image_id = 0;
+     for (unsigned i = 0; i < s_registry_count; i++)
+@@ -1261,9 +1325,11 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
+         if ((j->r3[0] >> 16) == 0x40) j->have_r3 = 1;   /* valid marker */
      }
  
-     fprintf(stderr,
+-    fprintf(stderr,
 -        "[spu_workload] dispatch HIT (async) fp=0x%016llX args=0x%08X image=%d -> spawning thread\n",
-+        "[spu_workload] dispatch HIT (async) fp=0x%016llX args=0x%08X image=%d\n",
-         (unsigned long long)fp, args_ea, image_id);
+-        (unsigned long long)fp, args_ea, image_id);
++    { static unsigned logged;   /* thousands per second once a task is per-frame */
++      if (logged++ < 16)
++          fprintf(stderr,
++              "[spu_workload] dispatch HIT (async) fp=0x%016llX args=0x%08X image=%d\n",
++              (unsigned long long)fp, args_ea, image_id); }
      if (args_ea) { extern uint8_t* vm_base; const uint8_t* c = vm_base + args_ea;
          static int _d=0; if (_d++ < 1) {
-@@ -1300,24 +1331,23 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
+             /* Dump a larger window of the task context buffer + scan for any word
+@@ -1300,24 +1366,23 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
      if (!th) { free(j); return 0; }
      CloseHandle(th);   /* detached */
  #else
