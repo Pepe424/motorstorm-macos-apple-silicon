@@ -48,6 +48,8 @@ PURE_HELPERS = {
 }
 # --all: r1-relative guest accesses use the raw thread-private stack helpers.
 STACK_ACCESS = re.compile(r'\bvm_(read|write)(8|16|32|64)\((ctx->gpr\[1\])(?=[ ,)])')
+# TOC-relative (r2) reads load the ELF data segment the GPU never writes.
+TOC_READ = re.compile(r'\bvm_read(8|16|32|64)\((ctx->gpr\[2\] \+ -?0x[0-9A-F]+\))')
 TRANSFERS = {'DRAIN_TRAMPOLINE', 'ps3_indirect_call', 'ps3_hle_call', 'lv2_syscall'}
 
 
@@ -122,6 +124,7 @@ def generate_all(source):
     def replace(m):
         address, original = m[1], m[2]
         original = STACK_ACCESS.sub(r'vm_stack_\1\2(\3', original)
+        original = TOC_READ.sub(r'vm_stack_read\1(\2', original)
         try:
             optimized = rewrite(original, address, {})
         except ValueError as error:
