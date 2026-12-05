@@ -12818,7 +12818,7 @@ index 9a3bfc0..fc1378a 100644
      ctx->status = SPU_STATUS_RUNNING;
      uint64_t steps = 0;
 diff --git a/runtime/spu/spu_workload.c b/runtime/spu/spu_workload.c
-index ff2e0f7..072ed65 100644
+index ff2e0f7..a1d63de 100644
 --- a/runtime/spu/spu_workload.c
 +++ b/runtime/spu/spu_workload.c
 @@ -6,6 +6,7 @@
@@ -12886,7 +12886,48 @@ index ff2e0f7..072ed65 100644
      spu_lifted_entry_fn fn = NULL;
      int image_id = 0;
      for (unsigned i = 0; i < s_registry_count; i++)
-@@ -803,7 +838,36 @@ static DWORD WINAPI spu_async_thread(LPVOID p) {
+@@ -422,8 +457,10 @@ static void spu_taskset_task_exited(uint32_t taskset_ea, uint32_t done_task)
+         if (!sz) continue;
+         ts[0x20 + t / 8] &= (uint8_t)~m;                 /* pending -> started */
+         run[t / 8] |= m;
+-        fprintf(stderr, "[taskset] start task %u of taskset 0x%08X elf=0x%08X "
+-                        "(after task %u exited)\n", t, taskset_ea, elf, done_task);
++        { static unsigned logged;
++          if (logged++ < 16)
++              fprintf(stderr, "[taskset] start task %u of taskset 0x%08X elf=0x%08X "
++                              "(after task %u exited)\n", t, taskset_ea, elf, done_task); }
+         g_ydkj_real_taskset_ea = taskset_ea; g_ydkj_real_taskid = t;
+         spu_workload_dispatch_async(vm_base + elf, (uint32_t)sz, ctx);
+     }
+@@ -629,9 +666,11 @@ static void spu_async_run(spu_async_job* j)
+                  * both audio tasks run task 1's descriptor). */
+                 if (j->taskset_ea) {
+                     spurs_pm_build_context(ls, j->taskset_ea, j->taskid, 0, 0);
+-                    fprintf(stderr, "[taskset] built SpursTasksetContext image=%d "
+-                            "taskset=0x%08X task=%u\n", j->image_id,
+-                            j->taskset_ea, j->taskid); fflush(stderr);
++                    static unsigned logged;   /* once per task; per frame for Havok */
++                    if (logged++ < 16)
++                        fprintf(stderr, "[taskset] built SpursTasksetContext image=%d "
++                                "taskset=0x%08X task=%u\n", j->image_id,
++                                j->taskset_ea, j->taskid);
+                 }
+             }
+             /* ---- Bink-layer probe + real-policy A/B (image 3 = binkspu) ----
+@@ -769,8 +808,10 @@ static void spu_async_run(spu_async_job* j)
+                   FILE* f = fopen(path, "wb");
+                   if (f) { fwrite(ls, 1, SPU_LS_SIZE, f); fclose(f);
+                       fprintf(stderr, "[spu_workload] wrote local store -> %s\n", path); } } }
+-            fprintf(stderr, "[spu_workload] async image=%d RETURNED rc=%d "
+-                    "(job ran to completion, did not loop)\n", j->image_id, rc);
++            { static unsigned logged;   /* once per task; per frame for Havok */
++              if (logged++ < 16)
++                  fprintf(stderr, "[spu_workload] async image=%d RETURNED rc=%d "
++                          "(job ran to completion, did not loop)\n", j->image_id, rc); }
+             spu_serial_release();
+             if (j->taskset_ea) spu_taskset_task_exited(j->taskset_ea, j->taskid);
+         }
+@@ -803,7 +844,36 @@ static DWORD WINAPI spu_async_thread(LPVOID p) {
      return 0;
  }
  #else
@@ -12924,7 +12965,7 @@ index ff2e0f7..072ed65 100644
  #endif
  
  int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
-@@ -811,7 +875,7 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
+@@ -811,7 +881,7 @@ int spu_workload_dispatch_job(const uint8_t* image, uint32_t image_size,
  {
      if (!image || image_size == 0) return 0;
  
@@ -12933,7 +12974,7 @@ index ff2e0f7..072ed65 100644
      spu_lifted_entry_fn fn = NULL;
      int image_id = 0;
      for (unsigned i = 0; i < s_registry_count; i++)
-@@ -1025,12 +1089,12 @@ static void spu_signalled_update(uint32_t taskset_ea, uint32_t taskId, int set)
+@@ -1025,12 +1095,12 @@ static void spu_signalled_update(uint32_t taskset_ea, uint32_t taskId, int set)
      const uint32_t word = taskset_ea + CSTS_SIGNALLED + (taskId / 32u) * 4u;
      const uint32_t mask = (1u << 31) >> (taskId % 32u);
      uint8_t* p = vm_base + word;
@@ -12948,7 +12989,7 @@ index ff2e0f7..072ed65 100644
  }
  
  /* Deliver a signal to a task (callable from any PPU/host thread). */
-@@ -1205,7 +1269,7 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
+@@ -1205,7 +1275,7 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
  {
      if (!image || image_size == 0) return 0;
  
@@ -12957,7 +12998,7 @@ index ff2e0f7..072ed65 100644
      spu_lifted_entry_fn fn = NULL;
      int image_id = 0;
      for (unsigned i = 0; i < s_registry_count; i++)
-@@ -1261,9 +1325,11 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
+@@ -1261,9 +1331,11 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
          if ((j->r3[0] >> 16) == 0x40) j->have_r3 = 1;   /* valid marker */
      }
  
@@ -12972,7 +13013,7 @@ index ff2e0f7..072ed65 100644
      if (args_ea) { extern uint8_t* vm_base; const uint8_t* c = vm_base + args_ea;
          static int _d=0; if (_d++ < 1) {
              /* Dump a larger window of the task context buffer + scan for any word
-@@ -1300,24 +1366,23 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
+@@ -1300,24 +1372,23 @@ int spu_workload_dispatch_async(const uint8_t* image, uint32_t image_size,
      if (!th) { free(j); return 0; }
      CloseHandle(th);   /* detached */
  #else
