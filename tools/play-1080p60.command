@@ -4,6 +4,10 @@
 # (port/macos-baseline.json) is unchanged until this build is validated.
 set -eu
 cd "$(dirname "$0")/.."
+# Spin on SPU job completions instead of parking after 256 spins (port/job_wait.cpp):
+# a park per job adds a wake-up to each of ~65 waits per frame. Set before the
+# JSON defaults below, which would otherwise enable the park.
+export MOTORSTORM_JOB_EVENT_WAIT="${MOTORSTORM_JOB_EVENT_WAIT:-0}"
 eval "$(python3 - <<'EOF'
 import json, os, shlex
 for k, v in json.load(open('port/macos-launch.json')).items():
