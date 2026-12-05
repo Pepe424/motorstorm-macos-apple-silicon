@@ -16,6 +16,8 @@ export PS3RECOMP_METAL_RES_SCALE="${PS3RECOMP_METAL_RES_SCALE:-1.5}"
 export MOTORSTORM_VBLANK_HZ="${MOTORSTORM_VBLANK_HZ:-119.88}"
 # Serve the per-frame auto-exposure readback from the previous frame instead of draining the GPU.
 export RSX_ENGINE_ASYNC_READBACK="${RSX_ENGINE_ASYNC_READBACK:-1}"
+# Also the 2048x2048 surface the game reads row by row (likely the terrain/rut map).
+export RSX_ENGINE_ASYNC_READBACK_SIZES="${RSX_ENGINE_ASYNC_READBACK_SIZES:-2048x2048}"
 # Runtime options validated on iOS (port/ios/runtime-options.json).
 for kv in RSX_VERTEX_TOPOLOGY_CACHE=1 RSX_METAL_DIRECT_VERTEX_SNAPSHOT=1 SPU_LOCKLINE_HOST=1 \
           SPU_LOCKLINE_STRIPES=64 SPU_LEAN_DISPATCH=1 SPU_ASYNC_REUSE=1 CELL_SYNC_MUTEX_PARK=1 \

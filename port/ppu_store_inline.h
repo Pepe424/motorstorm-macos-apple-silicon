@@ -1,4 +1,5 @@
 #pragma once
+#include "ppu_const_globals.h"
 /* Inline fast path for lifted guest stores. A plain store to ordinary guest
  * memory skips the out-of-line call; every store the runtime's vm_write*
  * treats specially still calls it unchanged: store watches, the null page and
@@ -51,6 +52,13 @@ static inline __attribute__((always_inline)) int ms_store_line_reserved(uint32_t
 static inline __attribute__((always_inline)) int ms_store_fast(uint32_t ea, uint32_t n)
 {
     const uint64_t offset = (uint64_t)(uint32_t)(ea - 0x10000u) + n;
+#if defined(__APPLE__)
+    /* Apple hosts back exactly [0, 0xE0000000): a constant span. */
+    if (__builtin_expect(!ms_store_inline_ok_c || offset > 0xE0000000u - 0x10000u, 0)) return 0;
+    if (ms_store_line_reserved(ea)) return 0;
+    if ((ea & 127u) > 128u - n && ms_store_line_reserved(ea + n - 1u)) return 0;
+    return 1;
+#endif
     if (__builtin_expect(offset > __atomic_load_n(&ms_store_span, __ATOMIC_RELAXED), 0) &&
         (__atomic_load_n(&ms_store_ready, __ATOMIC_RELAXED) || offset > ms_store_configure()))
         return 0;
@@ -69,14 +77,14 @@ typedef uint64_t __attribute__((aligned(1), may_alias)) ms_store_u64;
 static inline __attribute__((always_inline)) void vm_write8_inl(uint64_t a, uint8_t v)
 {
     const uint32_t ea = (uint32_t)a;
-    if (__builtin_expect(ms_store_fast(ea, 1), 1)) { *(volatile uint8_t*)(vm_base + ea) = v; return; }
+    if (__builtin_expect(ms_store_fast(ea, 1), 1)) { *(volatile uint8_t*)(MS_VM_BASE + ea) = v; return; }
     vm_write8(a, v);
 }
 static inline __attribute__((always_inline)) void vm_write16_inl(uint64_t a, uint16_t v)
 {
     const uint32_t ea = (uint32_t)a;
     if (__builtin_expect(ms_store_fast(ea, 2), 1)) {
-        *(volatile ms_store_u16*)(vm_base + ea) = __builtin_bswap16(v);
+        *(volatile ms_store_u16*)(MS_VM_BASE + ea) = __builtin_bswap16(v);
         return;
     }
     vm_write16(a, v);
@@ -85,7 +93,7 @@ static inline __attribute__((always_inline)) void vm_write32_inl(uint64_t a, uin
 {
     const uint32_t ea = (uint32_t)a;
     if (__builtin_expect(ms_store_fast(ea, 4), 1)) {
-        *(volatile ms_store_u32*)(vm_base + ea) = __builtin_bswap32(v);
+        *(volatile ms_store_u32*)(MS_VM_BASE + ea) = __builtin_bswap32(v);
         return;
     }
     vm_write32(a, v);
@@ -94,7 +102,7 @@ static inline __attribute__((always_inline)) void vm_write64_inl(uint64_t a, uin
 {
     const uint32_t ea = (uint32_t)a;
     if (__builtin_expect(ms_store_fast(ea, 8), 1)) {
-        *(volatile ms_store_u64*)(vm_base + ea) = __builtin_bswap64(v);
+        *(volatile ms_store_u64*)(MS_VM_BASE + ea) = __builtin_bswap64(v);
         return;
     }
     vm_write64(a, v);

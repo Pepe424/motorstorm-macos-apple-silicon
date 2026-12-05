@@ -22,12 +22,12 @@ inline bool ms_ppu_locals_enabled()
 // byte-swapped accesses skip the GPU-dirty, bounds and store-watch checks.
 #include <cstdint>
 #include <cstring>
-extern "C" uint8_t* vm_base;
+#include "ppu_const_globals.h"
 #define MS_STACK_RW(N, T, SWAP) \
     static inline T vm_stack_read##N(uint64_t a) \
-    { T v; std::memcpy(&v, vm_base + (uint32_t)a, sizeof v); return SWAP(v); } \
+    { T v; std::memcpy(&v, MS_VM_BASE + (uint32_t)a, sizeof v); return SWAP(v); } \
     static inline void vm_stack_write##N(uint64_t a, T v) \
-    { v = SWAP(v); std::memcpy(vm_base + (uint32_t)a, &v, sizeof v); }
+    { v = SWAP(v); std::memcpy(MS_VM_BASE + (uint32_t)a, &v, sizeof v); }
 #define MS_NO_SWAP(v) (v)
 MS_STACK_RW(8, uint8_t, MS_NO_SWAP)
 MS_STACK_RW(16, uint16_t, __builtin_bswap16)
