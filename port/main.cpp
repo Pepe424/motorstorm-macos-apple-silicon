@@ -230,7 +230,9 @@ extern "C" int  rsx_null_backend_pump_messages(void);
  * drain; flip completion and all FIFO/Metal state stay on the render owner. */
 static volatile LONG g_frames_presented = 0;
 static bool g_independent_vblank = false; /* set before creating any threads */
-static constexpr int64_t vblank_period_ns = 16683333;
+/* MOTORSTORM_VBLANK_HZ (default 59.94) sets the guest vblank rate. The game
+ * caps itself at 30 FPS by counting vblanks. */
+static int64_t vblank_period_ns = 16683333;
 
 #if TARGET_OS_IPHONE
 static std::atomic<bool> ios_active{true};
@@ -244,7 +246,7 @@ static DWORD WINAPI produce_vblank(LPVOID)
     ps3_metrics_thread_role(PC_VBLANK);
     ps3_apple_game_qos("vblank clock", 1);
     using clock = std::chrono::steady_clock;
-    constexpr auto period = std::chrono::nanoseconds(vblank_period_ns);
+    const auto period = std::chrono::nanoseconds(vblank_period_ns);
     auto next = clock::now();
     for (;;) {
 #if TARGET_OS_IPHONE
@@ -329,14 +331,14 @@ static DWORD WINAPI frame_clock(LPVOID)
             exit(1);
         }
         CloseHandle(ticker);
-        fprintf(stderr, "[gcm] independent 59.94 Hz vblank producer; flip completion remains on render owner\n");
+        fprintf(stderr, "[gcm] independent %.2f Hz vblank producer; flip completion remains on render owner\n", 1e9 / vblank_period_ns);
     }
     unsigned  last_flip = 0;
     /* 59.94 Hz, rather than rounding every refresh down to 16 ms (62.5 Hz).
      * Use monotonic sub-millisecond time so game callbacks retain real pacing. */
     const auto tick_now = [] { return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count(); };
-    constexpr int64_t tick_period = vblank_period_ns;
+    const int64_t tick_period = vblank_period_ns;
     int64_t next_tick = tick_now();
 
     for (;;) {
@@ -526,6 +528,8 @@ extern "C" int motorstorm_main(int argc, char** argv)
         }
         g_independent_vblank = true;
     }
+    if (const char* e = getenv("MOTORSTORM_VBLANK_HZ"); e && atof(e) >= 30.0 && atof(e) <= 480.0)
+        vblank_period_ns = (int64_t)(1e9 / atof(e));
 
 #ifdef _WIN32
 #pragma comment(lib, "winmm.lib")
