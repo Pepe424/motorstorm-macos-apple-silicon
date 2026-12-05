@@ -1712,7 +1712,7 @@ index 3dcd91d..f8063fc 100644
  {
      vm_base = calloc(1, 65536);
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 015913a..3818534 100644
+index 015913a..b022268 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
 @@ -11,6 +11,8 @@
@@ -1932,7 +1932,7 @@ index 015913a..3818534 100644
  static DWORD WINAPI spurs_pm_worker(LPVOID p)
  {
 +    ps3_metrics_thread_role(PC_SPURS);
-+    ps3_apple_game_qos("SPURS worker", 0);
++    ps3_apple_game_qos("SPURS worker", getenv("PS3_WORKER_QOS_CRITICAL") != NULL);
 +#if defined(__APPLE__)
 +    spurs_boost_register();
 +#endif
@@ -13143,7 +13143,7 @@ index 7ae67ac..a8bb0fc 100644
  int64_t sys_memory_get_user_memory_size(ppu_context* ctx);
  int64_t sys_memory_get_page_attribute(ppu_context* ctx);
 diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread.c
-index 583d30f..53e2482 100644
+index 583d30f..1ff93bf 100644
 --- a/runtime/syscalls/sys_ppu_thread.c
 +++ b/runtime/syscalls/sys_ppu_thread.c
 @@ -22,7 +22,9 @@ static PPU_TLS int     s_exit_armed = 0;
@@ -13162,7 +13162,7 @@ index 583d30f..53e2482 100644
      ppu_thread_info* info = (ppu_thread_info*)param;
 +    ps3_metrics_thread_role(strstr(info->name,"Havok") ? PC_PHYSICS :
 +        (strstr(info->name,"Multistream") || strstr(info->name,"avStream")) ? PC_PPU_AUDIO : PC_PPU);
-+    ps3_apple_game_qos("PPU worker", 0);
++    ps3_apple_game_qos("PPU worker", getenv("PS3_WORKER_QOS_CRITICAL") != NULL);
  
  #ifdef _WIN32
      /* Reserve stack for the STACK_OVERFLOW handler, same as main() does for the
