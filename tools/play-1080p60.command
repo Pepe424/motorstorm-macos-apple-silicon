@@ -18,6 +18,13 @@ export MOTORSTORM_VBLANK_HZ="${MOTORSTORM_VBLANK_HZ:-119.88}"
 export RSX_ENGINE_ASYNC_READBACK="${RSX_ENGINE_ASYNC_READBACK:-1}"
 # Also the 2048x2048 surface the game reads row by row (likely the terrain/rut map).
 export RSX_ENGINE_ASYNC_READBACK_SIZES="${RSX_ENGINE_ASYNC_READBACK_SIZES:-2048x2048}"
+# Always English, and skip the boot screens: CROSS is tapped (choosing the
+# preselected English and skipping the intro movie) until the main menu opens.
+# MOTORSTORM_SHOW_INTRO=1 keeps the language screen and intro.
+export PS3_LANG="${PS3_LANG:-en}"
+if [ "${MOTORSTORM_SHOW_INTRO:-0}" != 1 ]; then
+    export PAD_BOOT_CONFIRM_UNTIL="${PAD_BOOT_CONFIRM_UNTIL:-/gui/video/gui_}"
+fi
 # Runtime options validated on iOS (port/ios/runtime-options.json).
 for kv in RSX_VERTEX_TOPOLOGY_CACHE=1 RSX_METAL_DIRECT_VERTEX_SNAPSHOT=1 SPU_LOCKLINE_HOST=1 \
           SPU_LOCKLINE_STRIPES=64 SPU_LEAN_DISPATCH=1 SPU_ASYNC_REUSE=1 CELL_SYNC_MUTEX_PARK=1 \
