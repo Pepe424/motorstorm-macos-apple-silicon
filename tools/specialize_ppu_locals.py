@@ -37,6 +37,12 @@ PURE_HELPERS = {
     'vm_write8', 'vm_write32', 'vm_write64',
     'vmx_vaddfp', 'vmx_vcmpgtfp', 'vmx_vcmpeqfp', 'vmx_vmaddfp',
     'vmx_vnmsubfp', 'vmx_vrsqrtefp', 'vmx_vsubfp',
+    # Reviewed for --all: values, register-slot pointers or guest memory only.
+    'ppc_sraw', 'ppc_mulhd', 'ppc_mulhdu', 'ppu_f2i32', 'ppu_f2i64', 'fabs',
+    '__builtin_clz', '__builtin_clzll', 'memset', 'PPU_FENCE', 'VM_RAW_LD',
+    'vm_write16', 'ppu_vstu4', 'vmx_vrefp', 'vmx_vminfp', 'vmx_vmaxfp',
+    'vmx_vsumsws', 'vmx_vcfsx', 'vmx_vctsxs', 'vmx_vcmpequw', 'vmx_vcmpgefp',
+    'vmx_vcmpgtuh', 'vmx_vcmpgtuw',
 }
 TRANSFERS = {'DRAIN_TRAMPOLINE', 'ps3_indirect_call', 'ps3_hle_call', 'lv2_syscall'}
 
@@ -105,19 +111,42 @@ def generate(source, unit):
     return '#include "ppu_locals.h"\n' + output, report
 
 
+def generate_all(source):
+    """macOS: convert every function the pass accepts; others stay as lifted.
+    No runtime fallback copy, so code size stays that of the lift."""
+    report = {'converted': 0, 'kept': 0, 'reasons': {}}
+    def replace(m):
+        address, original = m[1], m[2]
+        try:
+            optimized = rewrite(original, address, {})
+        except ValueError as error:
+            report['kept'] += 1
+            reason = str(error).split(' in ')[0].split(':')[0]
+            report['reasons'][reason] = report['reasons'].get(reason, 0) + 1
+            return m[0]
+        report['converted'] += 1
+        return f'void func_{address}(ppu_context* ctx) {{\n' + optimized + '}'
+    return '#include "ppu_locals.h"\n' + FUNCTION.sub(replace, source), report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--unit', required=True, choices=FUNCTIONS)
+    parser.add_argument('--unit', required=True)
+    parser.add_argument('--all', action='store_true', help='Convert every accepted function')
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     if args.input.resolve() == args.output.resolve():
         parser.error('Refusing to overwrite the original lift')
-    output, report = generate(args.input.read_text(), args.unit)
+    if not args.all and args.unit not in FUNCTIONS:
+        parser.error(f'unit {args.unit} has no reviewed functions; use --all')
+    output, report = (generate_all(args.input.read_text()) if args.all
+                      else generate(args.input.read_text(), args.unit))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(output)
     args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'PPU locals: unit {args.unit}, {len(report)} functions; original fallback retained')
+    print(f'PPU locals: unit {args.unit}: ' + (f"{report['converted']} converted, {report['kept']} kept"
+          if args.all else f'{len(report)} functions; original fallback retained'))
 
 
 if __name__ == '__main__':

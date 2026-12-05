@@ -75,12 +75,31 @@ if(MOTORSTORM_PPU_LOCALS)
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(PPU_LOCALS_UNITS 075 091 092)
+    set(PPU_LOCALS_MODE --unit)
+    # macOS: every function the pass accepts, in every unit except 083
+    # (replaced by the counting-wait specialization below).
+    option(MOTORSTORM_PPU_LOCALS_ALL "Apply PPU locals to all accepted functions" OFF)
+    if(MOTORSTORM_PPU_LOCALS_ALL)
+        set(PPU_LOCALS_UNITS)
+        foreach(i RANGE 0 95)
+            string(LENGTH "${i}" n)
+            if(n EQUAL 1)
+                set(i "00${i}")
+            elseif(n EQUAL 2)
+                set(i "0${i}")
+            endif()
+            if(NOT i STREQUAL "083" AND EXISTS "${RECOMP_DIR}/ppu_recomp_${i}.cpp")
+                list(APPEND PPU_LOCALS_UNITS ${i})
+            endif()
+        endforeach()
+        set(PPU_LOCALS_MODE --all --unit)
+    endif()
     foreach(unit IN LISTS PPU_LOCALS_UNITS)
         set(original "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
         set(specialized "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
         add_custom_command(OUTPUT "${specialized}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
-                --unit "${unit}" --input "${original}" --output "${specialized}"
+                ${PPU_LOCALS_MODE} "${unit}" --input "${original}" --output "${specialized}"
             DEPENDS "${original}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/ps3recomp/ppu_nv_dirty.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/ppu_locals.h"
