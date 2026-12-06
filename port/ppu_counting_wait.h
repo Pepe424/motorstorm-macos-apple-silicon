@@ -38,6 +38,17 @@ static inline void ms_counting_wait_park(const ppu_context* ctx)
     if (object > UINT32_MAX - 4 || !ms_counting_wait_address(object + 4)) return;
     void* address = ms_counting_wait_address(vm_read32(object + 4));
     if (!address || __atomic_load_n((uint32_t*)address, __ATOMIC_RELAXED)) return;
+    /* MOTORSTORM_COUNTING_SPIN: poll this many times before parking. The two
+     * Havok threads hand jobs to each other in microseconds; a kernel park
+     * and wake per handoff costs more than the wait itself. */
+    static const int spin = [] {
+        const char* v = getenv("MOTORSTORM_COUNTING_SPIN");
+        return v ? atoi(v) : 0;
+    }();
+    for (int i = spin; i > 0; i--) {
+        if (__atomic_load_n((uint32_t*)address, __ATOMIC_RELAXED)) return;
+        __asm__ __volatile__("yield" ::: "memory");
+    }
 #ifdef MOTORSTORM_COUNTING_WAIT_TEST
     extern void ms_counting_wait_test_before_park(void*);
     ms_counting_wait_test_before_park(address);

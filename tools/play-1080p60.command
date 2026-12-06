@@ -42,6 +42,8 @@ fi
 # parking cut the physics wait from ~8 to ~4 ms per frame (race start 29 -> 39 FPS).
 # SPU_LOCKLINE_HOST=0: spin on the PPU/SPU atomic-line locks rather than park in
 # the kernel; Havok's job-queue line is contended (physics wait -0.8 ms, +1 FPS).
+# MOTORSTORM_COUNTING_SPIN: the Havok threads poll their shared job counter before
+# parking; each handoff paid a kernel wake-up (race start 42.5 -> 45 FPS).
 for kv in RSX_VERTEX_TOPOLOGY_CACHE=1 RSX_METAL_DIRECT_VERTEX_SNAPSHOT=1 SPU_LOCKLINE_HOST=0 \
           SPU_LOCKLINE_STRIPES=64 SPU_LEAN_DISPATCH=1 SPU_ASYNC_REUSE=1 CELL_SYNC_MUTEX_PARK=1 \
           MOTORSTORM_COUNTING_WAIT=1 MOTORSTORM_SPU_PIPELINE=2 MOTORSTORM_WWS_CHAIN=7 \
@@ -49,7 +51,7 @@ for kv in RSX_VERTEX_TOPOLOGY_CACHE=1 RSX_METAL_DIRECT_VERTEX_SNAPSHOT=1 SPU_LOC
           MOTORSTORM_AUDIO_MERGE=5 MOTORSTORM_AUDIO_BLOCK=1 MOTORSTORM_AUDIO_FILTER=1 \
           MOTORSTORM_JOB_MERGE=1 MOTORSTORM_NATIVE_GEOMETRY=1 MOTORSTORM_PPU_LOCALS=1 \
           RSX_METAL_ASYNC_ENCODE=1 RSX_VP_METADATA_CACHE=1 RSX_VERTEX_REMAP_CACHE=1 \
-          RSX_GPU_VERTEX_GATHER=1 CELL_SYNC_MUTEX_SPIN=20000; do
+          RSX_GPU_VERTEX_GATHER=1 CELL_SYNC_MUTEX_SPIN=20000 MOTORSTORM_COUNTING_SPIN=20000; do
     eval "[ -n \"\${${kv%%=*}:-}\" ] || export $kv"
 done
 mkdir -p logs logs/msl-translation-cache
