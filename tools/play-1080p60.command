@@ -1,5 +1,5 @@
 #!/bin/sh
-# macOS development build: 1080p rendering and the 60 FPS frame cap.
+# macOS development build: 1440p rendering, the 60 FPS frame cap, real-time game speed.
 # Built by tools/build_macos_1080p60.sh into build/game. The pinned macOS app
 # (port/macos-baseline.json) is unchanged until this build is validated.
 set -eu
