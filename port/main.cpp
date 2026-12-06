@@ -499,6 +499,9 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
  * original 30 FPS (tools/patch_frame_step.py). With the cap lifted, rescale the
  * copy to the measured flip interval so game speed stays real-time; the scale
  * (slow motion) is kept. */
+/* Real duration of the last frame in us, bounded like a 120..20 FPS frame; 0 until measured. */
+static int64_t frame_real_us;
+
 extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
 {
     static unsigned last_flips;
@@ -514,12 +517,28 @@ extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
     }
     const uint32_t vblanks = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x18));
     const uint32_t rate = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x10));
-    if (!frame_us || vblanks - 1 >= 8 || rate - 1 >= 240) return;
+    if (!frame_us) return;
     /* Bound hitches (loading, a stall) like a 20 FPS frame instead of a jump. */
-    const int64_t real_us = frame_us < 8333 ? 8333 : frame_us > 50000 ? 50000 : frame_us;
+    const int64_t real_us = frame_real_us = frame_us < 8333 ? 8333 : frame_us > 50000 ? 50000 : frame_us;
+    if (vblanks - 1 >= 8 || rate - 1 >= 240) return;
     uint64_t* d = (uint64_t*)(vm_base + delta);
     const int64_t step = (int64_t)__builtin_bswap64(*d);
     *d = __builtin_bswap64((uint64_t)(step * real_us * rate / (1000000ll * vblanks)));
+}
+
+/* The race lobby counts its pre-race sequence (the 3-2-1 countdown, GO) in
+ * 30 FPS frames (func_00412D6C, +1 per update). Advance it once per real
+ * 1/30 s instead, never more than once per frame so no count is skipped:
+ * below 30 FPS it counts every frame, as the original game does. */
+extern "C" uint32_t motorstorm_frame_ticks(void)
+{
+    static int64_t acc;
+    const int64_t tick_us = 1000000 / 30;
+    if (!frame_vblanks || !frame_real_us) return 1;
+    acc += frame_real_us;
+    if (acc < tick_us) return 0;
+    acc = acc - tick_us < tick_us ? acc - tick_us : tick_us;
+    return 1;
 }
 
 static uint32_t guest_entry;

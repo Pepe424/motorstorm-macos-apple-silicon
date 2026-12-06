@@ -6,7 +6,8 @@ func_006F5808 advances each game timer; a timer whose config has mode 0
 func_006F4DCC to 1000000 * vblanks_per_frame / refresh_rate * time_scale us,
 33333 at the original 30 FPS) whatever the frame really took. The host hook
 rescales that copy to the real frame time when the frame cap is lifted
-(MOTORSTORM_FRAME_VBLANKS).
+(MOTORSTORM_FRAME_VBLANKS). The race lobby's frame counter, which times the
+pre-race countdown, is routed through motorstorm_frame_ticks the same way.
 """
 import argparse
 from pathlib import Path
@@ -16,6 +17,30 @@ SIGNATURE = "void func_006F5808(ppu_context* ctx) {"
 DECLARATION = 'extern "C" void motorstorm_fixed_delta(uint32_t, uint32_t);\n'
 ANCHOR = "        ctx->lr = 0x006F5880; func_006F374C(ctx); DRAIN_TRAMPOLINE(ctx);\n"
 HOOK = "        motorstorm_fixed_delta((uint32_t)ctx->gpr[31], (uint32_t)ctx->gpr[4]);\n"
+
+
+LOBBY_SIGNATURE = "void func_00412D6C(ppu_context* ctx) {"
+LOBBY_DECLARATION = 'extern "C" uint32_t motorstorm_frame_ticks(void);\n'
+LOBBY_ANCHOR = ("        ctx->gpr[9] = ctx->gpr[9] + (int64_t)(1);\n"
+                "        vm_write32(ctx->gpr[22] + 0x70, ctx->gpr[9]);\n")
+LOBBY_HOOK = LOBBY_ANCHOR.replace("(int64_t)(1)", "(int64_t)motorstorm_frame_ticks()")
+
+
+def patch_lobby(source):
+    """func_00412D6C adds 1 per update to the race lobby's frame counter
+    (+0x70), from which the countdown digits and GO are derived at 30 per
+    second; route the increment through motorstorm_frame_ticks."""
+    if source.count(LOBBY_SIGNATURE) != 1:
+        raise ValueError("Expected one generated race-lobby update function")
+    start = source.index(LOBBY_SIGNATURE)
+    end = source.index("\n}", start)
+    body = source[start:end]
+    if LOBBY_HOOK in body:
+        return source
+    if body.count(LOBBY_ANCHOR) != 1:
+        raise ValueError("Generated race-lobby update changed; review before patching")
+    body = body.replace(LOBBY_ANCHOR, LOBBY_HOOK, 1)
+    return source[:start] + LOBBY_DECLARATION + body + source[end:]
 
 
 def patch(source):
@@ -37,19 +62,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path,
                         default=ROOT / "port/recompiled/ppu_recomp_058.cpp")
+    parser.add_argument("--lobby-source", type=Path,
+                        default=ROOT / "port/recompiled/ppu_recomp_044.cpp")
     parser.add_argument("--check", action="store_true", help="Verify without writing")
     args = parser.parse_args()
-    before = args.source.read_text()
-    after = patch(before)
-    if args.check:
-        if before != after:
-            raise SystemExit("Frame-step hook needs to be applied")
-        print("Frame-step hook verified.")
-    elif before != after:
-        args.source.write_text(after)
-        print("Applied frame-step hook.")
-    else:
-        print("Frame-step hook already present.")
+    for path, fn, name in ((args.source, patch, "Frame-step hook"),
+                           (args.lobby_source, patch_lobby, "Race-lobby tick hook")):
+        before = path.read_text()
+        after = fn(before)
+        if args.check:
+            if before != after:
+                raise SystemExit(f"{name} needs to be applied")
+            print(f"{name} verified.")
+        elif before != after:
+            path.write_text(after)
+            print(f"Applied {name[0].lower() + name[1:]}.")
+        else:
+            print(f"{name} already present.")
 
 
 if __name__ == "__main__":
