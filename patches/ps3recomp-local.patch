@@ -1712,7 +1712,7 @@ index 3dcd91d..f8063fc 100644
  {
      vm_base = calloc(1, 65536);
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 015913a..b022268 100644
+index 015913a..1499172 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
 @@ -11,6 +11,8 @@
@@ -1958,8 +1958,44 @@ index 015913a..b022268 100644
          vm_base[slot->ea + SPURS_WKL_CURCONT + wid] = si->active[wid];
          ef_line_end(slot->ea);
          if (polls) si->idle[wid] = 0;
-@@ -1691,6 +1822,8 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
+@@ -1689,8 +1820,44 @@ static DWORD WINAPI spurs_pm_worker(LPVOID p)
+     return 0;
+ }
  
++/* cellSpursModulePoll from a running policy module (spu_channels.c). The
++ * kernel's poll yields the SPU when another equal-or-higher priority workload
++ * has unmet demand and a fairer share; the coordinator otherwise admits only
++ * to free lanes, so a long job-chain run could hold a lane for milliseconds
++ * while a chain the PPU is waiting on queued behind it. Racy reads: a wrong
++ * answer costs one extra re-admission, not correctness.
++ * SPURS_POLL_YIELD=N yields to a workload running on at least N fewer
++ * SPUs (default 2); 0 restores "always continue". */
++int spurs_poll_should_yield(u32 ea, u32 wid)
++{
++    static int margin = -1;
++    if (margin < 0) { const char* e = getenv("SPURS_POLL_YIELD"); margin = e ? atoi(e) : 2; }
++    if (!margin || wid >= 16) return 0;
++    struct SpursInst* si = spurs_inst_find(ea);
++    if (!si) return 0;
++    u32 busy = 0;
++    for (u32 sn = 0; sn < si->nspus; sn++) busy += __atomic_load_n(&si->slots[sn].busy, __ATOMIC_RELAXED) != 0;
++    if (busy < si->nspus) return 0;   /* a free lane admits the other workload */
++    const u32 mine = __atomic_load_n(&si->active[wid], __ATOMIC_RELAXED);
++    const u32 enabled_mask = vm_read32(ea + SPURS_WKL_ENABLED);
++    const u32 my_prio = vm_read8(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 0x18);
++    for (u32 w = 0; w < 16; w++) {
++        if (w == wid || !(enabled_mask & (0x80000000u >> w)) ||
++            vm_read8(ea + SPURS_WKL_STATE1 + w) != 2 ||
++            !s_workloads[w].in_use || s_workloads[w].spurs_ea != ea) continue;
++        const u32 prio = vm_read8(ea + SPURS_WKL_INFO1 + w * SPURS_WKL_INFO_SZ + 0x18);
++        if (!prio || (my_prio && prio > my_prio)) continue;   /* lower value = higher priority */
++        const u32 act = __atomic_load_n(&si->active[w], __ATOMIC_RELAXED);
++        if (act >= vm_read8(ea + SPURS_WKL_MAXCONT + w)) continue;
++        if (vm_read8(ea + SPURS_WKL_READY1 + w) > act && act + (u32)margin <= mine) return 1;
++    }
++    return 0;
++}
++
  static DWORD WINAPI spurs_kernel_thread(LPVOID p)
  {
 +    ps3_metrics_thread_role(PC_COORDINATOR);
@@ -1967,7 +2003,7 @@ index 015913a..b022268 100644
      struct SpursInst* si = (struct SpursInst*)p;
      int disabled = getenv("PS3_NO_SPURS_PM") != NULL;
      AcquireSRWLockExclusive(&si->lock);
-@@ -1724,7 +1857,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
+@@ -1724,7 +1891,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
                  if (kicked) si->idle[wid] = 0;
                  if (!kicked && (si->pass_no & ((1u << si->idle[wid]) - 1)))
                      continue;
@@ -1976,7 +2012,7 @@ index 015913a..b022268 100644
                  ready = vm_read8(ea + SPURS_WKL_READY1 + wid);
                  signal = vm_read16(ea + SPURS_WKL_SIGNAL1);
                  if (ready) vm_base[ea + SPURS_WKL_READY1 + wid] = (u8)(ready - 1);
-@@ -1737,11 +1870,15 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
+@@ -1737,11 +1904,15 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
                  slot->data = vm_read64(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 8);
                  slot->wid = wid; slot->ea = ea;
                  si->active[wid]++;
@@ -1994,7 +2030,7 @@ index 015913a..b022268 100644
                  break;
              }
          }
-@@ -1753,12 +1890,16 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
+@@ -1753,12 +1924,16 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
  
  static s32 spurs_scheduler_start(struct SpursInst* si)
  {
@@ -2011,7 +2047,7 @@ index 015913a..b022268 100644
          slot->instance = si; slot->spu_num = sn;
          slot->thread = CreateThread(NULL, 1u << 20, spurs_pm_worker, slot, 0, NULL);
          if (!slot->thread) goto failed;
-@@ -1769,6 +1910,8 @@ static s32 spurs_scheduler_start(struct SpursInst* si)
+@@ -1769,6 +1944,8 @@ static s32 spurs_scheduler_start(struct SpursInst* si)
  failed:
      AcquireSRWLockExclusive(&si->lock);
      si->stopping = 1; WakeAllConditionVariable(&si->wake);
@@ -2020,7 +2056,7 @@ index 015913a..b022268 100644
      ReleaseSRWLockExclusive(&si->lock);
      for (u32 sn = 0; sn < si->nspus; sn++) {
          HANDLE h = si->slots[sn].thread;
-@@ -1788,6 +1931,8 @@ static s32 spurs_scheduler_stop(struct SpursInst* si, u32 ea)
+@@ -1788,6 +1965,8 @@ static s32 spurs_scheduler_stop(struct SpursInst* si, u32 ea)
      for (u32 wid = 0; wid < 16; wid++)
          if (si->active[wid]) { ReleaseSRWLockExclusive(&si->lock); return CELL_SPURS_CORE_ERROR_BUSY; }
      si->stopping = 1; WakeAllConditionVariable(&si->wake);
@@ -2029,7 +2065,7 @@ index 015913a..b022268 100644
      ReleaseSRWLockExclusive(&si->lock);
      if (si->coordinator) { WaitForSingleObject(si->coordinator, INFINITE); CloseHandle(si->coordinator); si->coordinator = NULL; }
      for (u32 sn = 0; sn < si->nspus; sn++) {
-@@ -1853,13 +1998,13 @@ static s32 spurs_ready_exchange(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -1853,13 +2032,13 @@ static s32 spurs_ready_exchange(CellSpurs* spurs, CellSpursWorkloadId wid,
      if (!s_workloads[wid].in_use || s_workloads[wid].spurs_ea != si->ea) {
          spurs_api_unlock(si); return CELL_SPURS_CORE_ERROR_SRCH;
      }
@@ -2045,7 +2081,7 @@ index 015913a..b022268 100644
      vm_write32((u32)(uintptr_t)old, previous);
      spurs_api_unlock(si);
      return CELL_OK;
-@@ -2072,7 +2217,7 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
+@@ -2072,7 +2251,7 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
      if (vm_read8(ea + EF_CLEAR_MODE) == CELL_SPURS_EVENT_FLAG_CLEAR_AUTO) {
          /* Clear from the CURRENT word: bits an SPU set since `current` was
           * read must survive. */
@@ -2054,7 +2090,7 @@ index 015913a..b022268 100644
          ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~received));
          ef_line_end(ea);
      }
-@@ -2116,7 +2261,7 @@ s32 cellSpursEventFlagTryWait(CellSpursEventFlag* eventFlag, u16* bits,
+@@ -2116,7 +2295,7 @@ s32 cellSpursEventFlagTryWait(CellSpursEventFlag* eventFlag, u16* bits,
      u16 received = (mode == CELL_SPURS_EVENT_FLAG_AND) ? pattern
                                                         : (u16)(current & pattern);
      if (vm_read8(ea + EF_CLEAR_MODE) == CELL_SPURS_EVENT_FLAG_CLEAR_AUTO) {
@@ -2063,7 +2099,7 @@ index 015913a..b022268 100644
          ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~received));
          ef_line_end(ea);
      }
-@@ -2136,7 +2281,7 @@ s32 cellSpursEventFlagClear(CellSpursEventFlag* eventFlag, u16 bits)
+@@ -2136,7 +2315,7 @@ s32 cellSpursEventFlagClear(CellSpursEventFlag* eventFlag, u16 bits)
          return CELL_SPURS_TASK_ERROR_STAT;
  
      ef_lock(sync);
@@ -2072,7 +2108,7 @@ index 015913a..b022268 100644
      ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~bits));
      ef_line_end(ea);
      ef_unlock(sync);
-@@ -2178,7 +2323,8 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
+@@ -2178,7 +2357,8 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
  s32 _cellSpursSendSignal(void* taskset, u32 taskId)
  {
      uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
@@ -11073,7 +11109,7 @@ index 2cd75e0..19ca83c 100644
  void spu_raw_reg_store(uint32_t, uint32_t, unsigned) { std::abort(); }
  void cellGcm_ref_on_poll(void) { std::abort(); }
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index dbea35b..82724c4 100644
+index dbea35b..c13eda1 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
 @@ -12,6 +12,7 @@
@@ -11592,9 +11628,14 @@ index dbea35b..82724c4 100644
          const uint32_t return_pc = ctx->drain_ret_pc;
          uint32_t result = spu_interp_run_until(ctx, pc, return_pc);
          /* A live interpreter rejoin is a transfer, not a host return. Nested
-@@ -2130,7 +2263,11 @@ void spu_indirect_branch(spu_context* ctx)
-             /* cellSpursModulePoll: report "no contention — keep running".
-              * (The host scheduler admits bounded workers; this service does not preempt.) */
+@@ -2127,13 +2260,19 @@ void spu_indirect_branch(spu_context* ctx)
+             return;
+         }
+         if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
+-            /* cellSpursModulePoll: report "no contention — keep running".
+-             * (The host scheduler admits bounded workers; this service does not preempt.) */
++            /* cellSpursModulePoll: nonzero asks the module to return to the
++             * kernel (spurs_poll_should_yield); zero keeps it running. */
              unsigned n = ++g_spurs_pm_polls;
 -            if (n <= 4 || (n % 4096) == 0)
 +            /* This counter resets every quantum. Without the same trace gate
@@ -11604,8 +11645,14 @@ index dbea35b..82724c4 100644
 +            if (poll_trace && (n <= 4 || (n % 4096) == 0))
                  fprintf(stderr, "[spurs-pm] poll #%u (r3=0x%08X) -> continue\n",
                          n, ctx->gpr[3]._u32[0]);
-             ctx->gpr[3] = spu_make_preferred_u32(0);
-@@ -2241,11 +2378,32 @@ void spu_indirect_branch(spu_context* ctx)
+-            ctx->gpr[3] = spu_make_preferred_u32(0);
++            extern SPU_THREAD_LOCAL uint32_t g_spurs_pm_ea, g_spurs_pm_wid;
++            extern int spurs_poll_should_yield(uint32_t ea, uint32_t wid);
++            ctx->gpr[3] = spu_make_preferred_u32(spurs_poll_should_yield(g_spurs_pm_ea, g_spurs_pm_wid));
+             ctx->pc = ctx->gpr[0]._u32[0] & SPU_LS_MASK;
+             return;
+         }
+@@ -2241,11 +2380,32 @@ void spu_indirect_branch(spu_context* ctx)
               * Resume at depth zero so SPU_RET follows the restored guest link. */
              ctx->resident_task = ti;
              g_spu_trampoline_fn = 0;
@@ -11639,7 +11686,7 @@ index dbea35b..82724c4 100644
      /* The launched task owns the shared task-code region: resolve it there FIRST
       * so a co-resident task at the same LS base cannot shadow it. (resident_task
       * is 0 outside the region, so this only ever fires for genuine task code.) */
-@@ -2266,6 +2424,8 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2266,6 +2426,8 @@ void spu_indirect_branch(spu_context* ctx)
       * may also be registered (historical junk lifts) and must lose. */
      if (!code_owner && !fn && ctx->resident_ovl) fn = spu_lookup(ctx->pc, ctx->resident_ovl);
      if (!code_owner && !fn) fn = spu_lookup(ctx->pc, ctx->image_id);
@@ -11648,7 +11695,7 @@ index dbea35b..82724c4 100644
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -2329,7 +2489,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2329,7 +2491,7 @@ void spu_indirect_branch(spu_context* ctx)
          if (!known && n_seen < 16) {
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
@@ -11657,7 +11704,7 @@ index dbea35b..82724c4 100644
                      ctx->image_id, ctx->pc, ctx->gpr[0]._u32[0] & SPU_LS_MASK);
              { fprintf(stderr, "      last dispatched PCs (oldest first):");
                for (unsigned q = 0; q < 8; q++) {
-@@ -2362,41 +2522,37 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2362,41 +2524,37 @@ void spu_indirect_branch(spu_context* ctx)
          { uint32_t p = ctx->pc & SPU_LS_MASK;
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
@@ -11721,7 +11768,7 @@ index dbea35b..82724c4 100644
      /* WWS job-code fallback: the jobmanager PM (image 2) stages each job's
       * code into an LS buffer and branches into it. The staged blobs are
       * lifted as their own images at their LS residence addresses (image 1 =
-@@ -2814,4 +2970,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
+@@ -2814,4 +2972,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
  
  #ifdef __cplusplus
  }
@@ -13144,7 +13191,7 @@ index f8a726e..68dc615 100644
                            const uint8_t* pm_host, uint32_t pm_size,
                            uint64_t wkl_data, uint32_t wid, uint32_t spurs_ea,
 diff --git a/runtime/spu/spurs_policy.c b/runtime/spu/spurs_policy.c
-index 5d1c63d..926b695 100644
+index 5d1c63d..144fa94 100644
 --- a/runtime/spu/spurs_policy.c
 +++ b/runtime/spu/spurs_policy.c
 @@ -1,3 +1,4 @@
@@ -13152,7 +13199,16 @@ index 5d1c63d..926b695 100644
  /* spurs_policy.c — run a SPURS workload's policy module on a lifted SPU.
   *
   * The real SPURS kernel dispatches a workload by loading its policy module
-@@ -83,6 +84,35 @@ static struct PmSlot* policy_slot(uint32_t ea, uint32_t wid, uint32_t lane)
+@@ -38,6 +39,8 @@ extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
+ SPU_THREAD_LOCAL volatile unsigned g_spurs_pm_polls = 0;   /* selectWorkload calls this run */
+ SPU_THREAD_LOCAL volatile unsigned g_spurs_pm_exited = 0;  /* set when exitToKernel was taken */
+ SPU_THREAD_LOCAL volatile unsigned g_wws_batch_gets = 0;   /* loadCommands (LS 0xC00) fetch count, spu_dma.h */
++/* The instance and workload of the current run, for the module poll. */
++SPU_THREAD_LOCAL uint32_t g_spurs_pm_ea = 0, g_spurs_pm_wid = 0;
+ 
+ /* Contexts are resident per (instance, workload, physical SPU). Workload IDs
+  * from different instances must never share local store or pipeline state.
+@@ -83,6 +86,35 @@ static struct PmSlot* policy_slot(uint32_t ea, uint32_t wid, uint32_t lane)
      return slot;
  }
  
@@ -13188,7 +13244,7 @@ index 5d1c63d..926b695 100644
  static void policy_slot_release(struct PmSlot* slot)
  {
      ReleaseSRWLockExclusive(&slot->lock);
-@@ -151,10 +181,26 @@ void spurs_policy_release_instance(uint32_t ea)
+@@ -151,10 +183,26 @@ void spurs_policy_release_instance(uint32_t ea)
      ReleaseSRWLockExclusive(&s_pm_directory_lock);
  }
  
@@ -13215,6 +13271,15 @@ index 5d1c63d..926b695 100644
  {
      if (!entry || !pm_host || !pm_size || pm_size > SPU_LS_SIZE - 0xA00)
          return -1;
+@@ -289,6 +337,8 @@ int spu_run_policy_module(spu_lifted_entry_fn entry, int image_id,
+ 
+     g_spurs_pm_polls  = 0;
+     g_spurs_pm_exited = 0;
++    g_spurs_pm_ea = spurs_ea;
++    g_spurs_pm_wid = wid;
+ 
+     /* RUN/END tracing: thousands of policy dispatches per second made these
+      * unconditional fprintf+fflush pairs a real fraction of movie playback.
 diff --git a/runtime/spu/tests/test_mfc_resume_elements.c b/runtime/spu/tests/test_mfc_resume_elements.c
 index 2a930b5..efa18c2 100644
 --- a/runtime/spu/tests/test_mfc_resume_elements.c
