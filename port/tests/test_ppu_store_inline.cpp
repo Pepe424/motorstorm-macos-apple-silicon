@@ -7,6 +7,7 @@
 
 uint8_t* vm_base;
 int vm_inline_ok = 1;
+extern "C" int vm_store_inline_ok = 1;
 uint32_t ppu_vm_size;
 uint32_t ppu_hle_inject_base;
 extern "C" unsigned char g_spu_coh_bitmap[1u << 22];
@@ -15,6 +16,15 @@ extern "C" unsigned char ps3_gpu_dirty_pages[1u << 20];
 unsigned char ps3_gpu_dirty_pages[1u << 20];
 
 static unsigned slow_calls;
+static unsigned inv_calls;
+static uint32_t last_inv_ea, last_inv_bytes;
+
+extern "C" void ps3_gpu_sync_invalidate(uint32_t ea, uint32_t bytes)
+{
+    ++inv_calls;
+    last_inv_ea = ea;
+    last_inv_bytes = bytes;
+}
 
 static void slow_store(uint64_t a, uint64_t v, unsigned n)
 {
@@ -70,7 +80,13 @@ static void check(unsigned n, uint64_t a, bool expect_slow)
 static void check_all(bool off, uint32_t vm_size)
 {
     static const unsigned widths[] = {1, 2, 4, 8};
+#if defined(__APPLE__)
+    (void)vm_size;
+    /* Apple hosts always back [0, 0xE0000000) (constant span in ppu_store_inline.h). */
+    const uint32_t end = 0xE0000000u;
+#else
     const uint32_t end = vm_size && vm_size < 0xE0000000u ? vm_size : 0xE0000000u;
+#endif
     for (unsigned n : widths) {
         for (uint32_t o = 0; o < 8; ++o) {
             check(n, 0x10000u + o, off);
@@ -102,6 +118,36 @@ static void check_all(bool off, uint32_t vm_size)
         }
         check(n, 0x40003100u, off);
         memset(g_spu_coh_bitmap, 0, sizeof g_spu_coh_bitmap);
+
+        // GPU-dirty pages must route through slow path and raw stores must invalidate.
+        ps3_gpu_dirty_pages[0x40002000u >> 12] = 1;
+        check(n, 0x40002000u, true);
+        if (n > 1) check(n, 0x40001FFFu, true);
+        check(n, 0x40003000u, off);
+        ps3_gpu_dirty_pages[0x40002000u >> 12] = 0;
+    }
+
+    // vm_raw_st16 invalidation check
+    {
+        uint8_t vec[16];
+        for (uint8_t i = 0; i < 16; ++i) vec[i] = (uint8_t)(0x30u + i);
+        inv_calls = 0;
+        vm_raw_st16(0x40004000u, vec);
+        assert(inv_calls == 0);
+        assert(memcmp(vm_base + 0x40004000u, vec, 16) == 0);
+
+        ps3_gpu_dirty_pages[0x40004000u >> 12] = 1;
+        vm_raw_st16(0x40004010u, vec);
+        assert(inv_calls == 1 && last_inv_ea == 0x40004010u && last_inv_bytes == 16u);
+        assert(memcmp(vm_base + 0x40004010u, vec, 16) == 0);
+        ps3_gpu_dirty_pages[0x40004000u >> 12] = 0;
+
+        // Spanning into a dirty second page at 0x40003FF8 -> 0x40004007
+        ps3_gpu_dirty_pages[0x40004000u >> 12] = 1;
+        vm_raw_st16(0x40003FF8u, vec);
+        assert(inv_calls == 2 && last_inv_ea == 0x40003FF8u && last_inv_bytes == 16u);
+        assert(memcmp(vm_base + 0x40003FF8u, vec, 16) == 0);
+        ps3_gpu_dirty_pages[0x40004000u >> 12] = 0;
     }
 }
 
@@ -113,13 +159,16 @@ int main(int argc, char** argv)
     if (!strcmp(mode, "size")) vm_size = 0x50000000u;
     else if (!strcmp(mode, "tiny")) { vm_size = 0x10000u; off = true; }
     else if (strcmp(mode, "plain")) { setenv(mode, "1", 1); off = true; }
+    vm_store_inline_ok = (off && strcmp(mode, "tiny")) ? 0 : 1;
     void* mem = mmap(nullptr, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     assert(mem != MAP_FAILED);
     vm_base = (uint8_t*)mem;
     ppu_vm_size = vm_size;
     if (!strcmp(mode, "tiny")) {
         check(4, 0x8000u, true);
+#if !defined(__APPLE__)
         check(4, 0x40000000u, true);
+#endif
     } else {
         check_all(off, vm_size);
     }

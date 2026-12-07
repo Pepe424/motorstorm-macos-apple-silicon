@@ -66,6 +66,24 @@ endif()
 list(LENGTH RECOMP_SOURCES RECOMP_SOURCE_COUNT)
 message(STATUS "Lifted sources:  ${RECOMP_SOURCE_COUNT} file(s)")
 
+# Out-of-tree frame-step and race-lobby countdown hooks; RECOMP_DIR stays immutable.
+option(MOTORSTORM_FRAME_STEP_HOOK "Route fixed timer step and race-lobby countdown through host hooks" OFF)
+if(MOTORSTORM_FRAME_STEP_HOOK)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    foreach(unit IN ITEMS 044 058)
+        set(original "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
+        if(EXISTS "${original}")
+            set(framed "${CMAKE_CURRENT_BINARY_DIR}/frame_step/ppu_recomp_${unit}.cpp")
+            add_custom_command(OUTPUT "${framed}"
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_frame_step.py"
+                    --unit "${unit}" --input "${original}" --output "${framed}"
+                DEPENDS "${original}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_frame_step.py"
+                VERBATIM)
+            set(FRAME_STEP_OUT_${unit} "${framed}")
+        endif()
+    endforeach()
+endif()
+
 # Four sampled functions, with original bodies retained for process-level A/B.
 # The pass writes only into this platform's build tree; RECOMP_DIR is immutable.
 option(MOTORSTORM_PPU_LOCALS "Conservative PPU register-local pilot on iOS" OFF)
@@ -96,16 +114,31 @@ if(MOTORSTORM_PPU_LOCALS)
     endif()
     foreach(unit IN LISTS PPU_LOCALS_UNITS)
         set(original "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
+        set(locals_input "${original}")
+        if(MOTORSTORM_FRAME_STEP_HOOK AND DEFINED FRAME_STEP_OUT_${unit})
+            set(locals_input "${FRAME_STEP_OUT_${unit}}")
+        endif()
         set(specialized "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
         add_custom_command(OUTPUT "${specialized}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
-                ${PPU_LOCALS_MODE} "${unit}" --input "${original}" --output "${specialized}"
-            DEPENDS "${original}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
+                ${PPU_LOCALS_MODE} "${unit}" --input "${locals_input}" --output "${specialized}"
+            DEPENDS "${locals_input}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/ps3recomp/ppu_nv_dirty.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/ppu_locals.h"
             VERBATIM)
         list(REMOVE_ITEM RECOMP_SOURCES "${original}")
         list(APPEND RECOMP_SOURCES "${specialized}")
+        set(FRAME_STEP_CONSUMED_${unit} TRUE)
+    endforeach()
+endif()
+if(MOTORSTORM_FRAME_STEP_HOOK)
+    foreach(unit IN ITEMS 044 058)
+        if(DEFINED FRAME_STEP_OUT_${unit} AND NOT FRAME_STEP_CONSUMED_${unit})
+            list(REMOVE_ITEM RECOMP_SOURCES "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
+            list(APPEND RECOMP_SOURCES "${FRAME_STEP_OUT_${unit}}")
+            set_property(SOURCE "${FRAME_STEP_OUT_${unit}}" APPEND PROPERTY
+                INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${RECOMP_DIR}")
+        endif()
     endforeach()
 endif()
 

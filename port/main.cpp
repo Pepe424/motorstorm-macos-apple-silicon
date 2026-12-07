@@ -500,26 +500,33 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
  * copy to the measured flip interval so game speed stays real-time; the scale
  * (slow motion) is kept. */
 /* Real duration of the last frame in us, bounded like a 120..20 FPS frame; 0 until measured. */
-static int64_t frame_real_us;
+static std::atomic<int64_t> frame_real_us{0};
 
 extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
 {
-    static unsigned last_flips;
-    static int64_t last_ns, frame_us;
+    static std::atomic<unsigned> last_flips{0};
+    static std::atomic<int64_t> last_ns{0}, frame_us{0};
     if (!frame_vblanks) return;
     const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     const unsigned flips = cellGcm_flip_request_count();
-    if (flips != last_flips) {
-        if (last_ns) frame_us = (now - last_ns) / 1000 / (int64_t)(flips - last_flips);
-        last_flips = flips;
-        last_ns = now;
+    const unsigned prev = last_flips.load(std::memory_order_relaxed);
+    if (flips != prev) {
+        const unsigned df = flips - prev;
+        const int64_t prev_ns = last_ns.load(std::memory_order_relaxed);
+        /* Ignore multi-frame gaps (pause/loading hitches) so they don't skew frame_us. */
+        if (prev_ns && df > 0 && df <= 2)
+            frame_us.store((now - prev_ns) / 1000 / (int64_t)df, std::memory_order_relaxed);
+        last_flips.store(flips, std::memory_order_relaxed);
+        last_ns.store(now, std::memory_order_relaxed);
     }
     const uint32_t vblanks = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x18));
     const uint32_t rate = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x10));
-    if (!frame_us) return;
+    const int64_t cur_us = frame_us.load(std::memory_order_relaxed);
+    if (!cur_us) return;
     /* Bound hitches (loading, a stall) like a 20 FPS frame instead of a jump. */
-    const int64_t real_us = frame_real_us = frame_us < 8333 ? 8333 : frame_us > 50000 ? 50000 : frame_us;
+    const int64_t real_us = cur_us < 8333 ? 8333 : cur_us > 50000 ? 50000 : cur_us;
+    frame_real_us.store(real_us, std::memory_order_relaxed);
     if (vblanks - 1 >= 8 || rate - 1 >= 240) return;
     uint64_t* d = (uint64_t*)(vm_base + delta);
     const int64_t step = (int64_t)__builtin_bswap64(*d);
@@ -532,12 +539,17 @@ extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
  * below 30 FPS it counts every frame, as the original game does. */
 extern "C" uint32_t motorstorm_frame_ticks(void)
 {
-    static int64_t acc;
+    static std::atomic<int64_t> acc{0};
     const int64_t tick_us = 1000000 / 30;
-    if (!frame_vblanks || !frame_real_us) return 1;
-    acc += frame_real_us;
-    if (acc < tick_us) return 0;
-    acc = acc - tick_us < tick_us ? acc - tick_us : tick_us;
+    const int64_t real_us = frame_real_us.load(std::memory_order_relaxed);
+    if (!frame_vblanks || !real_us) return 1;
+    int64_t next = acc.load(std::memory_order_relaxed) + real_us;
+    if (next < tick_us) {
+        acc.store(next, std::memory_order_relaxed);
+        return 0;
+    }
+    next = next - tick_us < tick_us ? next - tick_us : tick_us;
+    acc.store(next, std::memory_order_relaxed);
     return 1;
 }
 

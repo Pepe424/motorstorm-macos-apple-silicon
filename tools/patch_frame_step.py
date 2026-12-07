@@ -64,8 +64,20 @@ def main():
                         default=ROOT / "port/recompiled/ppu_recomp_058.cpp")
     parser.add_argument("--lobby-source", type=Path,
                         default=ROOT / "port/recompiled/ppu_recomp_044.cpp")
+    parser.add_argument("--unit", choices=("044", "058"),
+                        help="Single translation unit to emit into --output")
+    parser.add_argument("--input", type=Path, help="Input path when using --unit")
+    parser.add_argument("--output", type=Path, help="Output path when using --unit")
     parser.add_argument("--check", action="store_true", help="Verify without writing")
     args = parser.parse_args()
+    if args.unit:
+        if not args.input or not args.output:
+            parser.error("--unit requires --input and --output")
+        fn = patch_lobby if args.unit == "044" else patch
+        after = fn(args.input.read_text())
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(after)
+        return
     for path, fn, name in ((args.source, patch, "Frame-step hook"),
                            (args.lobby_source, patch_lobby, "Race-lobby tick hook")):
         before = path.read_text()

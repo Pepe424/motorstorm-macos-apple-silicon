@@ -114,3 +114,24 @@ static inline __attribute__((always_inline)) void vm_write64_inl(uint64_t a, uin
 #define vm_write16(a, v) vm_write16_inl((a), (v))
 #define vm_write32(a, v) vm_write32_inl((a), (v))
 #define vm_write64(a, v) vm_write64_inl((a), (v))
+
+static inline __attribute__((always_inline)) void vm_raw_st16_inl(uint64_t a, const void* src)
+{
+    const uint32_t ea = (uint32_t)a;
+    const uint32_t last = (ea <= 0xFFFFFFFFu - 15u) ? (ea + 15u) : 0xFFFFFFFFu;
+    if (__builtin_expect(ps3_gpu_dirty_pages[ea >> 12] | ps3_gpu_dirty_pages[last >> 12], 0))
+        ps3_gpu_sync_invalidate(ea, 16u);
+    vm_raw_st16(a, src);
+}
+#define vm_raw_st16(a, src) vm_raw_st16_inl((a), (src))
+
+#undef VM_RAW_ST
+#define VM_RAW_ST(T, ea, val) do { \
+    const uint32_t _ea = (uint32_t)(ea); \
+    const uint32_t _last = (_ea <= 0xFFFFFFFFu - (uint32_t)(sizeof(T) - 1u)) ? (_ea + (uint32_t)(sizeof(T) - 1u)) : 0xFFFFFFFFu; \
+    if (__builtin_expect(ps3_gpu_dirty_pages[_ea >> 12] | ps3_gpu_dirty_pages[_last >> 12], 0)) \
+        ps3_gpu_sync_invalidate(_ea, (uint32_t)sizeof(T)); \
+    uint8_t* _p = vm_base + _ea; T _v = (val); \
+    if (!((uintptr_t)_p & (sizeof(T) - 1))) __atomic_store_n((T*)_p, _v, __ATOMIC_RELAXED); \
+    else memcpy(_p, &_v, sizeof(T)); \
+} while (0)

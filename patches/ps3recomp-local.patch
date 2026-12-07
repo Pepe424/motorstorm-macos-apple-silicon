@@ -140,6 +140,32 @@ index 04ab80c0..9281e288 100644
      endif()
  
      # The HLSL -> SPIR-V translation cache, memory and disk. Needs glslang
+diff --git a/docs/SHADOW_COMPARISON.md b/docs/SHADOW_COMPARISON.md
+index df98ec6d..e8d6b201 100644
+--- a/docs/SHADOW_COMPARISON.md
++++ b/docs/SHADOW_COMPARISON.md
+@@ -7,8 +7,11 @@ non-depth textures and alpha-kill keep the existing raw sampling behavior.
+ 
+ TEX compares source z with stored red-channel depth. TXP divides xyz by w
+ before comparison. The reference is clamped to [0,1], and the scalar comparison
+-is replicated into all four lanes. Comparisons are reference <, ==, <=, >, !=,
+-and >= stored depth in control order. Linear sampling compares four texel
++is replicated into all four lanes. Comparisons are stored depth <, ==, <=, >,
++!=, and >= the reference in control order (`depth FUNC reference`). That is
++the reverse of ARB_shadow's `reference FUNC depth`: a shadow map sampled with
++GREATER is lit where the stored occluder depth is beyond the fragment's
++reference. Linear sampling compares four texel
+ centers separately before interpolating visibility; it does not compare a
+ filtered depth value. The existing sampler supplies address/border behavior.
+ 
+@@ -45,5 +48,6 @@ Contract references:
+   https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/RSX/RSXThread.cpp
+ - RPCS3 FragmentProgramDecompiler.cpp: TEX/TXP shadow reference and replication.
+   https://github.com/RPCS3/rpcs3/blob/master/rpcs3/Emu/RSX/Program/FragmentProgramDecompiler.cpp
+-- OpenGL ARB_shadow: reference direction/clamp and comparison before filtering.
++- OpenGL ARB_shadow: reference clamp and comparison before filtering. Its
++  comparison direction is the reverse of the RSX's (see above).
+   https://registry.khronos.org/OpenGL/extensions/ARB/ARB_shadow.txt
 diff --git a/include/ps3emu/guest_read_sync.h b/include/ps3emu/guest_read_sync.h
 new file mode 100644
 index 00000000..1c9455da
@@ -2199,7 +2225,7 @@ index 3dcd91d5..f8063fcd 100644
  {
      vm_base = calloc(1, 65536);
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 015913a8..e443bc6f 100644
+index 015913a8..0fd50651 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
 @@ -11,6 +11,8 @@
@@ -2527,34 +2553,97 @@ index 015913a8..e443bc6f 100644
      struct SpursInst* si = (struct SpursInst*)p;
      int disabled = getenv("PS3_NO_SPURS_PM") != NULL;
      AcquireSRWLockExclusive(&si->lock);
-@@ -1724,7 +1914,7 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
-                 if (kicked) si->idle[wid] = 0;
+@@ -1705,45 +1895,61 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
+         for (u32 sn = 0; sn < si->nspus; sn++) {
+             struct SpursPmSlot* slot = &si->slots[sn];
+             if (slot->busy) continue;
++            /* Prefer kicked workloads first, then lowest priority number (highest SPURS priority),
++             * breaking ties in round-robin order from si->cursor. */
++            const u16 sig_all = vm_read16(ea + SPURS_WKL_SIGNAL1);
++            int best_wid = -1, best_kicked = -1;
++            u32 best_prio = 0xFFu;
++            WklPm* best_pm = NULL;
+             for (u32 checked = 0; checked < 16; checked++) {
+-                u32 wid = si->cursor;
+-                si->cursor = (wid + 1) & 15;
++                const u32 wid = (si->cursor + checked) & 15u;
+                 if (!(enabled & (0x80000000u >> wid)) ||
+                     vm_read8(ea + SPURS_WKL_STATE1 + wid) != 2 ||
+                     !s_workloads[wid].in_use || s_workloads[wid].spurs_ea != ea)
+                     continue;
+-                if (!vm_read8(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 0x18 + sn))
+-                    continue; /* priority zero makes this physical lane ineligible */
+-                u32 maxcont = vm_read8(ea + SPURS_WKL_MAXCONT + wid);
++                const u32 prio = vm_read8(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 0x18 + sn);
++                if (!prio) continue; /* priority zero makes this physical lane ineligible */
++                const u32 maxcont = vm_read8(ea + SPURS_WKL_MAXCONT + wid);
+                 if (!maxcont || si->active[wid] >= maxcont) continue;
+                 WklPm* pm = spurs_resolve_pm(wid);
+                 if (!pm) continue;
+-                u32 signal = vm_read16(ea + SPURS_WKL_SIGNAL1);
+-                u32 ready = vm_read8(ea + SPURS_WKL_READY1 + wid);
+-                int kicked = ready || (signal & (0x8000u >> wid));
+-                if (kicked) si->idle[wid] = 0;
++                const u32 ready = vm_read8(ea + SPURS_WKL_READY1 + wid);
++                const int kicked = (ready || (sig_all & (0x8000u >> wid))) ? 1 : 0;
                  if (!kicked && (si->pass_no & ((1u << si->idle[wid]) - 1)))
                      continue;
 -                spu_lockline_lock();
-+                ef_line_begin(ea);
-                 ready = vm_read8(ea + SPURS_WKL_READY1 + wid);
-                 signal = vm_read16(ea + SPURS_WKL_SIGNAL1);
-                 if (ready) vm_base[ea + SPURS_WKL_READY1 + wid] = (u8)(ready - 1);
-@@ -1737,11 +1927,15 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
-                 slot->data = vm_read64(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 8);
-                 slot->wid = wid; slot->ea = ea;
-                 si->active[wid]++;
+-                ready = vm_read8(ea + SPURS_WKL_READY1 + wid);
+-                signal = vm_read16(ea + SPURS_WKL_SIGNAL1);
+-                if (ready) vm_base[ea + SPURS_WKL_READY1 + wid] = (u8)(ready - 1);
+-                if (signal & (0x8000u >> wid))
+-                    ef_w16(ea + SPURS_WKL_SIGNAL1, (u16)(signal & ~(0x8000u >> wid)));
+-                ef_line_end(ea);
+-                slot->fn = pm->fn; slot->image_id = pm->image_id;
+-                slot->pm = vm_base + (u32)(uintptr_t)s_workloads[wid].pm;
+-                slot->pm_size = s_workloads[wid].sizePm;
+-                slot->data = vm_read64(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 8);
+-                slot->wid = wid; slot->ea = ea;
+-                si->active[wid]++;
 -                spu_lockline_lock();
-+                ef_line_begin(ea);
-                 vm_base[ea + SPURS_WKL_CURCONT + wid] = si->active[wid];
-                 ef_line_end(ea);
-                 slot->busy = 1;
+-                vm_base[ea + SPURS_WKL_CURCONT + wid] = si->active[wid];
+-                ef_line_end(ea);
+-                slot->busy = 1;
 -                WakeAllConditionVariable(&si->wake);
-+                /* Only this lane's predicate changed. Waking all idle SPUs
-+                 * for every admission/completion creates a lock convoy. The
-+                 * coordinator has its own wake condition for ready counts. */
-+                if (si->targeted_wake) WakeConditionVariable(&slot->work_ready);
-+                else WakeAllConditionVariable(&si->wake);
-                 break;
+-                break;
++                if (best_wid < 0 || kicked > best_kicked ||
++                    (kicked == best_kicked && prio < best_prio)) {
++                    best_wid = (int)wid;
++                    best_kicked = kicked;
++                    best_prio = prio;
++                    best_pm = pm;
++                }
              }
++            if (best_wid < 0) continue;
++            const u32 wid = (u32)best_wid;
++            si->cursor = (wid + 1u) & 15u;
++            if (best_kicked) si->idle[wid] = 0;
++            ef_line_begin(ea);
++            u32 ready = vm_read8(ea + SPURS_WKL_READY1 + wid);
++            u16 signal = vm_read16(ea + SPURS_WKL_SIGNAL1);
++            if (ready) vm_base[ea + SPURS_WKL_READY1 + wid] = (u8)(ready - 1);
++            if (signal & (0x8000u >> wid))
++                ef_w16(ea + SPURS_WKL_SIGNAL1, (u16)(signal & ~(0x8000u >> wid)));
++            u8 new_act = (u8)(si->active[wid] + 1);
++            __atomic_store_n(&si->active[wid], new_act, __ATOMIC_RELAXED);
++            vm_base[ea + SPURS_WKL_CURCONT + wid] = new_act;
++            ef_line_end(ea);
++            slot->fn = best_pm->fn; slot->image_id = best_pm->image_id;
++            slot->pm = vm_base + (u32)(uintptr_t)s_workloads[wid].pm;
++            slot->pm_size = s_workloads[wid].sizePm;
++            slot->data = vm_read64(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 8);
++            slot->wid = wid; slot->ea = ea;
++            __atomic_store_n(&slot->busy, 1, __ATOMIC_RELEASE);
++            /* Only this lane's predicate changed. Waking all idle SPUs
++             * for every admission/completion creates a lock convoy. The
++             * coordinator has its own wake condition for ready counts. */
++            if (si->targeted_wake) WakeConditionVariable(&slot->work_ready);
++            else WakeAllConditionVariable(&si->wake);
          }
-@@ -1753,12 +1947,16 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
+         ReleaseSRWLockExclusive(&s_workload_registry_lock);
+     }
+@@ -1753,12 +1959,16 @@ static DWORD WINAPI spurs_kernel_thread(LPVOID p)
  
  static s32 spurs_scheduler_start(struct SpursInst* si)
  {
@@ -2571,7 +2660,7 @@ index 015913a8..e443bc6f 100644
          slot->instance = si; slot->spu_num = sn;
          slot->thread = CreateThread(NULL, 1u << 20, spurs_pm_worker, slot, 0, NULL);
          if (!slot->thread) goto failed;
-@@ -1769,6 +1967,8 @@ static s32 spurs_scheduler_start(struct SpursInst* si)
+@@ -1769,6 +1979,8 @@ static s32 spurs_scheduler_start(struct SpursInst* si)
  failed:
      AcquireSRWLockExclusive(&si->lock);
      si->stopping = 1; WakeAllConditionVariable(&si->wake);
@@ -2580,7 +2669,7 @@ index 015913a8..e443bc6f 100644
      ReleaseSRWLockExclusive(&si->lock);
      for (u32 sn = 0; sn < si->nspus; sn++) {
          HANDLE h = si->slots[sn].thread;
-@@ -1788,6 +1988,8 @@ static s32 spurs_scheduler_stop(struct SpursInst* si, u32 ea)
+@@ -1788,6 +2000,8 @@ static s32 spurs_scheduler_stop(struct SpursInst* si, u32 ea)
      for (u32 wid = 0; wid < 16; wid++)
          if (si->active[wid]) { ReleaseSRWLockExclusive(&si->lock); return CELL_SPURS_CORE_ERROR_BUSY; }
      si->stopping = 1; WakeAllConditionVariable(&si->wake);
@@ -2589,7 +2678,7 @@ index 015913a8..e443bc6f 100644
      ReleaseSRWLockExclusive(&si->lock);
      if (si->coordinator) { WaitForSingleObject(si->coordinator, INFINITE); CloseHandle(si->coordinator); si->coordinator = NULL; }
      for (u32 sn = 0; sn < si->nspus; sn++) {
-@@ -1853,13 +2055,13 @@ static s32 spurs_ready_exchange(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -1853,13 +2067,13 @@ static s32 spurs_ready_exchange(CellSpurs* spurs, CellSpursWorkloadId wid,
      if (!s_workloads[wid].in_use || s_workloads[wid].spurs_ea != si->ea) {
          spurs_api_unlock(si); return CELL_SPURS_CORE_ERROR_SRCH;
      }
@@ -2605,7 +2694,7 @@ index 015913a8..e443bc6f 100644
      vm_write32((u32)(uintptr_t)old, previous);
      spurs_api_unlock(si);
      return CELL_OK;
-@@ -2072,7 +2274,7 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
+@@ -2072,7 +2286,7 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
      if (vm_read8(ea + EF_CLEAR_MODE) == CELL_SPURS_EVENT_FLAG_CLEAR_AUTO) {
          /* Clear from the CURRENT word: bits an SPU set since `current` was
           * read must survive. */
@@ -2614,7 +2703,7 @@ index 015913a8..e443bc6f 100644
          ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~received));
          ef_line_end(ea);
      }
-@@ -2116,7 +2318,7 @@ s32 cellSpursEventFlagTryWait(CellSpursEventFlag* eventFlag, u16* bits,
+@@ -2116,7 +2330,7 @@ s32 cellSpursEventFlagTryWait(CellSpursEventFlag* eventFlag, u16* bits,
      u16 received = (mode == CELL_SPURS_EVENT_FLAG_AND) ? pattern
                                                         : (u16)(current & pattern);
      if (vm_read8(ea + EF_CLEAR_MODE) == CELL_SPURS_EVENT_FLAG_CLEAR_AUTO) {
@@ -2623,7 +2712,7 @@ index 015913a8..e443bc6f 100644
          ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~received));
          ef_line_end(ea);
      }
-@@ -2136,7 +2338,7 @@ s32 cellSpursEventFlagClear(CellSpursEventFlag* eventFlag, u16 bits)
+@@ -2136,7 +2350,7 @@ s32 cellSpursEventFlagClear(CellSpursEventFlag* eventFlag, u16 bits)
          return CELL_SPURS_TASK_ERROR_STAT;
  
      ef_lock(sync);
@@ -2632,7 +2721,7 @@ index 015913a8..e443bc6f 100644
      ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~bits));
      ef_line_end(ea);
      ef_unlock(sync);
-@@ -2178,7 +2380,8 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
+@@ -2178,7 +2392,8 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
  s32 _cellSpursSendSignal(void* taskset, u32 taskId)
  {
      uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
@@ -3799,7 +3888,7 @@ index b58a830b..ed5aecab 100644
      u32 depth_format;
      u32 raster_type;     /* 1 = pitch (linear), 2 = swizzle                */
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index bb7675cd..7221d63a 100644
+index bb7675cd..944f8048 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -1,3 +1,6 @@
@@ -4681,7 +4770,12 @@ index bb7675cd..7221d63a 100644
 +         * with resources reused by the game. Retain dirty marks elsewhere. */
 +        u32 first = (address - ea) / s->pitch;
 +        u32 end = (address - ea + bytes - 1) / s->pitch;
-+        int tiny = (u64)s->w * s->h <= 4096u;
++        static int async_on = -1;
++        if (async_on < 0) { const char* e = getenv("RSX_ENGINE_ASYNC_READBACK"); async_on = e && atoi(e); }
++        static int push_on = -1;
++        if (push_on < 0) { const char* e = getenv("RSX_ENGINE_CPU_PUSH"); push_on = !e || atoi(e); }
++        const char* cache = getenv("RSX_ENGINE_CPU_READBACK_CACHE");
++        int tiny = (u64)s->w * s->h <= 4096u && async_on && push_on && cache && atoi(cache);
 +        if (tiny) {
 +            const u64 full_end = (u64)ea + (u64)s->pitch * s->h;
 +            for (u32 k = 0; k < g.n_surfaces && tiny; ++k) {
@@ -4698,16 +4792,13 @@ index bb7675cd..7221d63a 100644
 +            }
 +        }
 +        if (tiny) { first = 0; end = s->h - 1; }
-+        static int async_on = -1;
-+        if (async_on < 0) { const char* e = getenv("RSX_ENGINE_ASYNC_READBACK"); async_on = e && atoi(e); }
 +        s_cpu_read_async = async_on;
-+        s_cpu_read_filter_dirty = 1;
++        s_cpu_read_filter_dirty = eng_cpu_demand();
 +        copied = eng_guest_read_slot(best, s->location, s->offset + first * s->pitch,
 +                            s->pitch, s->w * eng_surface_guest_bpp(s),
 +                            end - first + 1, 0, first);
 +        s_cpu_read_filter_dirty = 0;
 +        s_cpu_read_async = 0;
-+        const char* cache = getenv("RSX_ENGINE_CPU_READBACK_CACHE");
 +        if (copied && cache && atoi(cache))
 +            for (u32 row = first; row <= end; ++row)
 +                eng_cpu_row_clean(best, ea + row * s->pitch, s->w * eng_surface_guest_bpp(s));
@@ -4716,9 +4807,7 @@ index bb7675cd..7221d63a 100644
 +         * Serve it like the asynchronous read does -- the newest completed
 +         * frame -- but pushed at present (eng_cpu_push), so its loads find
 +         * clean guest memory. RSX_ENGINE_CPU_PUSH=0: on demand only. */
-+        static int push_on = -1;
-+        if (push_on < 0) { const char* e = getenv("RSX_ENGINE_CPU_PUSH"); push_on = !e || atoi(e); }
-+        if (copied && tiny && async_on && push_on && cache && atoi(cache) && !s->cpu_marked)
++        if (copied && tiny && !s->cpu_marked)
 +            s->cpu_push = 1;
 +        static u32 count;
 +        if (count++ < 16) fprintf(stderr, "[rsx CPU read] %08X %u <- %08X row %u\n", address, bytes, s->offset, first);
@@ -6539,7 +6628,7 @@ index 4dec1d63..67966970 100644
  void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32 h);
  
 diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
-index d137820b..77ff24e1 100644
+index d137820b..6f483905 100644
 --- a/libs/video/rsx_fp_decompiler.c
 +++ b/libs/video/rsx_fp_decompiler.c
 @@ -235,6 +235,90 @@ u64 rsx_fp_structural_hash(const u8* ucode, u32 max_bytes, u64 seed)
@@ -6678,7 +6767,22 @@ index d137820b..77ff24e1 100644
  /* Decoded view of one source word. */
  typedef struct {
      u32 type;       /* FP_REG_TYPE_* */
-@@ -1106,13 +1228,13 @@ static int rsx_fp_decompile_internal(
+@@ -482,9 +604,11 @@ static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
+ {
+     char tex[32], text[4096];
+     snprintf(tex, sizeof tex, cube_mask ? "rsx_tex%u" : "rsx_tex[%u]", unit);
+-    const char* cmp[] = { "0.0", "reference < depth", "reference == depth",
+-        "reference <= depth", "reference > depth", "reference != depth",
+-        "reference >= depth", "1.0" };
++    /* The RSX compares the stored depth with the reference (depth FUNC reference),
++     * the reverse of ARB_shadow's order (reference FUNC depth). */
++    const char* cmp[] = { "0.0", "depth < reference", "depth == reference",
++        "depth <= reference", "depth > reference", "depth != reference",
++        "depth >= reference", "1.0" };
+     snprintf(text, sizeof text,
+         "float _rsx_shadow_cmp%u(float reference, float depth) { return (float)(%s); }\n"
+         "float4 _rsx_shadow%u(float3 coordinate) {\n"
+@@ -1106,13 +1230,13 @@ static int rsx_fp_decompile_internal(
               * results (DPx/RCP/...) replicate, which is also the hardware
               * behavior. */
              if (has_dest && is_uncond && !set_cond) {
@@ -6694,7 +6798,7 @@ index d137820b..77ff24e1 100644
              } else {
                  /* Predicated and/or CC-writing instruction. */
                  char buf[1200];
-@@ -1142,6 +1264,8 @@ static int rsx_fp_decompile_internal(
+@@ -1142,6 +1266,8 @@ static int rsx_fp_decompile_internal(
                                   reg, dst_idx, m, m, m, reg, dst_idx, m);
                      }
                      out_puts(&o, buf);
@@ -6704,10 +6808,20 @@ index d137820b..77ff24e1 100644
                  if (set_cond) {
                      /* CC receives the destination value (post-select), masked;
 diff --git a/libs/video/rsx_fp_decompiler.h b/libs/video/rsx_fp_decompiler.h
-index 670e8863..d63dc7cf 100644
+index 670e8863..ef110597 100644
 --- a/libs/video/rsx_fp_decompiler.h
 +++ b/libs/video/rsx_fp_decompiler.h
-@@ -152,6 +152,27 @@ int rsx_fp_collect_constants(
+@@ -124,7 +124,8 @@ int rsx_fp_decompile_buffered_ex(
+ /* Native depth texture comparison metadata. Disabled descriptors preserve the
+  * original shader byte-for-byte. enabled=2 marks an active unsupported layout.
+  * RSX ADDRESS zfunc0/7 and texture alpha-kill bypass comparison; modes1..6
+- * compare the source reference against stored depth. R32 color snapshots are
++ * compare stored depth against the source reference (depth FUNC reference,
++ * the reverse of ARB_shadow's order). R32 color snapshots are
+  * sampled explicitly, so no native depth texture/SampleCmp binding is needed.
+  * Supported: decoded D24_D8/D16, 2D TEX/TXP, one level, matching nearest or
+  * linear min/mag filters. Float-depth formats, cubes/3D, multiple levels and
+@@ -152,6 +153,27 @@ int rsx_fp_collect_constants(
   * malformed input. */
  u64 rsx_fp_structural_hash(const u8* ucode, u32 max_bytes, u64 seed);
  
@@ -14153,6 +14267,28 @@ index 00000000..06f0ec52
 +    printf("sampled dimensions failures: %d\n", g_failures);
 +    return g_failures ? 1 : 0;
 +}
+diff --git a/libs/video/tests/test_shadow_compare_metal.m b/libs/video/tests/test_shadow_compare_metal.m
+index 8844a8ab..6e70daa5 100644
+--- a/libs/video/tests/test_shadow_compare_metal.m
++++ b/libs/video/tests/test_shadow_compare_metal.m
+@@ -7,7 +7,7 @@ u8* vm_base;
+ u32 cellGcmResolveLocated(int local,u32 off){(void)local;return off;}
+ static int checks,failures;
+ #define CHECK(c,n) do{checks++;if(!(c)){failures++;fprintf(stderr,"FAIL %s\n",n);}}while(0)
+-static float expected(unsigned mode,float ref,float d){switch(mode){case 1:return ref<d;case 2:return ref==d;case 3:return ref<=d;case 4:return ref>d;case 5:return ref!=d;case 6:return ref>=d;default:return d;}}
++static float expected(unsigned mode,float ref,float d){switch(mode){case 1:return d<ref;case 2:return d==ref;case 3:return d<=ref;case 4:return d>ref;case 5:return d!=ref;case 6:return d>=ref;default:return d;}}
+ int main(void){@autoreleasepool{
+  s_dev=MTLCreateSystemDefaultDevice();if(!s_dev)return 2;s_queue=[s_dev newCommandQueue];vm_base=calloc(1,4096);
+  rsx_test_fp_instr(vm_base+256,RSX_TEST_FP_OPC(0x18)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_INSRC_TC0|RSX_TEST_FP_END,RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);
+@@ -20,7 +20,7 @@ int main(void){@autoreleasepool{
+  for(unsigned mode=0;mode<8;mode++)for(int refindex=0;refindex<4;refindex++){
+   float tc[4]={refindex==3?1.0f:.5f,refindex==3?1.0f:.5f,refindex==0?.25f:refindex==1?.5f:refindex==2?.75f:1.5f,refindex==3?2.0f:1.0f};st.textures[0].address=(mode<<28)|0x30303;
+   int slot=fp_slot_for(&st,&uc,0);CHECK(slot>=0,"guest TXP compilation");if(slot<0)continue;MTLRenderPipelineDescriptor*pd=[MTLRenderPipelineDescriptor new];pd.vertexFunction=[vl newFunctionWithName:@"vs"];pd.fragmentFunction=s_fp_cache[slot].fn;pd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA32Float;id<MTLRenderPipelineState>pipe=[s_dev newRenderPipelineStateWithDescriptor:pd error:&err];CHECK(pipe!=nil,"actual translated fragment pipeline");if(!pipe)return 2;
+-  MTLRenderPassDescriptor*rp=[MTLRenderPassDescriptor renderPassDescriptor];rp.colorAttachments[0].texture=out;rp.colorAttachments[0].loadAction=MTLLoadActionClear;rp.colorAttachments[0].storeAction=MTLStoreActionStore;id<MTLCommandBuffer>cb=[s_queue commandBuffer];id<MTLRenderCommandEncoder>e=[cb renderCommandEncoderWithDescriptor:rp];[e setRenderPipelineState:pipe];[e setVertexBytes:tc length:sizeof(tc) atIndex:0];[e setFragmentTexture:depth atIndex:0];[e setFragmentSamplerState:sampler atIndex:0];[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[e endEncoding];[cb commit];[cb waitUntilCompleted];CHECK(cb.status==MTLCommandBufferStatusCompleted&&!cb.error,"GPU draw completes");float pixel[4]={0};[out getBytes:pixel bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];float want=expected(mode,tc[2]/tc[3],d);CHECK(fabsf(pixel[0]-want)<1e-6,"reference-to-stored-depth compare or raw endpoint bypass");printf("mode%u reference%g stored%g actual%g expected%g\n",mode,tc[2]/tc[3],d,pixel[0],want);
++  MTLRenderPassDescriptor*rp=[MTLRenderPassDescriptor renderPassDescriptor];rp.colorAttachments[0].texture=out;rp.colorAttachments[0].loadAction=MTLLoadActionClear;rp.colorAttachments[0].storeAction=MTLStoreActionStore;id<MTLCommandBuffer>cb=[s_queue commandBuffer];id<MTLRenderCommandEncoder>e=[cb renderCommandEncoderWithDescriptor:rp];[e setRenderPipelineState:pipe];[e setVertexBytes:tc length:sizeof(tc) atIndex:0];[e setFragmentTexture:depth atIndex:0];[e setFragmentSamplerState:sampler atIndex:0];[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[e endEncoding];[cb commit];[cb waitUntilCompleted];CHECK(cb.status==MTLCommandBufferStatusCompleted&&!cb.error,"GPU draw completes");float pixel[4]={0};[out getBytes:pixel bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];float want=expected(mode,tc[2]/tc[3],d);CHECK(fabsf(pixel[0]-want)<1e-6,"stored-depth-to-reference compare or raw endpoint bypass");printf("mode%u reference%g stored%g actual%g expected%g\n",mode,tc[2]/tc[3],d,pixel[0],want);
+  }
+  MtlDraw draw;memset(&draw,0,sizeof draw);
+  st.textures[0].address=(3u<<28)|0x30303;
 diff --git a/libs/video/tests/test_surface_seed.c b/libs/video/tests/test_surface_seed.c
 new file mode 100644
 index 00000000..d475eaf4
@@ -28476,10 +28612,10 @@ index ac13929c..8fba9a45 100644
      print(f"wrote {args.out}: {len(regs)} NID handlers from {nlibs} module(s)")
  
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6e28f3b7..6c39d9bc 100644
+index 6e28f3b7..4f9dc894 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -144,11 +144,12 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
+@@ -144,14 +144,18 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
  #ifdef __cplusplus
  extern "C" {
  #endif
@@ -28492,8 +28628,15 @@ index 6e28f3b7..6c39d9bc 100644
 +#define VM_RAW_LD(T, ea) ({ ps3_gpu_read_sync((uint32_t)(ea), sizeof(T)); const uint8_t* _p = vm_base + (uint32_t)(ea); T _v; \
      if (!((uintptr_t)_p & (sizeof(T) - 1))) _v = __atomic_load_n((const T*)_p, __ATOMIC_RELAXED); \
      else memcpy(&_v, _p, sizeof(T)); _v; })
- #define VM_RAW_ST(T, ea, val) do { uint8_t* _p = vm_base + (uint32_t)(ea); T _v = (val); \
-@@ -166,16 +167,24 @@ extern uint32_t ppu_hle_inject_base;
+-#define VM_RAW_ST(T, ea, val) do { uint8_t* _p = vm_base + (uint32_t)(ea); T _v = (val); \
++#define VM_RAW_ST(T, ea, val) do { const uint32_t _ea = (uint32_t)(ea); \
++    const uint32_t _last = (_ea <= 0xFFFFFFFFu - (uint32_t)(sizeof(T) - 1u)) ? (_ea + (uint32_t)(sizeof(T) - 1u)) : 0xFFFFFFFFu; \
++    if (__builtin_expect(ps3_gpu_dirty_pages[_ea >> 12] | ps3_gpu_dirty_pages[_last >> 12], 0)) ps3_gpu_sync_invalidate(_ea, (uint32_t)sizeof(T)); \
++    uint8_t* _p = vm_base + _ea; T _v = (val); \
+     if (!((uintptr_t)_p & (sizeof(T) - 1))) __atomic_store_n((T*)_p, _v, __ATOMIC_RELAXED); \
+     else memcpy(_p, &_v, sizeof(T)); } while (0)
+ static inline void vm_raw_ld16(void* dst, uint64_t ea) {   /* quadword-aligned */
+@@ -166,16 +170,24 @@ extern uint32_t ppu_hle_inject_base;
  #ifdef __cplusplus
  }
  #endif
@@ -28521,7 +28664,7 @@ index 6e28f3b7..6c39d9bc 100644
      return vm_read8(a);
  }
  static inline uint16_t vm_read16_inl(uint64_t a)
-@@ -183,8 +192,8 @@ static inline uint16_t vm_read16_inl(uint64_t a)
+@@ -183,8 +195,8 @@ static inline uint16_t vm_read16_inl(uint64_t a)
      const uint32_t ea = (uint32_t)a;
      if (vm_inl_ok(ea, 2)) {   /* aligned: single-copy atomic, as on Cell */
          uint16_t v;
@@ -28532,7 +28675,7 @@ index 6e28f3b7..6c39d9bc 100644
          return __builtin_bswap16(v); }
      return vm_read16(a);
  }
-@@ -193,8 +202,8 @@ static inline uint32_t vm_read32_inl(uint64_t a)
+@@ -193,8 +205,8 @@ static inline uint32_t vm_read32_inl(uint64_t a)
      const uint32_t ea = (uint32_t)a;
      if (vm_inl_ok(ea, 4)) {   /* aligned: single-copy atomic, as on Cell */
          uint32_t v;
@@ -28543,7 +28686,7 @@ index 6e28f3b7..6c39d9bc 100644
          return __builtin_bswap32(v); }
      return vm_read32(a);
  }
-@@ -203,8 +212,8 @@ static inline uint64_t vm_read64_inl(uint64_t a)
+@@ -203,8 +215,8 @@ static inline uint64_t vm_read64_inl(uint64_t a)
      const uint32_t ea = (uint32_t)a;
      if (vm_inl_ok(ea, 8)) {   /* aligned: single-copy atomic, as on Cell */
          uint64_t v;
@@ -28554,7 +28697,7 @@ index 6e28f3b7..6c39d9bc 100644
          return __builtin_bswap64(v); }
      return vm_read64(a);
  }
-@@ -4193,6 +4202,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
+@@ -4193,6 +4205,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
      return None
  
  
@@ -28640,7 +28783,7 @@ index 6e28f3b7..6c39d9bc 100644
  def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts=None):
      """Find `mtctr rX; bctr` switch dispatchers and read their jump tables.
  
-@@ -4488,6 +4576,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4488,6 +4579,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
                  break                           # first definition of cand wins/loses
              if disp is not None:
                  _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
