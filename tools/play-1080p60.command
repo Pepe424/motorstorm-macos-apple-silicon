@@ -11,6 +11,9 @@ export MOTORSTORM_JOB_EVENT_WAIT="${MOTORSTORM_JOB_EVENT_WAIT:-0}"
 # Wake only the SPURS worker given work, not all five: a wake-all made every
 # worker queue on the scheduler lock (race start 41 -> 43 FPS).
 export SPURS_TARGETED_WAKE="${SPURS_TARGETED_WAKE:-1}"
+# Ctrl+C in the terminal ends the game at once, even when it hangs: SDL would
+# otherwise turn SIGINT into a quit event the game never reads.
+export SDL_NO_SIGNAL_HANDLERS="${SDL_NO_SIGNAL_HANDLERS:-1}"
 eval "$(python3 - <<'EOF'
 import json, os, shlex
 for k, v in json.load(open('port/macos-launch.json')).items():
