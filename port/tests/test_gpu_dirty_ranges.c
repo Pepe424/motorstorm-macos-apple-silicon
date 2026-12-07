@@ -44,5 +44,17 @@ int main(void) {
     ps3_gpu_read_sync(0xffffffffu, 2);
     ps3_gpu_read_sync(0x22000, 0);
     assert(calls == 6); /* no overflow/zero-length wrap into another page */
+
+    /* CPU write invalidation clears covering 64-byte lines without needing full-line alignment. */
+    ps3_gpu_sync_mark(0x24000, 128, 1);
+    assert(ps3_gpu_sync_line_dirty(0x24000) == 1);
+    assert(ps3_gpu_sync_line_dirty(0x24040) == 1);
+    ps3_gpu_sync_invalidate(0x24004, 4);
+    assert(ps3_gpu_sync_line_dirty(0x24000) == 0);
+    assert(ps3_gpu_sync_line_dirty(0x24040) == 1);
+    ps3_gpu_read_sync(0x24004, 4);
+    assert(calls == 6);
+    ps3_gpu_read_sync(0x24040, 4);
+    assert(calls == 7);
     puts("GPU dirty line ranges: PASS");
 }

@@ -11,6 +11,8 @@ uint32_t ppu_vm_size;
 uint32_t ppu_hle_inject_base;
 extern "C" unsigned char g_spu_coh_bitmap[1u << 22];
 unsigned char g_spu_coh_bitmap[1u << 22];
+extern "C" unsigned char ps3_gpu_dirty_pages[1u << 20];
+unsigned char ps3_gpu_dirty_pages[1u << 20];
 
 static unsigned slow_calls;
 

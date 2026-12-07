@@ -55,6 +55,7 @@ static inline __attribute__((always_inline)) int ms_store_fast(uint32_t ea, uint
 #if defined(__APPLE__)
     /* Apple hosts back exactly [0, 0xE0000000): a constant span. */
     if (__builtin_expect(!ms_store_inline_ok_c || offset > 0xE0000000u - 0x10000u, 0)) return 0;
+    if (__builtin_expect(ps3_gpu_dirty_pages[ea >> 12] | ps3_gpu_dirty_pages[(ea + n - 1u) >> 12], 0)) return 0;
     if (ms_store_line_reserved(ea)) return 0;
     if ((ea & 127u) > 128u - n && ms_store_line_reserved(ea + n - 1u)) return 0;
     return 1;
@@ -62,6 +63,7 @@ static inline __attribute__((always_inline)) int ms_store_fast(uint32_t ea, uint
     if (__builtin_expect(offset > __atomic_load_n(&ms_store_span, __ATOMIC_RELAXED), 0) &&
         (__atomic_load_n(&ms_store_ready, __ATOMIC_RELAXED) || offset > ms_store_configure()))
         return 0;
+    if (__builtin_expect(ps3_gpu_dirty_pages[ea >> 12] | ps3_gpu_dirty_pages[(ea + n - 1u) >> 12], 0)) return 0;
     /* A bit set before the coherence layer is armed only costs the slow path. */
     if (ms_store_line_reserved(ea)) return 0;
     if ((ea & 127u) > 128u - n && ms_store_line_reserved(ea + n - 1u)) return 0;
