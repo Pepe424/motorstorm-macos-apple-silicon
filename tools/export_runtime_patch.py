@@ -6,7 +6,8 @@ import subprocess
 root = Path(__file__).resolve().parents[1]
 sdk = root / 'vendor/ps3recomp'
 target = root / 'patches/ps3recomp-local.patch'
-parts = [subprocess.check_output(['git', 'diff', '--binary', 'HEAD', '--', '.'], cwd=sdk)]
+base_commit = (root / 'research/ps3recomp-commit.txt').read_text().strip()
+parts = [subprocess.check_output(['git', 'diff', '--binary', base_commit, '--', '.'], cwd=sdk)]
 new = subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard', '-z'], cwd=sdk)
 for raw in new.split(b'\0'):
     if not raw:
@@ -16,8 +17,11 @@ for raw in new.split(b'\0'):
     if result.returncode not in (0, 1):
         raise SystemExit(result.stderr.decode())
     parts.append(result.stdout)
+payload = b''.join(parts)
+if not payload:
+    raise SystemExit(f'Refusing to write empty patch against {base_commit}.')
 candidate = target.with_suffix('.patch.tmp')
-candidate.write_bytes(b''.join(parts))
+candidate.write_bytes(payload)
 subprocess.run(['git', 'apply', '--reverse', '--check', str(candidate)], cwd=sdk, check=True)
 candidate.replace(target)
-print(f'Updated {target}: {target.stat().st_size:,} bytes; reverse-apply check passed.')
+print(f'Updated {target}: {target.stat().st_size:,} bytes (base {base_commit[:8]}); reverse-apply check passed.')
