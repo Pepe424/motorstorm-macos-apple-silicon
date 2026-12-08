@@ -546,7 +546,20 @@ extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
     if (!cur_us) return;
     /* Bound hitches (loading, a stall) like a 20 FPS frame instead of a jump,
      * while supporting uncapped rates up to 500 FPS cleanly. */
-    const int64_t real_us = cur_us < 2000 ? 2000 : cur_us > 50000 ? 50000 : cur_us;
+    const int64_t raw_us = cur_us < 2000 ? 2000 : cur_us > 50000 ? 50000 : cur_us;
+    /* Frames release on an 8.3 ms vblank grid, so the raw interval jumps
+     * between 16.7/25/33 ms frame to frame. Feed physics a running average
+     * (1/8 per frame) instead: same long-run game speed, no per-frame step
+     * jitter for controllers tuned to a fixed step (the bike's in-air
+     * balance). MOTORSTORM_DT_SMOOTH=0 restores the raw interval. */
+    static const bool smooth_on = [] { const char* e = getenv("MOTORSTORM_DT_SMOOTH"); return !e || atoi(e) != 0; }();
+    static std::atomic<int64_t> smooth_us{0};
+    int64_t real_us = raw_us;
+    if (smooth_on) {
+        const int64_t s = smooth_us.load(std::memory_order_relaxed);
+        real_us = s ? s + (raw_us - s) / 8 : raw_us;
+        smooth_us.store(real_us, std::memory_order_relaxed);
+    }
     frame_real_us.store(real_us, std::memory_order_relaxed);
     if (vblanks - 1 >= 8 || rate - 1 >= 240) return;
     uint64_t* d = (uint64_t*)(vm_base + delta);
