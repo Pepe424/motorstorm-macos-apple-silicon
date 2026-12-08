@@ -181,9 +181,12 @@ Explicitly depth-cleared targets (`sink_clear` -> `depth_serial > 0`) previously
   instead of forwarded to `[NSApp sendEvent:]`; and `NSEvent` key auto-repeat
   (`isARepeat`) no longer re-latches `s_keyboard_latched` while holding keys such
   as Boost (`Space`).
-- [ ] Investigate motorbike mid-air shake & uncommanded DeathCam crash report
-  (whether reproduced under `View -> Frame Rate -> 30 FPS` vs `60 FPS` variable
-  `dt` / `BikePID` physics).
+- [x] Investigate motorbike mid-air shake & uncommanded DeathCam crash report:
+  `motorstorm_fixed_delta` handed physics single 25-50 ms steps on hitches;
+  it now feeds a running average (5bad4fd, `MOTORSTORM_DT_SMOOTH=0` restores
+  the raw step). User confirmed in play that the shake is gone.
+- [ ] Wreck fire renders as flickering horizontal streaks (screenshot
+  2026-12-09); check against `PS3_DUST_DEJITTER=0` and `RES_SCALE=1`.
 - [x] Verify Quit Race after overboost (virtual pad end-to-end on current
   `build/game`): overboost crash → Pause → Quit → confirmed `Yes`/`No` renders
   cleanly mid-crash → selected `Yes` → confirmed full Monument Valley frontend
