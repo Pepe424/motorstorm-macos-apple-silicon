@@ -66,11 +66,15 @@ endif()
 list(LENGTH RECOMP_SOURCES RECOMP_SOURCE_COUNT)
 message(STATUS "Lifted sources:  ${RECOMP_SOURCE_COUNT} file(s)")
 
-# Out-of-tree frame-step and race-lobby countdown hooks; RECOMP_DIR stays immutable.
+# Out-of-tree macOS timing patches; RECOMP_DIR stays immutable.
 option(MOTORSTORM_FRAME_STEP_HOOK "Route fixed timer step and race-lobby countdown through host hooks" OFF)
 if(MOTORSTORM_FRAME_STEP_HOOK)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    foreach(unit IN ITEMS 044 058)
+    set(frame_step_units 044 058)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        list(APPEND frame_step_units 031)
+    endif()
+    foreach(unit IN LISTS frame_step_units)
         set(original "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
         if(EXISTS "${original}")
             set(framed "${CMAKE_CURRENT_BINARY_DIR}/frame_step/ppu_recomp_${unit}.cpp")
@@ -132,7 +136,7 @@ if(MOTORSTORM_PPU_LOCALS)
     endforeach()
 endif()
 if(MOTORSTORM_FRAME_STEP_HOOK)
-    foreach(unit IN ITEMS 044 058)
+    foreach(unit IN LISTS frame_step_units)
         if(DEFINED FRAME_STEP_OUT_${unit} AND NOT FRAME_STEP_CONSUMED_${unit})
             list(REMOVE_ITEM RECOMP_SOURCES "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
             list(APPEND RECOMP_SOURCES "${FRAME_STEP_OUT_${unit}}")
@@ -405,12 +409,21 @@ endif()
 
 # Fuse only the two measured WWS modules, after arithmetic specialization.
 # The immutable macOS baseline never consumes these generated iOS copies.
+option(MOTORSTORM_MACOS_HOT_THINLTO "Selective ThinLTO for hot macOS game and runtime units" OFF)
+option(MOTORSTORM_MACOS_JOB_CALL_MERGE "Fuse hot macOS SPU job loops across direct calls" OFF)
 option(MOTORSTORM_JOB_MERGE "Fuse bounded WWS blocks in the iOS runtime" OFF)
 if(MOTORSTORM_JOB_MERGE)
     if(NOT APPLE)
         message(FATAL_ERROR "WWS block fusion is an iOS-only experiment")
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(JOB_MERGE_CALL_ARGS "")
+    if(MOTORSTORM_MACOS_HOT_THINLTO OR MOTORSTORM_MACOS_JOB_CALL_MERGE)
+        if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            message(FATAL_ERROR "MOTORSTORM_MACOS_JOB_CALL_MERGE is restricted to macOS builds")
+        endif()
+        set(JOB_MERGE_CALL_ARGS "--allow-calls")
+    endif()
     foreach(module IN ITEMS jobmod_e5d3c4d056fe_e12E10 jobmod_be896a6374ba_e12230)
         set(MERGE_INPUT "${SPU_DIR}/${module}/spu_recomp.c")
         if(MOTORSTORM_JOB_ARITHMETIC)
@@ -420,10 +433,16 @@ if(MOTORSTORM_JOB_MERGE)
         endif()
         set(MERGE_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c")
         set(MERGE_BEFORE_PIPELINE "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged_baseline.c")
+        set(MODULE_MERGE_ARGS "")
+        if(JOB_MERGE_CALL_ARGS AND module STREQUAL "jobmod_e5d3c4d056fe_e12E10")
+            set(MODULE_MERGE_ARGS ${JOB_MERGE_CALL_ARGS})
+        elseif(JOB_MERGE_CALL_ARGS AND module STREQUAL "jobmod_be896a6374ba_e12230")
+            set(MODULE_MERGE_ARGS "--inline-leaf")
+        endif()
         add_custom_command(OUTPUT "${MERGE_OUTPUT}"
             BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.json"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_job_merge.py"
-                --module "${module}" --input "${MERGE_INPUT}" --generate "${MERGE_BEFORE_PIPELINE}"
+                --module "${module}" ${MODULE_MERGE_ARGS} --input "${MERGE_INPUT}" --generate "${MERGE_BEFORE_PIPELINE}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_pipeline.py"
                 --kind jobs --input "${MERGE_BEFORE_PIPELINE}" --generate "${MERGE_OUTPUT}"
             DEPENDS "${MERGE_INPUT}" "${SPU_DIR}/${module}/spu_recomp.c"
@@ -431,6 +450,7 @@ if(MOTORSTORM_JOB_MERGE)
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_pipeline.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/spu_audio_pipeline.h"
                 "${CMAKE_CURRENT_SOURCE_DIR}/spu_job_merge.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/spu_particle_obb.h"
             VERBATIM)
         list(REMOVE_ITEM SPU_SOURCES "${MERGE_INPUT}")
         list(APPEND SPU_SOURCES "${MERGE_OUTPUT}")
@@ -562,7 +582,7 @@ endif()
 if(SPU_SOURCES)
     set_source_files_properties(${SPU_SOURCES} PROPERTIES
         INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
-        COMPILE_DEFINITIONS SPU_USE_DISPATCH_MT)
+        COMPILE_DEFINITIONS "SPU_USE_DISPATCH_MT;MOTORSTORM_SPU_FAST_DRAIN=1")
     if(NOT MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         set_source_files_properties(${SPU_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
     endif()
@@ -571,7 +591,7 @@ endif()
 if(MOTORSTORM_JOB_MERGE)
     foreach(module IN ITEMS jobmod_e5d3c4d056fe_e12E10 jobmod_be896a6374ba_e12230)
         set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c" APPEND PROPERTY
-            INCLUDE_DIRECTORIES "${SPU_DIR}/${module}")
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${module}")
         set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c" APPEND PROPERTY
             COMPILE_OPTIONS "-ffp-contract=off")
     endforeach()
@@ -799,6 +819,9 @@ if(MOTORSTORM_RUNTIME_THINLTO AND APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
     target_link_options(ps3recomp_runtime INTERFACE -flto=thin)
 endif()
 
+# macOS: Selective ThinLTO is configured below after per-unit PPU/SPU flags
+# so shared COMPILE_OPTIONS assignments cannot strip it.
+
 # Windows system import libraries. dbghelp symbolizes crash-handler addresses
 # against the PDB, user32 and gdi32 are what the backend's window and its GDI
 # present are made of, and winmm is timeBeginPeriod. None of the four names
@@ -919,6 +942,54 @@ if(COUNTING_WAIT_SOURCE)
         if(value)
             set_property(SOURCE "${COUNTING_WAIT_SOURCE}" APPEND PROPERTY ${property} "${value}")
         endif()
+    endforeach()
+endif()
+
+# macOS: Selective ThinLTO over ps3recomp_runtime + hot SPU + top 25 hot PPU units
+# and -mno-outline on lifted units so hot inline helpers never get outlined.
+if(MOTORSTORM_MACOS_HOT_THINLTO)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
+       NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR
+       NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "MOTORSTORM_MACOS_HOT_THINLTO is restricted to Clang macOS builds")
+    endif()
+    target_compile_options(ps3recomp_runtime PRIVATE -flto=thin -mno-outline)
+    target_link_options(ps3recomp_runtime INTERFACE -flto=thin)
+    set_property(SOURCE ${RECOMP_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "-mno-outline")
+    if(SPU_SOURCES)
+        set_property(SOURCE ${SPU_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "-mno-outline")
+        set_property(SOURCE ${SPU_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_SPU_CTX_TRAMPOLINE=1")
+    endif()
+    target_compile_definitions(ps3recomp_runtime PRIVATE MOTORSTORM_SPU_CTX_TRAMPOLINE=1)
+    foreach(hot_src IN ITEMS
+        "${CMAKE_CURRENT_SOURCE_DIR}/spu_thread_rtz.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/wws_native_chain.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/job_wait.cpp"
+        "${AUDIO_WORKER_SPECIALIZED}"
+        "${AUDIO_FILTER_SPECIALIZED}"
+        "${SEMAPHORE_SPECIALIZED}"
+        "${CMAKE_CURRENT_BINARY_DIR}/jobmod_e5d3c4d056fe_e12E10_merged.c"
+        "${WWS_CHAIN_OUTPUT}"
+        "${GEOMETRY_OUTPUT}"
+        "${SPU_DIR}/spu_1136862334bb6208f794040f3a7f26e4991cd6b00eac6229331432566f1535d1/spu_recomp.c"
+        "${SPU_DIR}/spu_e4633a5354beb2ec6e89ced78ef31ef3076c119b62ac8e7b0302a1f0b540e559/spu_recomp.c"
+        "${SPU_DIR}/wws_policy/spu_recomp.c"
+        "${SPU_DIR}/jobmod_cf284ea1fded_e1CD90/spu_recomp.c"
+        "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c"
+        "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
+        if(hot_src AND (hot_src IN_LIST SPU_SOURCES OR EXISTS "${hot_src}"))
+            set_property(SOURCE "${hot_src}" APPEND PROPERTY COMPILE_OPTIONS "-flto=thin")
+        endif()
+    endforeach()
+    foreach(unit IN ITEMS 090 075 092 091 082 002 065 076 035 060 064 063 070 055 074 068 056 029 081 089 062 079 030 057 083)
+        foreach(cand IN ITEMS
+            "${CMAKE_CURRENT_BINARY_DIR}/counting_wait/ppu_recomp_${unit}.cpp"
+            "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp"
+            "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
+            if(cand IN_LIST RECOMP_SOURCES)
+                set_property(SOURCE "${cand}" APPEND PROPERTY COMPILE_OPTIONS "-flto=thin")
+            endif()
+        endforeach()
     endforeach()
 endif()
 

@@ -11,6 +11,12 @@
 #include "spu_helpers.h"
 #if defined(__aarch64__) && defined(__ARM_NEON)
 
+#if defined(__clang__) && defined(__aarch64__)
+#define MS_SPU_WIDE_FIX_ATTR __attribute__((noinline, preserve_most))
+#else
+#define MS_SPU_WIDE_FIX_ATTR __attribute__((noinline))
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -20,6 +26,16 @@ extern int ms_spu_wide_rtz;
 __attribute__((noinline)) uint32x4_t ms_spu_wide_fix_vector(
     uint32x4_t result, uint32x4_t valid,
     uint32x4_t a, uint32x4_t b, uint32x4_t c, unsigned op);
+MS_SPU_WIDE_FIX_ATTR uint32x4_t ms_spu_wide_fix_fa(
+    uint32x4_t result, uint32x4_t valid, uint32x4_t a, uint32x4_t b);
+MS_SPU_WIDE_FIX_ATTR uint32x4_t ms_spu_wide_fix_fm(
+    uint32x4_t result, uint32x4_t valid, uint32x4_t a, uint32x4_t b);
+MS_SPU_WIDE_FIX_ATTR uint32x4_t ms_spu_wide_fix_fma(
+    uint32x4_t result, uint32x4_t valid, uint32x4_t a, uint32x4_t b, uint32x4_t c);
+MS_SPU_WIDE_FIX_ATTR uint32x4_t ms_spu_wide_fix_fms(
+    uint32x4_t result, uint32x4_t valid, uint32x4_t a, uint32x4_t b, uint32x4_t c);
+MS_SPU_WIDE_FIX_ATTR uint32x4_t ms_spu_wide_fix_fnms(
+    uint32x4_t result, uint32x4_t valid, uint32x4_t a, uint32x4_t b, uint32x4_t c);
 #ifdef __cplusplus
 }
 #endif
@@ -49,10 +65,26 @@ static inline __attribute__((always_inline)) uint32x4_t ms_spu_wide_fix(
                                  vld1q_u32(b._u32), vld1q_u32(c._u32), op);
 }
 
-static inline __attribute__((always_inline)) uint32x4_t ms_thread_fix(
+static inline __attribute__((always_inline)) uint32x4_t ms_thread_fix2(
+    uint32x4_t result, uint32x4_t valid, u128 a, u128 b, unsigned op)
+{
+    if (__builtin_expect(ms_spu_wide_rtz, 1)) {
+        const uint32x4_t av = vld1q_u32(a._u32), bv = vld1q_u32(b._u32);
+        return op == 0 ? ms_spu_wide_fix_fa(result, valid, av, bv)
+                       : ms_spu_wide_fix_fm(result, valid, av, bv);
+    }
+    return ms_thread_fix_integer(result, valid, a, b, a, op);
+}
+
+static inline __attribute__((always_inline)) uint32x4_t ms_thread_fix3(
     uint32x4_t result, uint32x4_t valid, u128 a, u128 b, u128 c, unsigned op)
 {
-    if (ms_spu_wide_rtz) return ms_spu_wide_fix(result, valid, a, b, c, op);
+    if (__builtin_expect(ms_spu_wide_rtz, 1)) {
+        const uint32x4_t av = vld1q_u32(a._u32), bv = vld1q_u32(b._u32), cv = vld1q_u32(c._u32);
+        return op == 2 ? ms_spu_wide_fix_fma(result, valid, av, bv, cv) :
+               op == 3 ? ms_spu_wide_fix_fms(result, valid, av, bv, cv) :
+                         ms_spu_wide_fix_fnms(result, valid, av, bv, cv);
+    }
     return ms_thread_fix_integer(result, valid, a, b, c, op);
 }
 
@@ -70,7 +102,7 @@ static inline __attribute__((always_inline)) u128 NAME(u128 a, u128 b) { \
     __asm__ volatile(INSTRUCTION " %0.4s, %1.4s, %2.4s" : "=w"(r) : "w"(x), "w"(y)); \
     valid = vandq_u32(valid, vcltq_u32(vshlq_n_u32(r, 1), vdupq_n_u32(0xfefffffeu))); \
     r = ms_thread_normalize(r); \
-    if (!spu__nv_all4(valid)) r = ms_thread_fix(r, valid, a, b, a, OP); \
+    if (!spu__nv_all4(valid)) r = ms_thread_fix2(r, valid, a, b, OP); \
     return spu__nv_u128(r); \
 }
 MS_THREAD_BINARY(ms_thread_fa, "fadd", 0)
@@ -93,13 +125,35 @@ static inline __attribute__((always_inline)) u128 NAME(u128 a, u128 b, u128 c) {
     __asm__ volatile("fmla %0.4s, %1.4s, %2.4s" : "+w"(r) : "w"(x), "w"(y)); \
     valid = vandq_u32(valid, vcltq_u32(vshlq_n_u32(r, 1), vdupq_n_u32(0xfefffffeu))); \
     r = ms_thread_normalize(r); \
-    if (!spu__nv_all4(valid)) r = ms_thread_fix(r, valid, a, b, c, OP); \
+    if (!spu__nv_all4(valid)) r = ms_thread_fix3(r, valid, a, b, c, OP); \
     return spu__nv_u128(r); \
 }
 MS_THREAD_MADD(ms_thread_fma, 0, 0, 2)
 MS_THREAD_MADD(ms_thread_fms, 0, 0x80000000u, 3)
 MS_THREAD_MADD(ms_thread_fnms, 0x80000000u, 0, 4)
 #undef MS_THREAD_MADD
+
+/* Same 33-bit fixed-point interpolation as spu_fi, in two NEON u64 pairs. */
+static inline __attribute__((always_inline)) uint32x2_t ms_thread_fi_pair(uint32x2_t a, uint32x2_t b)
+{
+    uint32x2_t exponent = vand_u32(vshr_n_u32(b, 23), vdup_n_u32(255));
+    uint32x2_t base = vorr_u32(vand_u32(vshr_n_u32(b, 10), vdup_n_u32(0x1fff)), vdup_n_u32(0x2000));
+    uint64x2_t magnitude = vsubq_u64(vshlq_n_u64(vmovl_u32(base), 19),
+        vmull_u32(vand_u32(b, vdup_n_u32(0x3ff)), vand_u32(a, vdup_n_u32(0x7ffff))));
+    uint64x2_t shift = vandq_u64(vcltq_u64(magnitude, vdupq_n_u64(1ull << 32)), vdupq_n_u64(1));
+    magnitude = vshlq_u64(magnitude, vreinterpretq_s64_u64(shift));
+    uint32x2_t adjusted = vsub_u32(exponent, vmovn_u64(shift));
+    uint32x2_t result = vorr_u32(vand_u32(b, vdup_n_u32(0x80000000u)),
+        vorr_u32(vshl_n_u32(adjusted, 23), vand_u32(vmovn_u64(vshrq_n_u64(magnitude, 9)), vdup_n_u32(0x7fffff))));
+    return vand_u32(result, vand_u32(vcgt_u32(exponent, vdup_n_u32(0)), vcgt_u32(adjusted, vdup_n_u32(0))));
+}
+
+static inline __attribute__((always_inline)) u128 ms_thread_fi(u128 a, u128 b)
+{
+    uint32x4_t x = vld1q_u32(a._u32), y = vld1q_u32(b._u32);
+    return spu__nv_u128(vcombine_u32(ms_thread_fi_pair(vget_low_u32(x), vget_low_u32(y)),
+                                     ms_thread_fi_pair(vget_high_u32(x), vget_high_u32(y))));
+}
 
 #if defined(MOTORSTORM_SPU_THREAD_RTZ) && !defined(MOTORSTORM_SPU_THREAD_RTZ_NO_MACROS)
 #define spu_fa ms_thread_fa
@@ -108,5 +162,6 @@ MS_THREAD_MADD(ms_thread_fnms, 0x80000000u, 0, 4)
 #define spu_fma ms_thread_fma
 #define spu_fms ms_thread_fms
 #define spu_fnms ms_thread_fnms
+#define spu_fi ms_thread_fi
 #endif
 #endif

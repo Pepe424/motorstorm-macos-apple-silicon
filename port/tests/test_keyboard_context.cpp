@@ -45,6 +45,31 @@ int main() {
     pad=mac_keyboard_pad_state(keys[0]&~blocked[0],keys[1]&~blocked[1],context);
     assert((pad.buttons&0x4040)==0x4040); // Down navigates, Enter confirms.
     assert(!(pad.buttons&0x0300));       // Neither driving trigger is sent.
+    // Left and Up (throttle) already held when a race begins must steer/throttle immediately, then release cleanly.
+    previous = MAC_KEYBOARD_CONTEXT_FRONTEND;
+    keys[0] = blocked[0] = blocked[1] = 0;
+    keys[1] = (UINT64_C(1) << (123 - 64)) | (UINT64_C(1) << (126 - 64));
+    mac_keyboard_context_transition(MAC_KEYBOARD_CONTEXT_GAMEPLAY, &previous, keys, blocked);
+    auto gp_pad = mac_keyboard_pad_state(0, keys[1] & ~blocked[1], previous);
+    assert(gp_pad.left_x == 0);
+    assert((gp_pad.buttons & 0x0200) == 0x0200);
+    mac_keyboard_apply_event(keys, 123, MAC_KEY_EVENT_UP);
+    mac_keyboard_apply_event(keys, 126, MAC_KEY_EVENT_UP);
+    mac_keyboard_context_transition(previous, &previous, keys, blocked);
+    gp_pad = mac_keyboard_pad_state(0, keys[1] & ~blocked[1], previous);
+    assert(gp_pad.left_x == 128 && (gp_pad.buttons & 0x0200) == 0);
+
+    // Boot / Unknown context (Language Select & early splash): Enter confirms (Cross + Start), arrows navigate.
+    uint64_t boot_lo = UINT64_C(1) << 36, boot_hi = UINT64_C(1) << (125 - 64);
+    auto boot_pad = mac_keyboard_pad_state(boot_lo, boot_hi, MAC_KEYBOARD_CONTEXT_BOOT);
+    assert((boot_pad.buttons & 0x4048) == 0x4048);
+    auto unk_pad = mac_keyboard_pad_state(boot_lo, boot_hi, MAC_KEYBOARD_CONTEXT_UNKNOWN);
+    assert((unk_pad.buttons & 0x4048) == 0x4048);
+    // Numpad Enter (keyCode 76) confirms identically in Boot, Unknown, and Frontend.
+    uint64_t numpad_hi = UINT64_C(1) << (76 - 64);
+    assert((mac_keyboard_pad_state(0, numpad_hi, MAC_KEYBOARD_CONTEXT_BOOT).buttons & 0x4008) == 0x4008);
+    assert((mac_keyboard_pad_state(0, numpad_hi, MAC_KEYBOARD_CONTEXT_UNKNOWN).buttons & 0x4008) == 0x4008);
+    assert((mac_keyboard_pad_state(0, numpad_hi, MAC_KEYBOARD_CONTEXT_FRONTEND).buttons & 0x4000) == 0x4000);
     put(osd+0x6a8,0); assert(motorstorm_keyboard_context()==MAC_KEYBOARD_CONTEXT_GAMEPLAY);
     put(machine,8); assert(motorstorm_keyboard_context()==MAC_KEYBOARD_CONTEXT_FRONTEND);
     put(machine,5); put(osd,0); assert(motorstorm_keyboard_context()==MAC_KEYBOARD_CONTEXT_UNKNOWN);

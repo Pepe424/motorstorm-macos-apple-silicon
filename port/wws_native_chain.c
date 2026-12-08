@@ -61,31 +61,102 @@ void ms_wws_chain_capture(const spu_context* ctx, unsigned entry)
  * arithmetic primitives are shared with the independently tested exact ARM
  * implementation; the algorithm below operates on objects, not registers. */
 typedef u128 Vec;
-static inline Vec splat(uint32_t v) { Vec r={{0}};for(unsigned i=0;i<4;i++)r._u32[i]=v;return r; }
-static inline Vec lane(Vec v,unsigned i) { return splat(v._u32[i]); }
-static inline Vec with_w(Vec v,uint32_t w) { v._u32[3]=w;return v; }
-static inline Vec mul(Vec a,Vec b) { return spu_fm(a,b); }
-static inline Vec add(Vec a,Vec b) { return spu_fa(a,b); }
-static inline Vec sub(Vec a,Vec b) { return spu_fs(a,b); }
-static inline Vec madd(Vec a,Vec b,Vec c) { return spu_fma(a,b,c); }
-static inline Vec nms(Vec a,Vec b,Vec c) { return spu_fnms(a,b,c); }
-static inline int gt(Vec a,Vec b) { return spu_fcgt(a,b)._u32[0]!=0; }
-static inline Vec negate(Vec v) { return spu_xor(v,splat(0x80000000)); }
-static inline Vec zero(void) { return splat(0); }
-static inline Vec one(void) { return splat(0x3f800000); }
-static inline uint32_t word(const uint8_t* p,unsigned a) { uint32_t v;memcpy(&v,p+a,4);return SPU_BSWAP32(v); }
-static inline void store_word(uint8_t* p,unsigned a,uint32_t v) { v=SPU_BSWAP32(v);memcpy(p+a,&v,4); }
-static inline Vec quad(const uint8_t* p,unsigned a) {
+#if defined(__GNUC__) || defined(__clang__)
+#define WWS_ALWAYS_INLINE __attribute__((always_inline))
+#else
+#define WWS_ALWAYS_INLINE
+#endif
+static inline WWS_ALWAYS_INLINE Vec splat(uint32_t v) { Vec r={{0}};for(unsigned i=0;i<4;i++)r._u32[i]=v;return r; }
+static inline WWS_ALWAYS_INLINE Vec lane(Vec v,unsigned i) { return splat(v._u32[i]); }
+static inline WWS_ALWAYS_INLINE Vec with_w(Vec v,uint32_t w) { v._u32[3]=w;return v; }
+static inline WWS_ALWAYS_INLINE Vec mul(Vec a,Vec b) { return spu_fm(a,b); }
+static inline WWS_ALWAYS_INLINE Vec add(Vec a,Vec b) { return spu_fa(a,b); }
+static inline WWS_ALWAYS_INLINE Vec sub(Vec a,Vec b) { return spu_fs(a,b); }
+static inline WWS_ALWAYS_INLINE Vec madd(Vec a,Vec b,Vec c) { return spu_fma(a,b,c); }
+static inline WWS_ALWAYS_INLINE Vec nms(Vec a,Vec b,Vec c) { return spu_fnms(a,b,c); }
+static inline WWS_ALWAYS_INLINE int gt(Vec a,Vec b) { return spu_fcgt(a,b)._u32[0]!=0; }
+static inline WWS_ALWAYS_INLINE Vec negate(Vec v) { return spu_xor(v,splat(0x80000000)); }
+static inline WWS_ALWAYS_INLINE Vec zero(void) { return splat(0); }
+static inline WWS_ALWAYS_INLINE Vec one(void) { return splat(0x3f800000); }
+static inline WWS_ALWAYS_INLINE uint32_t word(const uint8_t* p,unsigned a) { uint32_t v;memcpy(&v,p+a,4);return SPU_BSWAP32(v); }
+static inline WWS_ALWAYS_INLINE void store_word(uint8_t* p,unsigned a,uint32_t v) { v=SPU_BSWAP32(v);memcpy(p+a,&v,4); }
+static inline WWS_ALWAYS_INLINE Vec quad(const uint8_t* p,unsigned a) {
+#if defined(__aarch64__)
+    return spu__nv_u128(vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p+a))));
+#else
     Vec v;for(unsigned i=0;i<4;i++)v._u32[i]=word(p,a+4*i);return v;
+#endif
 }
-static inline void store_quad(uint8_t* p,unsigned a,Vec v) { for(unsigned i=0;i<4;i++)store_word(p,a+4*i,v._u32[i]); }
-static inline void increment(uint8_t* p,unsigned a) { store_word(p,a,word(p,a)+1); }
-static inline unsigned increment_counter(uint8_t* p,unsigned a) {
+static inline WWS_ALWAYS_INLINE void store_quad(uint8_t* p,unsigned a,Vec v) {
+#if defined(__aarch64__)
+    vst1q_u8(p+a,vrev32q_u8(vreinterpretq_u8_u32(vld1q_u32(v._u32))));
+#else
+    for(unsigned i=0;i<4;i++)store_word(p,a+4*i,v._u32[i]);
+#endif
+}
+static inline WWS_ALWAYS_INLINE void increment(uint8_t* p,unsigned a) { store_word(p,a,word(p,a)+1); }
+static inline WWS_ALWAYS_INLINE unsigned increment_counter(uint8_t* p,unsigned a) {
     Vec v=quad(p,a);unsigned before=v._u32[0];store_quad(p,a,spu_ai(v,1));return before;
 }
-static inline int flag(const uint8_t* p,unsigned a) { return p[a]!=0; }
-static inline Vec scalar(const uint8_t* p,unsigned a) { return splat(word(p,a)); }
-static Vec length3(Vec v) {
+static inline WWS_ALWAYS_INLINE int flag(const uint8_t* p,unsigned a) { return p[a]!=0; }
+static inline WWS_ALWAYS_INLINE Vec scalar(const uint8_t* p,unsigned a) { return splat(word(p,a)); }
+#if defined(__aarch64__)
+static inline WWS_ALWAYS_INLINE int wws_rtz_active(void) {
+    uint64_t mode; __asm__ volatile("mrs %0, fpcr":"=r"(mode));
+    return (mode & 0xc00000ull)==0xc00000ull && !(mode & 0x9f02ull);
+}
+static inline WWS_ALWAYS_INLINE float wws_u32_f32(uint32_t u) { float f; memcpy(&f,&u,4); return f; }
+static inline WWS_ALWAYS_INLINE uint32_t wws_f32_u32(float f) { uint32_t u; memcpy(&u,&f,4); return u; }
+static inline WWS_ALWAYS_INLINE float wws_sfmul(float a,float b) {
+    float r; __asm__ volatile("fmul %s0, %s1, %s2":"=w"(r):"w"(a),"w"(b)); return r;
+}
+static inline WWS_ALWAYS_INLINE float wws_sfmadd(float a,float b,float c) {
+    float r; __asm__ volatile("fmadd %s0, %s1, %s2, %s3":"=w"(r):"w"(a),"w"(b),"w"(c)); return r;
+}
+static inline WWS_ALWAYS_INLINE float wws_sfnmsub(float a,float b,float c) {
+    /* SPU fnms(a,b,c) = c - a*b = ARM fnmsub? No: ARM fmsub d,n,m,a = a - n*m! */
+    float r; __asm__ volatile("fmsub %s0, %s1, %s2, %s3":"=w"(r):"w"(a),"w"(b),"w"(c)); return r;
+}
+static inline WWS_ALWAYS_INLINE float wws_sfadd(float a,float b) {
+    float r; __asm__ volatile("fadd %s0, %s1, %s2":"=w"(r):"w"(a),"w"(b)); return r;
+}
+static inline WWS_ALWAYS_INLINE float wws_sfsub(float a,float b) {
+    float r; __asm__ volatile("fsub %s0, %s1, %s2":"=w"(r):"w"(a),"w"(b)); return r;
+}
+static inline WWS_ALWAYS_INLINE uint32_t wws_canon_zero(float f) {
+    uint32_t u = wws_f32_u32(f);
+    return (u & 0x7fffffffu) ? u : 0u;
+}
+static inline WWS_ALWAYS_INLINE int wws_in_range_u32(uint32_t u) {
+    uint32_t a = u & 0x7fffffffu;
+    return u == 0u || (a >= 0x30800000u && a < 0x4e800000u);
+}
+static inline WWS_ALWAYS_INLINE int wws_xyz_in_range(Vec v) {
+    return wws_in_range_u32(v._u32[0]) && wws_in_range_u32(v._u32[1]) && wws_in_range_u32(v._u32[2]);
+}
+#endif
+static inline WWS_ALWAYS_INLINE Vec length3_rtz(Vec v,int rtz_ok) {
+#if defined(__aarch64__)
+    if(__builtin_expect(rtz_ok && wws_xyz_in_range(v),1)) {
+        float vx=wws_u32_f32(v._u32[0]), vy=wws_u32_f32(v._u32[1]), vz=wws_u32_f32(v._u32[2]);
+        float sq=wws_sfmadd(vz,vz,wws_sfmadd(vy,vy,wws_sfmul(vx,vx)));
+        uint32_t sq_u=wws_canon_zero(sq);
+        if(__builtin_expect(sq_u && wws_in_range_u32(sq_u),1)) {
+            Vec sqv=splat(sq_u);
+            Vec rec=ms_job_fi(sqv,spu_frsqest(sqv));
+            uint32_t rec_u=rec._u32[0];
+            if(__builtin_expect(wws_in_range_u32(rec_u),1)) {
+                float r=wws_u32_f32(rec_u), s=wws_u32_f32(sq_u);
+                float est=wws_sfmul(r,s);
+                float corr=wws_sfnmsub(r,est,wws_u32_f32(0x3f800001u));
+                float res=wws_sfmadd(corr,wws_sfmul(est,0.5f),est);
+                return splat(wws_canon_zero(res));
+            }
+        }
+    }
+#else
+    (void)rtz_ok;
+#endif
     Vec q=mul(v,v),y=spu_rotqbyi(v,4),z=spu_rotqbyi(v,8);
     Vec square=madd(z,z,madd(y,y,q));
     Vec reciprocal=ms_job_fi(square,spu_frsqest(square));
@@ -93,26 +164,54 @@ static Vec length3(Vec v) {
     Vec correction=nms(reciprocal,estimate,splat(0x3f800001));
     return lane(madd(correction,mul(estimate,splat(0x3f000000)),estimate),0);
 }
-static Vec reciprocal(Vec v) { return ms_job_fi(v,spu_frest(v)); }
-static Vec transform(const Vec matrix[4],Vec point) {
+static inline WWS_ALWAYS_INLINE Vec length3(Vec v) { return length3_rtz(v,0); }
+static inline WWS_ALWAYS_INLINE Vec reciprocal(Vec v) { return ms_job_fi(v,spu_frest(v)); }
+static inline WWS_ALWAYS_INLINE Vec transform_rtz(const Vec matrix[4],Vec point,int m_in_range) {
+#if defined(__aarch64__)
+    if(__builtin_expect(m_in_range && ms_geometry_in_range(ms_geometry_vec(point)),1)) {
+        uint32x4_t a=ms_geometry_mul(ms_geometry_vec(matrix[0]),vdupq_n_u32(point._u32[0]));
+        uint32x4_t b=ms_geometry_mul(ms_geometry_vec(matrix[1]),vdupq_n_u32(point._u32[1]));
+        uint32x4_t c=ms_geometry_madd(ms_geometry_vec(matrix[2]),vdupq_n_u32(point._u32[2]),a);
+        uint32x4_t d=ms_geometry_madd(ms_geometry_vec(matrix[3]),vdupq_n_u32(point._u32[3]),b);
+        return ms_geometry_u128(ms_geometry_zero(ms_geometry_add(c,d)));
+    }
+#else
+    (void)m_in_range;
+#endif
     Vec a=mul(matrix[0],lane(point,0)),b=mul(matrix[1],lane(point,1));
     return add(madd(matrix[2],lane(point,2),a),madd(matrix[3],lane(point,3),b));
 }
-static Vec dot3(Vec a,Vec b) {
+static inline WWS_ALWAYS_INLINE Vec transform(const Vec matrix[4],Vec point) { return transform_rtz(matrix,point,0); }
+static inline WWS_ALWAYS_INLINE Vec dot3(Vec a,Vec b) {
     return lane(madd(spu_rotqbyi(a,8),spu_rotqbyi(b,8),
         madd(spu_rotqbyi(a,4),spu_rotqbyi(b,4),mul(a,b))),0);
 }
-static Vec plane_distance(Vec plane,Vec position) { return add(dot3(plane,position),lane(plane,3)); }
-static void read_matrix(const uint8_t* p,unsigned a,Vec out[4]) { for(unsigned i=0;i<4;i++)out[i]=quad(p,a+16*i); }
+static inline WWS_ALWAYS_INLINE Vec plane_distance_rtz(Vec plane,Vec position,int pos_ok) {
+#if defined(__aarch64__)
+    if(__builtin_expect(pos_ok && ms_geometry_in_range(ms_geometry_vec(plane)),1)) {
+        float px=wws_u32_f32(plane._u32[0]), py=wws_u32_f32(plane._u32[1]),
+              pz=wws_u32_f32(plane._u32[2]), pw=wws_u32_f32(plane._u32[3]);
+        float sx=wws_u32_f32(position._u32[0]), sy=wws_u32_f32(position._u32[1]),
+              sz=wws_u32_f32(position._u32[2]);
+        float d=wws_sfadd(wws_sfmadd(pz,sz,wws_sfmadd(py,sy,wws_sfmul(px,sx))),pw);
+        return splat(wws_canon_zero(d));
+    }
+#else
+    (void)pos_ok;
+#endif
+    return add(dot3(plane,position),lane(plane,3));
+}
+static inline WWS_ALWAYS_INLINE Vec plane_distance(Vec plane,Vec position) { return plane_distance_rtz(plane,position,0); }
+static inline WWS_ALWAYS_INLINE void read_matrix(const uint8_t* p,unsigned a,Vec out[4]) { for(unsigned i=0;i<4;i++)out[i]=quad(p,a+16*i); }
 
 /* Oriented box transform: fold each original extent into its axis, transform
  * the centre/directions, then split transformed directions into length+unit
  * axis. Operation order and the 1+ulp refinement constants match 0x7B30. */
-static void transform_box(Vec box[4],const Vec matrix[4]) {
-    box[0]=transform(matrix,with_w(box[0],0x3f800000));
+static void transform_box(Vec box[4],const Vec matrix[4],int m_in_range,int rtz_ok) {
+    box[0]=transform_rtz(matrix,with_w(box[0],0x3f800000),m_in_range);
     for(unsigned i=1;i<4;i++) {
-        Vec direction=transform(matrix,with_w(mul(box[i],lane(box[i],3)),0));
-        Vec length=length3(direction), inv=reciprocal(length);
+        Vec direction=transform_rtz(matrix,with_w(mul(box[i],lane(box[i],3)),0),m_in_range);
+        Vec length=length3_rtz(direction,rtz_ok), inv=reciprocal(length);
         Vec correction=nms(length,inv,splat(0x3f800001));
         Vec scaled=mul(direction,inv);
         box[i]=with_w(madd(correction,scaled,scaled),length._u32[0]);
@@ -169,21 +268,40 @@ static int frustum_sphere_reject(const uint8_t* p,Vec sphere) {
     for(unsigned i=0;i<5;i++)if(!gt(zero(),sub(plane_distance(quad(p,0x168A0+16*i),sphere),radius)))return 1;
     return 0;
 }
-typedef struct LazyBox { Vec corners[8];int ready;const Vec* matrix;unsigned address; } LazyBox;
+typedef struct LazyBox { Vec corners[8];int ready,m_in_range,rtz_ok;const Vec* matrix;unsigned address; } LazyBox;
 static const Vec* get_corners(LazyBox* box,const uint8_t* p) {
     if(!box->ready) {
-        Vec local[4];read_matrix(p,box->address,local);transform_box(local,box->matrix);
+        Vec local[4];read_matrix(p,box->address,local);transform_box(local,box->matrix,box->m_in_range,box->rtz_ok);
         box_corners(local,box->corners);box->ready=1;
     }
     return box->corners;
 }
-static int occluded(const uint8_t* p,Vec sphere,LazyBox* box) {
+static int occluded(const uint8_t* p,Vec sphere,LazyBox* box,int rtz_ok) {
     unsigned count=word(p,0x265E0);Vec radius=lane(sphere,3);
+#if defined(__aarch64__)
+    const int sphere_ok=rtz_ok && ms_geometry_in_range(ms_geometry_vec(sphere));
+    const float sx=wws_u32_f32(sphere._u32[0]), sy=wws_u32_f32(sphere._u32[1]),
+                sz=wws_u32_f32(sphere._u32[2]), sr=wws_u32_f32(sphere._u32[3]);
+#else
+    (void)rtz_ok;
+#endif
     for(unsigned i=0;i<count;i++) {
         unsigned planes=0x1BAE0+304*word(p,0x265F0+4*i),n=word(p,planes+288);
         int sphere_outside=0;
-        for(unsigned j=0;j<n;j++)if(gt(zero(),sub(plane_distance(quad(p,planes+16*j),sphere),radius))) {
-            sphere_outside=1;break;
+        for(unsigned j=0;j<n;j++) {
+            Vec pl=quad(p,planes+16*j);
+#if defined(__aarch64__)
+            if(__builtin_expect(sphere_ok && ms_geometry_in_range(ms_geometry_vec(pl)),1)) {
+                float d=wws_sfadd(wws_sfmadd(wws_u32_f32(pl._u32[2]),sz,
+                    wws_sfmadd(wws_u32_f32(pl._u32[1]),sy,wws_sfmul(wws_u32_f32(pl._u32[0]),sx))),
+                    wws_u32_f32(pl._u32[3]));
+                if(wws_sfsub(d,sr)<0.0f) { sphere_outside=1;break; }
+                continue;
+            }
+#endif
+            if(gt(zero(),sub(plane_distance(pl,sphere),radius))) {
+                sphere_outside=1;break;
+            }
         }
         if(!sphere_outside || !box_plane_test(get_corners(box,p),p,planes,n,1))return 1;
     }
@@ -240,34 +358,59 @@ int ms_wws_classify_batch(uint8_t* p,unsigned count) {
         unsigned index=word(p,0x265F0+4*i);
         if(index>=144 || word(p,0x1BAE0+304*index+288)>18)return 0;
     }
+    const unsigned mode=word(p,0x167C0);
+    const unsigned base_lod=mode<17 ? 1u<<(mode+15) : 0;
+    const int do_size=flag(p,0x16810), do_depth=flag(p,0x16920), do_frustum=flag(p,0x16820);
+    const int do_occlude=flag(p,0x16830) && word(p,0x265E0)!=0;
+    const unsigned base_idx=word(p,0x26F00);
+    const Vec lod_plane=quad(p,0x16840), depth_plane=quad(p,0x168F0), scale_c=quad(p,0x16850);
+#if defined(__aarch64__)
+    const int rtz_ok=wws_rtz_active();
+#else
+    const int rtz_ok=0;
+#endif
     for(unsigned i=0;i<count;i++) {
         unsigned record=records+20*i,flags=word(p,record+12),type=word(p,record+8);
         if(!(flags&1))continue;
         Vec matrix[4];read_matrix(p,matrices+64*i,matrix);
-        Vec sphere=quad(p,spheres+16*i),scale=length3(matrix[2]);
-        Vec world=transform(matrix,with_w(sphere,0x3f800000));
+#if defined(__aarch64__)
+        int m_in_range=rtz_ok &&
+            ms_geometry_in_range(ms_geometry_vec(matrix[0])) &&
+            ms_geometry_in_range(ms_geometry_vec(matrix[1])) &&
+            ms_geometry_in_range(ms_geometry_vec(matrix[2])) &&
+            ms_geometry_in_range(ms_geometry_vec(matrix[3]));
+#else
+        int m_in_range=0;
+#endif
+        Vec sphere=quad(p,spheres+16*i),scale=length3_rtz(matrix[2],rtz_ok);
+        Vec world=transform_rtz(matrix,with_w(sphere,0x3f800000),m_in_range);
         world=with_w(world,mul(lane(sphere,3),scale)._u32[0]);
+#if defined(__aarch64__)
+        int world_ok=rtz_ok && wws_xyz_in_range(world);
+#else
+        int world_ok=0;
+#endif
         Vec radius=mul(scalar(p,record),scale),weight=scalar(p,record+4),depth=zero();int omit_secondary=0;
         store_word(p,record,radius._u32[0]);
-        unsigned mode=word(p,0x167C0),lod=mode<17 ? 1u<<(mode+15) : 0;
+        unsigned lod=base_lod;
         if(!mode) {
-            Vec z=plane_distance(quad(p,0x16840),world);lod=0x10000;
+            Vec z=plane_distance_rtz(lod_plane,world,world_ok);lod=0x10000;
             if(gt(z,zero())) {
                 Vec inv=reciprocal(z),estimate=mul(radius,inv);
-                Vec size=mul(mul(madd(nms(estimate,z,radius),inv,estimate),quad(p,0x16850)),splat(0x44870000));
+                Vec size=mul(mul(madd(nms(estimate,z,radius),inv,estimate),scale_c),splat(0x44870000));
                 unsigned kind=type&65535;
                 if(!gt(size,scalar(p,0x164F0+4*kind)))lod=gt(size,scalar(p,0x164C0+4*kind))?0x20000:0x40000;
             }
         }
         if(!(type&lod)) { increment(p,stats+8);continue; }
-        if(flag(p,0x16810)) {
-            if(!flag(p,0x16920)) {
+        if(do_size) {
+            if(!do_depth) {
                 if(projected_size_reject(p,world,weight)) { increment(p,stats+8);continue; }
             } else {
-                depth=plane_distance(quad(p,0x168F0),world);
+                depth=plane_distance_rtz(depth_plane,world,world_ok);
                 Vec inv=reciprocal(depth),approx=mul(one(),inv);
                 inv=madd(nms(approx,depth,one()),inv,approx);
-                Vec size=mul(mul(mul(radius,inv),quad(p,0x16850)),splat(0x44870000));
+                Vec size=mul(mul(mul(radius,inv),scale_c),splat(0x44870000));
                 Vec threshold=scalar(p,0x163F0+4*(type&65535));int reject;
                 if(gt(depth,zero())) {
                     Vec relative=mul(lane(world,3),inv);
@@ -282,12 +425,12 @@ int ms_wws_classify_batch(uint8_t* p,unsigned count) {
         }
         /* The old transform only writes private callee scratch. Delay it
          * until a sphere test actually needs the more expensive box test. */
-        LazyBox box={.ready=0,.matrix=matrix,.address=boxes+64*i};
-        if(flag(p,0x16820)&&(frustum_sphere_reject(p,world)||
+        LazyBox box={.ready=0,.m_in_range=m_in_range,.rtz_ok=rtz_ok,.matrix=matrix,.address=boxes+64*i};
+        if(do_frustum&&(frustum_sphere_reject(p,world)||
            box_plane_test(get_corners(&box,p),p,0x168A0,5,0))) { increment(p,stats+4);continue; }
-        if(flag(p,0x16830)&&word(p,0x265E0)&&occluded(p,world,&box)) { increment(p,stats);continue; }
+        if(do_occlude&&occluded(p,world,&box,rtz_ok)) { increment(p,stats);continue; }
         increment(p,stats+12);
-        unsigned index=word(p,0x26F00)+i;
+        unsigned index=base_idx+i;
         if(auxiliary&&(flags>>1)) {
             unsigned n=word(p,0x17AD0);
             if(n<2048) { increment_counter(p,0x17AD0);store_word(p,auxiliary+4*n,index);store_word(p,0x19AE0+4*n,depth._u32[0]); }

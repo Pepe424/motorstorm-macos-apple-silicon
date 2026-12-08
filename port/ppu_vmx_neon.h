@@ -71,12 +71,34 @@ static inline __attribute__((always_inline)) void ms_vmx_vnmsubfp(
     if (vscr & VMX_NJ) result = ms_vmx_flush4(result);
     ms_vmx_store4(destination, result);
 }
+static inline __attribute__((always_inline)) void ms_vmx_minmaxfp(
+    void* destination, const void* a, const void* b, uint32_t vscr, int want_max)
+{
+    const uint32x4_t x = ms_vmx_load4(a), y = ms_vmx_load4(b);
+    const float32x4_t xf = vreinterpretq_f32_u32(x), yf = vreinterpretq_f32_u32(y);
+    uint32x4_t result = vreinterpretq_u32_f32(want_max ? vmaxq_f32(xf, yf) : vminq_f32(xf, yf));
+    const uint32x4_t quiet = vdupq_n_u32(0x7fc00000u);
+    result = vbslq_u32(ms_vmx_nan4(result), quiet, result);
+    /* Preserve scalar vmx_vnan2 A-then-B precedence and VMX_NJ output flush. */
+    result = vbslq_u32(ms_vmx_nan4(y), vorrq_u32(y, quiet), result);
+    result = vbslq_u32(ms_vmx_nan4(x), vorrq_u32(x, quiet), result);
+    if (vscr & VMX_NJ) result = ms_vmx_flush4(result);
+    ms_vmx_store4(destination, result);
+}
+static inline __attribute__((always_inline)) void ms_vmx_vminfp(
+    void* d, const void* a, const void* b, uint32_t vscr)
+{ ms_vmx_minmaxfp(d, a, b, vscr, 0); }
+static inline __attribute__((always_inline)) void ms_vmx_vmaxfp(
+    void* d, const void* a, const void* b, uint32_t vscr)
+{ ms_vmx_minmaxfp(d, a, b, vscr, 1); }
 #ifndef MOTORSTORM_VMX_NEON_TEST
 #define vmx_vmaddfp ms_vmx_vmaddfp
 #if defined(MOTORSTORM_NEON_ARITHMETIC)
 #define vmx_vaddfp ms_vmx_vaddfp
 #define vmx_vsubfp ms_vmx_vsubfp
 #define vmx_vnmsubfp ms_vmx_vnmsubfp
+#define vmx_vminfp ms_vmx_vminfp
+#define vmx_vmaxfp ms_vmx_vmaxfp
 #endif
 #endif
 #endif

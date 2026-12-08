@@ -19,7 +19,8 @@ ASSIGNMENT = re.compile(r'(?:ctx->gpr|audio_registers)\[(\d+)\]\s*=(?!=)')
 SAVE = 'memcpy(ctx->gpr, audio_registers, sizeof audio_registers);'
 LOAD = 'memcpy(audio_registers, ctx->gpr, sizeof audio_registers);'
 CONTEXT_PURE = {'spu_ls_read128', 'spu_ls_write128', 'ms_audio_ls_read128',
-                'ms_audio_ls_write128', 'ms_job_merge_hop', 'SPU_RET'}
+                'ms_audio_ls_write128', 'ms_job_merge_hop', 'SPU_RET',
+                'ms_e12e10_a87c_fast_skip'}
 CONTEXT_BOUNDARY = {'spu_rdch', 'spu_wrch', 'spu_rchcnt', 'spu_drain_call',
                     'spu_img_restore', 'spu_indirect_branch', 'spu_stop', 'spu_halt'}
 
@@ -69,7 +70,7 @@ def rewrite(body):
         helpers = set(re.findall(r'\b(\w+)\(ctx[,)]', line))
         boundary = helpers - CONTEXT_PURE
         unknown = {h for h in boundary if h not in CONTEXT_BOUNDARY and
-                   not re.fullmatch(r'spu_[0-9a-f]+_spu_func_[0-9A-F]+', h)}
+                   not re.fullmatch(r'(?:spu_[0-9a-f]+|jobmod_\w+)_spu_func_[0-9A-F]+', h)}
         if unknown:
             return None, 'context observer: ' + ','.join(sorted(unknown))
         if boundary:

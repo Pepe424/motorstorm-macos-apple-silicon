@@ -135,3 +135,77 @@ static inline __attribute__((always_inline)) void vm_raw_st16_inl(uint64_t a, co
     if (!((uintptr_t)_p & (sizeof(T) - 1))) __atomic_store_n((T*)_p, _v, __ATOMIC_RELAXED); \
     else memcpy(_p, &_v, sizeof(T)); \
 } while (0)
+
+/* Force-inline guest loads and raw 128-bit loads without editing the generated
+ * ppu_recomp.h: under PGO, Clang otherwise leaves plain `static inline` load
+ * helpers out-of-line and outlines their bounds/sync snippets. */
+#ifndef PPU_NO_INLINE_LOADS
+#undef vm_read8
+#undef vm_read16
+#undef vm_read32
+#undef vm_read64
+
+static inline __attribute__((always_inline)) int ms_vm_read_ok(uint32_t ea, uint32_t n)
+{
+    ps3_gpu_read_sync(ea, n);
+#if defined(__APPLE__)
+    return __builtin_expect(MS_VM_INLINE_OK, 1) &&
+           ea - 0x10000u <= 0xE0000000u - 0x10000u - n &&
+           ea != MS_HLE_INJECT + 0x2008u;
+#else
+    return __builtin_expect(MS_VM_INLINE_OK, 1) && ea >= 0x10000u && ea < 0xE0000000u &&
+           ea != MS_HLE_INJECT + 0x2008u &&
+           (ppu_vm_size == 0 || (uint64_t)ea + n <= ppu_vm_size);
+#endif
+}
+
+static inline __attribute__((always_inline)) uint8_t ms_vm_read8_inl(uint64_t a)
+{
+    const uint32_t ea = (uint32_t)a;
+    if (__builtin_expect(ms_vm_read_ok(ea, 1), 1))
+        return *(const volatile uint8_t*)(MS_VM_BASE + ea);
+    return vm_read8(a);
+}
+static inline __attribute__((always_inline)) uint16_t ms_vm_read16_inl(uint64_t a)
+{
+    const uint32_t ea = (uint32_t)a;
+    if (__builtin_expect(ms_vm_read_ok(ea, 2), 1))
+        return __builtin_bswap16(*(const volatile ms_store_u16*)(MS_VM_BASE + ea));
+    return vm_read16(a);
+}
+static inline __attribute__((always_inline)) uint32_t ms_vm_read32_inl(uint64_t a)
+{
+    const uint32_t ea = (uint32_t)a;
+    if (__builtin_expect(ms_vm_read_ok(ea, 4), 1))
+        return __builtin_bswap32(*(const volatile ms_store_u32*)(MS_VM_BASE + ea));
+    return vm_read32(a);
+}
+static inline __attribute__((always_inline)) uint64_t ms_vm_read64_inl(uint64_t a)
+{
+    const uint32_t ea = (uint32_t)a;
+    if (__builtin_expect(ms_vm_read_ok(ea, 8), 1))
+        return __builtin_bswap64(*(const volatile ms_store_u64*)(MS_VM_BASE + ea));
+    return vm_read64(a);
+}
+
+#define vm_read8(a)  ms_vm_read8_inl((a))
+#define vm_read16(a) ms_vm_read16_inl((a))
+#define vm_read32(a) ms_vm_read32_inl((a))
+#define vm_read64(a) ms_vm_read64_inl((a))
+#endif
+
+static inline __attribute__((always_inline)) void ms_vm_raw_ld16_inl(void* dst, uint64_t a)
+{
+    const uint32_t ea = (uint32_t)a;
+    ps3_gpu_read_sync(ea, 16u);
+    const uint8_t* p = MS_VM_BASE + ea;
+    if (__builtin_expect(!((uintptr_t)p & 7u), 1)) {
+        uint64_t lo = __atomic_load_n((const uint64_t*)p, __ATOMIC_RELAXED);
+        uint64_t hi = __atomic_load_n((const uint64_t*)(p + 8), __ATOMIC_RELAXED);
+        memcpy(dst, &lo, 8);
+        memcpy((uint8_t*)dst + 8, &hi, 8);
+    } else {
+        memcpy(dst, p, 16);
+    }
+}
+#define vm_raw_ld16(dst, ea) ms_vm_raw_ld16_inl((dst), (ea))

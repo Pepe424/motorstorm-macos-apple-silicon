@@ -50,6 +50,11 @@
 #ifdef __APPLE__
 #include <CoreFoundation/CoreFoundation.h>
 #include <TargetConditionals.h>
+#include <unistd.h>
+#if !TARGET_OS_IPHONE
+#define MOTORSTORM_PLAYER_OPTIONS_SYNC_RUNTIME 1
+#include "player_options_sync.h"
+#endif
 #endif
 
 /* Developer-only component replay. Normal launches do not call this and
@@ -191,6 +196,11 @@ extern "C" int  rsx_metal_backend_init(uint32_t w, uint32_t h, const char* title
 extern "C" void rsx_metal_backend_present(void);
 extern "C" void rsx_metal_backend_note_guest_frame(void);
 extern "C" int  rsx_metal_backend_pump_messages(void);
+#if !TARGET_OS_IPHONE
+typedef void (*rsx_metal_fps_cap_cb)(int cap_preset, double vblank_hz);
+extern "C" void rsx_metal_set_fps_cap_handler(rsx_metal_fps_cap_cb cb);
+extern "C" int  rsx_metal_macos_saved_fps_cap(double* out_vblank_hz);
+#endif
 #  define rsx_backend_init    rsx_metal_backend_init
 #  define rsx_backend_present rsx_metal_backend_present
 #  define rsx_backend_pump    rsx_metal_backend_pump_messages
@@ -232,7 +242,8 @@ static volatile LONG g_frames_presented = 0;
 static bool g_independent_vblank = false; /* set before creating any threads */
 /* MOTORSTORM_VBLANK_HZ (default 59.94) sets the guest vblank rate. The game
  * caps itself at 30 FPS by counting vblanks. */
-static int64_t vblank_period_ns = 16683333;
+static std::atomic<int64_t> vblank_period_ns{16683333};
+static std::atomic<bool> window_closed{false};
 
 #if TARGET_OS_IPHONE
 static std::atomic<bool> ios_active{true};
@@ -246,7 +257,6 @@ static DWORD WINAPI produce_vblank(LPVOID)
     ps3_metrics_thread_role(PC_VBLANK);
     ps3_apple_game_qos("vblank clock", 1);
     using clock = std::chrono::steady_clock;
-    const auto period = std::chrono::nanoseconds(vblank_period_ns);
     auto next = clock::now();
     for (;;) {
 #if TARGET_OS_IPHONE
@@ -256,6 +266,7 @@ static DWORD WINAPI produce_vblank(LPVOID)
             continue;
         }
 #endif
+        const auto period = std::chrono::nanoseconds(vblank_period_ns.load(std::memory_order_relaxed));
         std::this_thread::sleep_until(next);
         const auto now = clock::now();
         unsigned fired = 0;
@@ -266,7 +277,7 @@ static DWORD WINAPI produce_vblank(LPVOID)
             next += period;
             ++fired;
         }
-        if (fired == 240) next = now + period; /* resume after a long host pause */
+        if (fired == 240 || next < now - std::chrono::milliseconds(100)) next = now + period; /* resume after pause or cap change */
     }
     return 0;
 }
@@ -331,14 +342,14 @@ static DWORD WINAPI frame_clock(LPVOID)
             exit(1);
         }
         CloseHandle(ticker);
-        fprintf(stderr, "[gcm] independent %.2f Hz vblank producer; flip completion remains on render owner\n", 1e9 / vblank_period_ns);
+        fprintf(stderr, "[gcm] independent %.2f Hz vblank producer; flip completion remains on render owner\n",
+                1e9 / (double)vblank_period_ns.load(std::memory_order_relaxed));
     }
     unsigned  last_flip = 0;
     /* 59.94 Hz, rather than rounding every refresh down to 16 ms (62.5 Hz).
      * Use monotonic sub-millisecond time so game callbacks retain real pacing. */
     const auto tick_now = [] { return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count(); };
-    const int64_t tick_period = vblank_period_ns;
     int64_t next_tick = tick_now();
 
     for (;;) {
@@ -355,6 +366,7 @@ static DWORD WINAPI frame_clock(LPVOID)
          * template still used an unconditional sleep. */
         cellGcm_fifo_kick_wait(1);
         int64_t now = tick_now();
+        const int64_t tick_period = vblank_period_ns.load(std::memory_order_relaxed);
 
         int fired = 0;
         while ((long long)(now - next_tick) >= 0 && fired < 240) {
@@ -390,10 +402,18 @@ static DWORD WINAPI frame_clock(LPVOID)
             cellGcm_rsx_process_fifo();
             motorstorm_gpu_sync_service();
 
-            if (rsx_backend_pump() != 0) {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+            if (window_closed.load(std::memory_order_acquire)) {
                 rsx_ok = 0;              /* window closed */
                 continue;
             }
+#else
+            if (rsx_backend_pump() != 0) {
+                window_closed.store(true, std::memory_order_release);
+                rsx_ok = 0;              /* window closed */
+                continue;
+            }
+#endif
             /* Present on a guest flip. A present on a fixed clock can catch the
              * drain mid-frame and flash a partial one. Before the first flip
              * present freely, so the window is not blank during boot. */
@@ -524,8 +544,9 @@ extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
     const uint32_t rate = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x10));
     const int64_t cur_us = frame_us.load(std::memory_order_relaxed);
     if (!cur_us) return;
-    /* Bound hitches (loading, a stall) like a 20 FPS frame instead of a jump. */
-    const int64_t real_us = cur_us < 8333 ? 8333 : cur_us > 50000 ? 50000 : cur_us;
+    /* Bound hitches (loading, a stall) like a 20 FPS frame instead of a jump,
+     * while supporting uncapped rates up to 500 FPS cleanly. */
+    const int64_t real_us = cur_us < 2000 ? 2000 : cur_us > 50000 ? 50000 : cur_us;
     frame_real_us.store(real_us, std::memory_order_relaxed);
     if (vblanks - 1 >= 8 || rate - 1 >= 240) return;
     uint64_t* d = (uint64_t*)(vm_base + delta);
@@ -556,6 +577,17 @@ extern "C" uint32_t motorstorm_frame_ticks(void)
 static uint32_t guest_entry;
 static std::atomic<bool> guest_finished{false};
 static int guest_result;
+
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+static void apply_macos_fps_cap(int cap_preset, double vblank_hz)
+{
+    (void)cap_preset;
+    if (vblank_hz >= 30.0 && vblank_hz <= 480.0) {
+        vblank_period_ns.store((int64_t)(1e9 / vblank_hz), std::memory_order_relaxed);
+        if (!frame_vblanks) frame_vblanks = 2;
+    }
+}
+#endif
 
 static DWORD WINAPI run_guest(LPVOID)
 {
@@ -598,10 +630,21 @@ extern "C" int motorstorm_main(int argc, char** argv)
         }
         g_independent_vblank = true;
     }
-    if (const char* e = getenv("MOTORSTORM_VBLANK_HZ"); e && atof(e) >= 30.0 && atof(e) <= 480.0)
-        vblank_period_ns = (int64_t)(1e9 / atof(e));
+    if (const char* e = getenv("MOTORSTORM_VBLANK_HZ"); e && atof(e) >= 30.0 && atof(e) <= 480.0) {
+        vblank_period_ns.store((int64_t)(1e9 / atof(e)), std::memory_order_relaxed);
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    } else {
+        double saved_hz = 119.88;
+        rsx_metal_macos_saved_fps_cap(&saved_hz);
+        vblank_period_ns.store((int64_t)(1e9 / saved_hz), std::memory_order_relaxed);
+        if (!getenv("MOTORSTORM_FRAME_VBLANKS")) frame_vblanks = 2;
+#endif
+    }
     if (const char* e = getenv("MOTORSTORM_FRAME_VBLANKS"); e && atoi(e) >= 1)
         frame_vblanks = (uint32_t)atoi(e);
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    rsx_metal_set_fps_cap_handler(apply_macos_fps_cap);
+#endif
 
 #ifdef _WIN32
 #pragma comment(lib, "winmm.lib")
@@ -664,8 +707,21 @@ extern "C" int motorstorm_main(int argc, char** argv)
         fprintf(stderr, "ERROR: could not start guest thread\n");
         return 1;
     }
-    while (!guest_finished.load(std::memory_order_acquire))
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    while (!guest_finished.load(std::memory_order_acquire) &&
+           !window_closed.load(std::memory_order_acquire)) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.004, true);
+        if (rsx_backend_pump() != 0)
+            window_closed.store(true, std::memory_order_release);
+        motorstorm_sync_player_options(false);
+    }
+    if (window_closed.load(std::memory_order_acquire)) {
+        motorstorm_sync_player_options(true);
+        fprintf(stderr, "[boot] window closed -- exiting\n");
+        fflush(stdout);
+        fflush(stderr);
+        _exit(0);
+    }
+    motorstorm_sync_player_options(true);
     rc = guest_result;
 #else
     // The iOS host already calls this entry on a dedicated native thread while

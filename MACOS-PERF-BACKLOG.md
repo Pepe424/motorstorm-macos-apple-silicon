@@ -1,0 +1,225 @@
+# MotorStorm macOS development backlog
+
+Scope is the experimental macOS runner on `codex/macos-window-input`, based on
+`macos-translator-opt`. Keep the pinned macOS app and the iOS build separate.
+
+## Features in priority order
+
+1. **Get the CPU path to a stable 60 FPS first (Milestone 1 — Verified on AC Power & Battery Power, including 15-car pack).**
+   At Full HD (`PS3RECOMP_METAL_RES_SCALE=1.5`) on the 24-core GPU M1 Max,
+   `build/game` (`play-1080p60.command` defaults: Selective ThinLTO + Clang
+   PGO + lock-free `spurs_policy` + per-ctx SPU trampoline + ThinLTO-inlined
+   `spu_wrch`/`spu_rdch` staging fast paths + `SPU_LOCKLINE_HOST=1`
+   `os_unfair_lock` + NEON RTZ WWS culling + `be896a` `58D0` leaf inline +
+   native ARM64 particle-vs-OBB fast path + specialized RSX vertex gather +
+   `MOTORSTORM_JOB_EVENT_WAIT=0` + `PS3_WORKER_QOS_CRITICAL=havok`) reaches:
+   - **AC Power (`pgo7`):** **59.82 FPS** (`race_t=6.91s`, `min=57.14`,
+     `disp=59.77`, `16.72 ms` avg, `20.29 ms` p95), **59.33 FPS** in the
+     15-car pack with `PS3_ANISO=8` (`race_t=2.59s`, `min=56.98`,
+     `disp=59.39`, `worst_max=33.33 ms`), and **57.66 FPS** across the
+     immediate green-light 15-car grid launch (`race_t=0.73s`, `min=48.98` vs
+     `34.18` baseline, `disp=57.66`, `17.43 ms` avg).
+   - **Battery Power (`pgo8`, current `build/game` + `SPU_LOCKLINE_HOST=1`):**
+     **59.56 FPS** (`race_t=8.39s`, `min=55.95`, `disp=59.63`, `16.78 ms` avg,
+     `21.88 ms` p95) and **58.83 FPS** (`race_t=8.26s`, `min=52.97`), with
+     `sample` confirming `spu_wrch` down 38% (`490 -> 304`), `spu_drain_call`
+     down 32% (`840 -> 572`), and `cellSyncMutexLock` down to 97 samples.
+2. **Fixed Render Resolution setting (Implemented & Verified).** Offers
+   `HD (1280×720)`, `Full HD (1920×1080)`, `QHD (2560×1440)`, and
+   `4K (3840×2160)` via macOS `View -> Render Resolution`, persisted across
+   launches in `NSUserDefaults` suite `com.motorstorm.ps3recomp`
+   (`RenderResolutionPreset`, default `fhd`). Explicit
+   `PS3RECOMP_METAL_RES_SCALE` env overrides still take precedence;
+   unsupported values fall back to Full HD and internal resolution stays fixed
+   per launch. Verified with `tools/test_macos_display_layout.sh` and live
+   boot round-trip (`default fhd -> saved qhd -> saved 4k -> env override`).
+3. **Aspect-correct window and fullscreen scaling (Implemented, Unit-Tested & Metal-GPU-Verified).**
+   `eng_blit_to_display` computes a 16:9 aspect-fit `MTLViewport`, clears
+   letterbox/pillarbox margins to black when drawable aspect differs from 16:9,
+   uses linear filtering when scaling to non-1:1 drawables, enables
+   `NSWindowCollectionBehaviorFullScreenPrimary` with black window background,
+   and observes resize / backing-scale / screen / fullscreen notifications to
+   update `CAMetalLayer.drawableSize` live while keeping internal render
+   resolution fixed. Verified with `tools/test_macos_display_layout.sh` and an
+   M1 Max Metal GPU render-pass pixel check (`1920×1080` 1:1, `2000×1600` 5:4
+   letterbox, `2880×1040` pillarbox, and `3456×2160` 16:10 MacBook fullscreen:
+   0 bad bar or image pixels). *(Interactive fullscreen Space transition
+   visual check remains for the user.)*
+4. **Larger startup window (Implemented & Verified).** Opens at a larger 16:9
+   content size (`1809×1018 pt` on the `2056×1285 pt` display, vs `1280×720 pt`
+   previously), clamped to `visibleFrame` minus window chrome and centered
+   independently of internal render resolution (verified identical across HD,
+   Full HD, and 4K launches).
+5. **Graphics improvements and Frame Rate settings in `View` menu (Implemented & Verified).**
+   Compared separately at Full HD (`1.5x`), QHD (`2.0x`), and standalone `4K (3.0x)` on AC
+   Power (see tables below). Every display/graphics toggle is configurable under macOS `View`
+   and persisted in `com.motorstorm.ps3recomp`, with `(Restart Required)`
+   labeled on controls that cannot change live:
+   - `View -> Render Resolution (Restart Required)` (`HD 1280×720`, `Full HD 1920×1080` [default], `QHD 2560×1440`, `4K 3840×2160`)
+   - `View -> Shadow Quality (Restart Required)` (`Original 1024×1024`, `High 2048×2048` [default], `Ultra 4096×4096`)
+   - `View -> Frame Rate` (`30 FPS`, `60 FPS` [default], `Unlimited` [`240 Hz`]) — applied **live**
+   - `View -> Anisotropic Filtering` (`Off`, `4x`, `8x` [default], `16x`) — applied **live**
+   - `View -> Anti-Aliasing (FXAA)` (`Off` [default] / `On`) — applied **live**
+   - `View -> Sharpening (CAS)` (`Off` [default], `Low (0.15)`, `Medium (0.30)`, `High (0.50)`) — applied **live**
+   - `View -> Native 2x MSAA (Restart Required)` (`Off` [default] / `On`; stabilized with lazy MSAA residency & graceful 1× fallback)
+   *(HDR Output / EDR and the `View`-menu Controller Vibration / Motion toggles were removed. Instead, in-game Options and Pause Menu changes to Vibration (`0..3`) and Motion Sensor (`0..3`) automatically persist across launches by marking `PlayerOptions` dirty and atomically patching `AUTOSAVE.DAT`'s `ITPO` chunk + CRC32 via `port/player_options_sync.h`.)*
+   Closing the macOS window (`s_closed`) forces a final `PlayerOptions` sync and exits cleanly via `port/main.cpp`.
+   Explicit environment overrides still take precedence (`PS3_MUTE=1` silences SDL2 device output for unattended runs while keeping `cellAudio` pacing intact). Asset upscaling remains deferred.
+
+## Full HD CPU measurements
+
+25-second captures on The Grizzly using the same runner and scripted throttle.
+The race clock was at 18.77, 19.18 and 21.76 seconds at each capture's gate.
+Frame dumps were paused during timing. These results measure guest flips.
+The baseline and boosted runs did not report compositor presentation during
+timing, while event wait alone did. Treat differences as preliminary. The
+captures did not cover the busy start or a full race.
+
+| Job wait mode | Guest FPS | p95 frame time | Main CPU per frame | Job polling CPU per frame |
+| --- | ---: | ---: | ---: | ---: |
+| Spin (current default) | 51.44 | 20.98 ms | 16.46 ms | 4.12 ms |
+| Event wait with worker boost | 53.88 | 23.42 ms | 12.99 ms | 1.23 ms |
+| Event wait alone | 52.60 | 21.18 ms | 13.20 ms | 1.33 ms |
+
+Both event-wait modes saved roughly 3 ms of main CPU per frame without
+meeting the pacing target. Event wait alone registered about 100 pause
+attempts per frame across about 71 guest barrier calls. Investigate repeated
+notifications before the barrier is satisfied while keeping its bounded
+fallback. Keep current defaults until a visible, matched race capture shows
+a smoother result.
+
+### Battery, Automatic mode
+
+Keeping the SPU event wait parked until all completion counters were ready
+reduced host wait returns from about 97 to 28 per frame. The previous binary
+measured 53.88 guest FPS at 23.15 ms p95, and the change measured 51.84 guest
+FPS at 24.11 ms p95. Both ran at Full HD with event waits enabled and worker boosting disabled. Their race clocks differed by 2.44 seconds at the capture gate. No
+frame-pacing benefit was demonstrated, so the change was removed from the
+runner. The repaired lifted job-wait test remains available.
+
+### AC Power, Full HD (`1.5x`) CPU optimization progression (untraced unless noted)
+
+All runs below used `caffeinate -diu`, frame dumping off during the 25 s timing
+window, `PS3RECOMP_METAL_RES_SCALE=1.5`, and `PS3_WORKER_QOS_CRITICAL=havok`
+unless noted. Runs where the display slept before/during the window reported
+`disp=0.00` while still recording real guest flip FPS (`pgo2`/`pgo3`/`pgo4-start-havok`);
+`opt2`, `pgo4-mid-havok`, and `traced-pgo4` woke/kept the display active.
+
+| Build / Optimization Stage | Phase (OCR clock) | Guest FPS | Min 1s FPS | Avg / p95 ms | Notes |
+| --- | --- | ---: | ---: | --- | --- |
+| Baseline + `havok` QoS (`EVENT_WAIT=1`) | Busy start (`1.75 s`) | **45.70** | 34.18 | 22.29 / 31.16 | Pre-runtime-sync fixes |
+| + `cellSpurs.c` pthread cond, `spu_drain` / `mfc_for` TLS fixes | Busy start (`4.12 s`) | **49.92** | 37.90 | 20.32 / 26.81 | `untraced-rtfixes-start` (+4.22 FPS) |
+| + `spu_thread_rtz` wide skip, `spu_drain_call_fast`, NEON min/max, Hot ThinLTO | Mid-race (`9.67 s`) | **53.52** | 43.00 | 18.87 / 25.36 | `untraced-opt-mid` |
+| + Clang PGO (`pgo`), `EVENT_WAIT=0` | Mid-race (`9.74 s`) | **57.35** | 47.09 | 17.52 / 22.46 | `untraced-pgo-mid` |
+| + `always_inline` PPU loads/`ps3_gpu_read_sync`, `spu_fi` NEON, `preserve_most` split wide-fix, `cellSpurs` lock-free signaling, `-mno-outline`, fixed ThinLTO flags (no PGO yet) | Mid-race (`9.59 s`) | **58.38** | 48.00 | 17.20 / 20.14 | `untraced-opt2-mid` (15/24 s at 16.67 ms p95) |
+| Same + single-lane scalar wide-fix, `e12E10` `--allow-calls` fusion (`A700`+`A87C`), streamlined `ps3_indirect_call` + `pgo4` (`EVENT_WAIT=0`) | Busy start (`1.71 s`) | **57.48** | 46.90 | *(disp=0.00)* | `untraced-pgo4-start-havok` (final 14 s ~59.6 FPS) |
+| Winning `build/game` via `play-1080p60.command` (`pgo4`, `EVENT_WAIT=0`) | Mid-race (`58.36 s`) | **59.87** | **58.81** | **16.71 / 19.57** | `untraced-pgo4-mid-havok` (`disp=59.87`) |
+| Winning `build/game` (`PS3_FTRACE=1` active, 1.766M spans, `EVENT_WAIT=0`) | Mid-race (`13.96 s`) | **58.98** | — | 16.96 / 19.43 | Main CPU `14.25 ms/f` (`4.23 ms` wait), GPU `12.42 ms/f` (`0.00 ms` wait) |
+| + Lock-free `spurs_policy`, per-ctx SPU trampoline, inline `spu_hop_release`, `g_active_ctx` removal, NEON RTZ `wws_native_chain`, specialized `rsx_vertex_packed` (`pgo5`) | Busy start (`1.72 s`) | **57.40** | 48.98 | 17.52 / 21.74 | `untraced-pgo5-start` (`disp=57.36`, `_tlv_get_addr` -78%, rwlock 0) |
+| + Native ARM64 RTZ particle-vs-OBB fast path (`port/spu_particle_obb.h` in `A700`, native registers restored) + quiet `CreateTask` log (`pgo7`, current `build/game`) | Grid launch (`0.73 s`) | **57.66** | 48.98 | 17.43 / 21.74 | `untraced-pgo7-grid` (`disp=57.66`, `A700` samples 2295→435) |
+| Same (`pgo7`, current `build/game`) | Early pack (`6.91 s`) | **59.82** | **57.14** | **16.72 / 20.29** | `untraced-pgo7-start` (`disp=59.77`, 22/23 s at 59.1–60.9 FPS) |
+| Same (`pgo7`) + `PS3_ANISO=8` | 15-car pack (`2.59 s`) | **59.33** | **56.98** | **16.86 / 21.30** | `q-aniso8` (`disp=59.39`, `worst_max=33.33 ms`, GPU 63.4%) |
+| + ThinLTO-inlined `spu_wrch`/`spu_rdch` fast paths, `be896a` `58D0` leaf inline, `pgo4.profdata`, `SPU_LOCKLINE_HOST=1` (`pgo8`, current `build/game`, **Battery Power**) | Early pack (`8.39 s`) | **59.56** | **55.95** | **16.78 / 21.88** | `untraced-pgo8-hostlock` (`disp=59.63`; `SPU_LOCKLINE_HOST=1` prevents 18.83 FPS `GETLLAR` spinlock convoy; `spu_wrch` -38%, `spu_drain_call` -32%) |
+
+## Feature 5 graphics measurements (AC Power, `build/game`, 20 s untraced)
+
+| Setting | Internal Res | Phase (`race_t`) | Guest FPS | Min 1s FPS | Display FPS | GPU Busy (mean / max) | Decision |
+| --- | --- | --- | ---: | ---: | ---: | --- | --- |
+| `PS3_ANISO=8` | Full HD (`1.5x`) | 15-car pack (`2.59 s`) | **59.33** | **56.98** | 59.39 | 63.4% / 70.0% | **Default ON** in `play-1080p60.command` |
+| `PS3_AA=fxaa` | Full HD (`1.5x`) | Early pack (`6.73 s`) | **59.80** | **58.00** | 59.85 | 67.2% / 70.0% | Opt-in (compare HUD sharpness visually) |
+| `PS3_SHARPEN=0.15` | Full HD (`1.5x`) | Early pack (`4.56 s`) | **58.91** | 52.05 | *(disp=0.00)* | 63.2% / 71.0% | Opt-in (user preference for halos/shimmer) |
+| `RSX_METAL_NATIVE_MSAA=1` | Full HD (`1.5x`) | Early pack (`4.29 s`) | **58.82** | 54.06 | *(disp=0.00)* | 72.2% / 83.0% | Opt-in (experimental, +9–13% GPU busy) |
+| `PS3RECOMP_METAL_RES_SCALE=3` | **4K (`3.0x`)** *(pre-rotated-3D fix)* | Grid start (`1.77 s`) | **57.06** | 45.15 | *(disp=0.00)* | 64.3% / 72.0% | Superseded below (main 3D was unscaled `1440×1280`) |
+
+### True rotated-scene 3D scaling & dust edge dejitter (`eng_scales` + `PS3_DUST_DEJITTER=1`, AC Power, `PS3_ANISO=8`, `PS3RECOMP_METAL_GPU_TIME=1`)
+
+Scaling MotorStorm's 90°-rotated `1440×1280` / `720×1280` scene targets and `1280×1280` depth target in [rsx_metal_backend.m](vendor/ps3recomp/libs/video/rsx_metal_backend.m) renders the actual 3D world at native Full HD / QHD / 4K, while `PS3_DUST_DEJITTER=1` removes the random per-pixel UV noise offset on the `rsx_tex[4]` dust composite sample to eliminate the speckled halo around vehicles in dust (verified with `MTL_DEBUG_LAYER=1` and visual inspection of `verify-sharp-4k-race`):
+
+| Preset | Scale | Scaled 3D Scene / Final | Phase (`race_t`) | Guest FPS | Min 1s FPS | Max 1s FPS | Race GPU Busy (mean / max) | Notes |
+| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |
+| **Full HD** (default) | `1.5×` | `2160×1920` → `1920×1080` | `4.91 s` | **59.54** | **58.25** | 60.84 | 67.3% / 74.0% | `verify-true-fhd` |
+| **QHD** | `2.0×` | `2880×2560` → `2560×1440` | `7.66 s` | **59.85** | **58.41** | 60.91 | 77.7% / 89.0% | `verify-true-qhd` |
+| **4K** | `3.0×` | `4320×3840` → `3840×2160` | `14.43 s` | **53.59** | 45.00 | 60.84 | 93.2% / 100.0% | `verify-true-4k-2` (GPU-bound) |
+
+### Stabilized Native 2× MSAA (`RSX_METAL_NATIVE_MSAA=1` with lazy MSAA residency, AC Power, `PS3_SHADOW_SCALE=2`, `PS3_ANISO=8`, `PS3_DUST_DEJITTER=1`, `PS3_MUTE=1`)
+
+Removed `(Experimental)` status after hardening `eng_set_sample_layout` / attachment checks with graceful 1× fallback, fixing `sx == 2` scissor rounding, and keeping MSAA surfaces resident across consecutive `RSX_METAL_EARLY_RECORDS=512` batches (`test_metal_msaa_samples` + `test_metal_msaa_engine` + live QHD `MTL_DEBUG_LAYER=1` check `verify-msaa-mtl-2` all passed with zero Metal validation errors):
+
+| Preset | Scale | Scaled 3D Scene / Final | Phase (`race_t`) | Guest FPS | Min 1s FPS | Display FPS | GPU Busy (min / max in window) | Notes |
+| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |
+| **Full HD** (default) | `1.5×` | `2160×1920` (2× MSAA) → `1920×1080` | `10.30 s` | **50.77** | 35.99 | 50.62 | 39% / 68% | `verify-msaa-fhd` (`avg 20.12 ms`) |
+| **QHD** | `2.0×` | `2880×2560` (2× MSAA) → `2560×1440` | `9.72 s` | **53.61** | 44.08 | 53.54 | 54% / 80% | `verify-msaa-qhd` (`avg 18.81 ms`) |
+| **4K** | `3.0×` | `4320×3840` (2× MSAA) → `3840×2160` | `9.01 s` | **31.23** | 24.06 | 31.23 | 50% / 75% | `verify-msaa-4k` (`avg 32.68 ms`) |
+
+### Clear-only depth snapshot fix for 60 FPS boot & Play/Online menus (`rsx_draw_engine.c`)
+
+Explicitly depth-cleared targets (`sink_clear` -> `depth_serial > 0`) previously failed `eng_zdepth_snapshot`'s `had_write` check when no depth-writing draw followed, falling back to synchronous GPU→CPU `eng_zdepth_to_guest` readbacks (`1440×1280` + `1024×1024`, ~83 MB/frame) and splitting menus into 5 command buffers/frame (`cbs=122–140`). Allowing `depth_serial > 0` in `eng_zdepth_snapshot` (verified with `test_depth_clear_only_snapshot` in both normal and `RSX_GPU_PACKED_DEPTH=1` modes) keeps clear-only depth on the GPU:
+
+- **4K boot & Play/Online menu before fix (`diag-menu-4k`):** `24–31 FPS` (`cbs=122–160`), continuous GPU→CPU depth readbacks every frame.
+- **4K boot & Play/Online menu after fix (`diag-menu-4k-fixed`, `diag-play-online-menu-4k`):** **locked `59.9–60.0 FPS`** (`cbs=60`, **0** depth readbacks, `depth_stored_to_guest=0`).
+- **4K + Native 2× MSAA menu after fix (`diag-menu-4k-msaa`, `diag-menu-4k-msaa-mtl`):** **`58.90–60.09 FPS`** (`cbs=60`), **0** `MTL_DEBUG_LAYER=1` errors.
+
+## Gameplay and controls
+
+- [x] Restore manual language selection in the launcher working copy.
+- [x] Shorten DeathCam's automatic timeout from 15 to 5 seconds. The
+  built runner respawned the rider about 7 seconds after one overboost crash on
+  The Grizzly, including the exit transition.
+- [ ] Verify physical Space and Up Arrow skip inputs after crashes.
+  High-speed wall/boulder collision wreck → slow-mo ragdoll DeathCam → ghost
+  respawn back on track → normal driving is now verified end-to-end on
+  `build/game` (`verify-wall-crash`: `14-drive-impact-1.png` through
+  `17-drive-impact-4.png`, virtual pad input); physical keyboard Space / Up
+  Arrow skip still needs interactive confirmation.
+- [ ] Verify the brief race-start steering delay and reported physical Left-tap
+  stickiness on a physical keyboard. Code fixes in place: held all-arrow keys
+  (`Left`/`Right`/`Up`/`Down`) now carry into `MAC_KEYBOARD_CONTEXT_GAMEPLAY`
+  (`macos_keyboard_map.h`) so holding throttle/steering through countdown responds
+  at the green light; `Enter` + arrows now also work in `BOOT`/`UNKNOWN` for
+  Language Select; `NSEventTypeKeyUp` and Left-Shift release are always applied
+  regardless of window/focus transitions; non-Command game keys are consumed
+  instead of forwarded to `[NSApp sendEvent:]`; and `NSEvent` key auto-repeat
+  (`isARepeat`) no longer re-latches `s_keyboard_latched` while holding keys such
+  as Boost (`Space`).
+- [ ] Investigate motorbike mid-air shake & uncommanded DeathCam crash report
+  (whether reproduced under `View -> Frame Rate -> 30 FPS` vs `60 FPS` variable
+  `dt` / `BikePID` physics).
+- [x] Verify Quit Race after overboost (virtual pad end-to-end on current
+  `build/game`): overboost crash → Pause → Quit → confirmed `Yes`/`No` renders
+  cleanly mid-crash → selected `Yes` → confirmed full Monument Valley frontend
+  menu renders (no black screen) → started Race 2 with active HUD. *(Physical
+  keyboard confirmation still recommended on next interactive session.)*
+- [x] Verify normal race shadows on the current build: visually confirmed crisp
+  bridge overhang and per-vehicle cast shadows across Full HD, `PS3_ANISO=8`,
+  `RSX_METAL_NATIVE_MSAA=1`, and 4K screenshots.
+- [x] Eliminate blocky/quadratic sun shadow texels on macOS by scaling BOTH
+  the `1024x1024` shadow colour target (`eng_color_target_create`) and its
+  paired `1280x1024` depth buffer (`eng_depth_target_create`) under
+  `#if !TARGET_OS_IPHONE`, keeping world-to-shadow projection aligned. Added
+  `View -> Shadow Quality (Restart Required)` (`Original (1024)`, `High (2048)`
+  default, `Ultra (4096)`), `PS3_SHADOW_SCALE=1|2|4`, and `GraphicsShadowScale`
+  pref persistence:
+  - `MTL_DEBUG_LAYER=1` (`verify-shadow-mtl`): zero validation errors;
+    `colour 1024x1024 -> 2048x2048` & `depth 1280x1024 -> 2560x2048`.
+  - QHD (`2.0x`) 15 s Battery Power benchmarks (`PS3_ANISO=8`, MSAA/FXAA/CAS/HDR off):
+    `2x (2048)`: **59.38 FPS** (71–76% GPU busy, smooth edges, zero ghosting);
+    `4x (4096)`: **51.00 FPS** (85–93% GPU busy, faint double-edge ghosting on
+    thin pole shadows), confirming `2x (2048)` as the default.
+
+## Existing quality settings
+
+Use `tools/play-1080p60.command` in this checkout (respects the persisted
+`View` menu settings, defaulting to Full HD `1920×1080`, `2048×2048` shadows,
+`8x` anisotropic filtering, FXAA off, CAS sharpening off, and native 2× MSAA off). Leave
+screenshot capture off for timed runs. Explicit environment variables
+(`PS3RECOMP_METAL_RES_SCALE`, `PS3_SHADOW_SCALE`, `PS3_ANISO`, `PS3_AA`,
+`PS3_SHARPEN`, `RSX_METAL_NATIVE_MSAA`, `PS3_MUTE`) override the persisted menu selections.
+
+| Setting | What to compare |
+| --- | --- |
+| `PS3_SHADOW_SCALE=2` | Shadow map scale (`1`=1024, `2`=2048 default, `4`=4096) |
+| `PS3_ANISO=8` | Road and terrain detail at shallow angles |
+| `PS3_AA=fxaa` | Smoother edges versus softness in fine detail and HUD |
+| `PS3_SHARPEN=0.15` | Mild sharpening, checking for halos and shimmer |
+| `RSX_METAL_NATIVE_MSAA=1` | Hardware diagonal 2× MSAA with lazy residency and graceful 1× fallback |
+| `PS3_MUTE=1` | Silence SDL2 audio output for unattended runs while keeping `cellAudio` pacing intact |

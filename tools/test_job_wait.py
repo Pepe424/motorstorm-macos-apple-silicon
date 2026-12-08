@@ -13,10 +13,11 @@ end = reference.index('            goto loc_00CF7358;', start)
 reference = reference[:start] + reference[end:]
 with tempfile.TemporaryDirectory(prefix='motorstorm-job-wait-') as d:
     path = Path(d)
-    helpers = source[source.index('static inline uint64_t ppc_rlw64'):source.index('void func_00CD67B0')]
+    helpers_start = source.index('static inline uint64_t ppc_rlw64')
+    helpers = source[helpers_start:source.index('\nvoid func_', helpers_start)]
     (path/'job_wait_lift.inc').write_text(helpers + body + reference)
     command = ['c++', '-std=c++20', '-O2', '-fwrapv', '-fno-strict-aliasing', '-pthread',
-        '-I'+str(path), '-I'+str(root/'port/recompiled'),
+        '-I'+str(path), '-I'+str(root/'port'), '-I'+str(root/'port/recompiled'),
         '-I'+str(root/'vendor/ps3recomp/include'),
         str(root/'port/tests/test_job_wait.cpp'), '-o', str(path/'test')]
     subprocess.run(command, check=True)

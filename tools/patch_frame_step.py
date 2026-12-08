@@ -26,6 +26,28 @@ LOBBY_ANCHOR = ("        ctx->gpr[9] = ctx->gpr[9] + (int64_t)(1);\n"
 LOBBY_HOOK = LOBBY_ANCHOR.replace("(int64_t)(1)", "(int64_t)motorstorm_frame_ticks()")
 
 
+def patch_deathcam(source):
+    """Shorten the crash camera timeout and retain the guest's exit sequence."""
+    signature = "void func_001A0FDC(ppu_context* ctx) {"
+    original = (
+        "        ctx->gpr[9] = (int64_t)(int32_t)((uint32_t)0x4170 << 16);\n"
+        "        vm_write32(ctx->gpr[31] + 0x80, ctx->gpr[0]);\n"
+        "        ctx->gpr[3] = ppc_rldicl(ctx->gpr[3], 0, 32);\n"
+        "        vm_write32(ctx->gpr[31] + 0x84, ctx->gpr[9]);\n"
+    )
+    shortened = original.replace("0x4170", "0x40A0")  # Float 15.0 -> 5.0 seconds.
+    if source.count(signature) != 1:
+        raise ValueError("Expected one generated DeathCam constructor")
+    start = source.index(signature)
+    end = source.index("\n}", start)
+    body = source[start:end]
+    if body.count(shortened) == 1 and original not in body:
+        return source
+    if body.count(original) != 1 or shortened in body:
+        raise ValueError("Generated DeathCam constructor changed; review before patching")
+    return source[:start] + body.replace(original, shortened, 1) + source[end:]
+
+
 def patch_lobby(source):
     """func_00412D6C adds 1 per update to the race lobby's frame counter
     (+0x70), from which the countdown digits and GO are derived at 30 per
@@ -64,7 +86,7 @@ def main():
                         default=ROOT / "port/recompiled/ppu_recomp_058.cpp")
     parser.add_argument("--lobby-source", type=Path,
                         default=ROOT / "port/recompiled/ppu_recomp_044.cpp")
-    parser.add_argument("--unit", choices=("044", "058"),
+    parser.add_argument("--unit", choices=("031", "044", "058"),
                         help="Single translation unit to emit into --output")
     parser.add_argument("--input", type=Path, help="Input path when using --unit")
     parser.add_argument("--output", type=Path, help="Output path when using --unit")
@@ -73,7 +95,7 @@ def main():
     if args.unit:
         if not args.input or not args.output:
             parser.error("--unit requires --input and --output")
-        fn = patch_lobby if args.unit == "044" else patch
+        fn = {"031": patch_deathcam, "044": patch_lobby, "058": patch}[args.unit]
         after = fn(args.input.read_text())
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(after)

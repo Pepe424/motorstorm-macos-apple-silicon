@@ -55,10 +55,18 @@ static void check_wide(u128 a, u128 b, u128 c) {
         if (memcmp(&got, &want[op], 16)) {
             fprintf(stderr, "FAIL wide op=%u\n", op); abort();
         }
-        const uint32x4_t valid = {~0u, 0, ~0u, 0};
-        got = spu__nv_u128(ms_spu_wide_fix(sentinel, valid, a,b,c,op));
-        const u128 expected = spu__nv_u128(vbslq_u32(valid, sentinel, vld1q_u32(want[op]._u32)));
-        if (memcmp(&got, &expected, 16)) { fprintf(stderr,"FAIL lane selection\n"); abort(); }
+        const uint32x4_t masks[5] = {
+            {~0u, 0, ~0u, 0},
+            {~0u, ~0u, ~0u, 0},
+            {~0u, ~0u, 0, ~0u},
+            {~0u, 0, ~0u, ~0u},
+            {0, ~0u, ~0u, ~0u},
+        };
+        for (unsigned m = 0; m < 5; ++m) {
+            got = spu__nv_u128(ms_spu_wide_fix(sentinel, masks[m], a, b, c, op));
+            const u128 expected = spu__nv_u128(vbslq_u32(masks[m], sentinel, vld1q_u32(want[op]._u32)));
+            if (memcmp(&got, &expected, 16)) { fprintf(stderr, "FAIL lane selection %u\n", m); abort(); }
+        }
     }
 }
 
@@ -100,6 +108,7 @@ int main(void) {
         CHECK2(ms_thread_fa, spu_fa_ref, a, b);
         CHECK2(ms_thread_fs, spu_fs_ref, a, b);
         CHECK2(ms_thread_fm, spu_fm_ref, a, b);
+        CHECK2(ms_thread_fi, spu_fi, a, b);
         CHECK3(ms_thread_fma, spu_fma_ref, a, b, c);
         CHECK3(ms_thread_fms, spu_fms_ref, a, b, c);
         CHECK3(ms_thread_fnms, spu_fnms_ref, a, b, c);

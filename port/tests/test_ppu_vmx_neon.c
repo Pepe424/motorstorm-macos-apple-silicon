@@ -29,10 +29,19 @@ __attribute__((noinline)) static void reference_nmsub(void* d,const void* a,cons
 { vmx_vnmsubfp(d,a,b,c,v); }
 __attribute__((noinline)) static void specialized_nmsub(void* d,const void* a,const void* b,const void* c,uint32_t v)
 { ms_vmx_vnmsubfp(d,a,b,c,v); }
+__attribute__((noinline)) static void reference_min(void* d,const void* a,const void* b,const void* c,uint32_t v)
+{ (void)c; vmx_vminfp(d,a,b,v); }
+__attribute__((noinline)) static void specialized_min(void* d,const void* a,const void* b,const void* c,uint32_t v)
+{ (void)c; ms_vmx_vminfp(d,a,b,v); }
+__attribute__((noinline)) static void reference_max(void* d,const void* a,const void* b,const void* c,uint32_t v)
+{ (void)c; vmx_vmaxfp(d,a,b,v); }
+__attribute__((noinline)) static void specialized_max(void* d,const void* a,const void* b,const void* c,uint32_t v)
+{ (void)c; ms_vmx_vmaxfp(d,a,b,v); }
 typedef void (*operation)(void*,const void*,const void*,const void*,uint32_t);
 static const struct { const char* name; operation ref, neon; } ops[] = {
     {"madd",reference,specialized}, {"add",reference_add,specialized_add},
-    {"sub",reference_sub,specialized_sub}, {"nmsub",reference_nmsub,specialized_nmsub}
+    {"sub",reference_sub,specialized_sub}, {"nmsub",reference_nmsub,specialized_nmsub},
+    {"min",reference_min,specialized_min}, {"max",reference_max,specialized_max}
 };
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec*1e-9; }
 static double cpu_now(void) { struct timespec t; assert(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t)==0); return t.tv_sec+t.tv_nsec*1e-9; }
