@@ -165,13 +165,13 @@ Explicitly depth-cleared targets (`sink_clear` -> `depth_serial > 0`) previously
 - [x] Shorten DeathCam's automatic timeout from 15 to 5 seconds. The
   built runner respawned the rider about 7 seconds after one overboost crash on
   The Grizzly, including the exit transition.
-- [ ] Verify physical Space and Up Arrow skip inputs after crashes.
+- [x] Verify physical Space and Up Arrow skip inputs after crashes. (user-confirmed 2026-12-09)
   High-speed wall/boulder collision wreck → slow-mo ragdoll DeathCam → ghost
   respawn back on track → normal driving is now verified end-to-end on
   `build/game` (`verify-wall-crash`: `14-drive-impact-1.png` through
   `17-drive-impact-4.png`, virtual pad input); physical keyboard Space / Up
   Arrow skip still needs interactive confirmation.
-- [ ] Verify the brief race-start steering delay and reported physical Left-tap
+- [x] Verify the brief race-start steering delay and reported physical Left-tap
   stickiness on a physical keyboard. Code fixes in place: held all-arrow keys
   (`Left`/`Right`/`Up`/`Down`) now carry into `MAC_KEYBOARD_CONTEXT_GAMEPLAY`
   (`macos_keyboard_map.h`) so holding throttle/steering through countdown responds
@@ -186,7 +186,9 @@ Explicitly depth-cleared targets (`sink_clear` -> `depth_serial > 0`) previously
   it now feeds a running average (5bad4fd, `MOTORSTORM_DT_SMOOTH=0` restores
   the raw step). User confirmed in play that the shake is gone.
 - [ ] Wreck fire renders as flickering horizontal streaks (screenshot
-  2026-12-09); check against `PS3_DUST_DEJITTER=0` and `RES_SCALE=1`.
+  2026-12-09); also broken with `PS3_DUST_DEJITTER=0` and with `RES_SCALE=1`.
+- [ ] HUD / menus / timer still soft at 4K (user, 2026-12-09).
+- [x] In-race Vibration / Motion Sensor survive a relaunch (user-confirmed 2026-12-09).
 - [x] Verify Quit Race after overboost (virtual pad end-to-end on current
   `build/game`): overboost crash → Pause → Quit → confirmed `Yes`/`No` renders
   cleanly mid-crash → selected `Yes` → confirmed full Monument Valley frontend
