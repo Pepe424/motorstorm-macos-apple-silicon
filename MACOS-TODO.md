@@ -219,6 +219,22 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
   Depends on 4.5. +3-6% (est.), H/M.
   Verify: lifter unit tests, race correctness, bench cpu.
 
+## Phase 4b: real-time menus at Unlimited (user priority: above Phase 5)
+
+- [ ] 4b.1 Menus and vehicle selection at unlimited FPS with real-time speed.
+  Today they advance a fixed amount per frame, so `0f9a7a1` paces them to
+  60 FPS outside races (`paced_frame_vblanks`, `port/main.cpp`). Find each
+  per-frame menu counter / animation step in the PPU code (menu state
+  machine, vehicle-select turntable, transitions, attract/intro timers) and
+  route it through a real-time hook like `motorstorm_frame_ticks`
+  (`tools/patch_frame_step.py` pattern: hash-guarded, out-of-tree). Then
+  drop the menu pacing (keep `MOTORSTORM_MENU_PACE=1` as a fallback).
+  Files: `tools/patch_frame_step.py` (or a new patch tool), `port/main.cpp`,
+  `port/CMakeLists.txt`. Depends on 0.4. Effort H (per-counter reverse
+  engineering), risk M (a missed counter runs fast).
+  Verify: stopwatch menu transitions and turntable rotation at 60 vs
+  Unlimited (frame dumps with timestamps); user play-test of all menus.
+
 ## Phase 5: true HDR and frame generation (discuss with the user next)
 
 - [ ] 5.1 True HDR: EDR drawable (`wantsExtendedDynamicRange`,
@@ -245,6 +261,8 @@ Track A (stable 4K 60+ first): 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 2.1, 2.2,
 
 Track B (120 FPS first): 0.2, 0.3, 0.4, 4.4, 4.5, 4.1, 4.2, 4.3, 4.7, 4.8,
 4.6, then Track A from 0.5.
+
+Both tracks: 4b.1 (real-time menus) before Phase 5.
 
 Recommended: Phase 0, then 4.4 and 4.5 (cheap, raise every resolution's
 ceiling), then Track A, then the rest of Track B. Phase 5 after the user
