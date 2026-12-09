@@ -116,9 +116,18 @@ if(MOTORSTORM_PPU_LOCALS)
         endforeach()
         set(PPU_LOCALS_MODE --all --unit)
     endif()
+    # Native copy for func_00D18624 (tools/patch_native_copy.py), applied to
+    # unit 091's locals output in the same step so its build properties stay.
+    option(MOTORSTORM_NATIVE_COPY "Native fast path for the game's AltiVec copy (func_00D18624)" OFF)
     foreach(unit IN LISTS PPU_LOCALS_UNITS)
         set(original "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
         set(locals_input "${original}")
+        set(native_copy_command)
+        if(MOTORSTORM_NATIVE_COPY AND unit STREQUAL "091")
+            set(native_copy_command COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_native_copy.py"
+                --original "${original}" --file "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
+        endif()
         if(MOTORSTORM_FRAME_STEP_HOOK AND DEFINED FRAME_STEP_OUT_${unit})
             set(locals_input "${FRAME_STEP_OUT_${unit}}")
         endif()
@@ -126,7 +135,10 @@ if(MOTORSTORM_PPU_LOCALS)
         add_custom_command(OUTPUT "${specialized}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
                 ${PPU_LOCALS_MODE} "${unit}" --input "${locals_input}" --output "${specialized}"
+            ${native_copy_command}
             DEPENDS "${locals_input}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_native_copy.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/ppu_native_copy.h"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/ps3recomp/ppu_nv_dirty.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/ppu_locals.h"
             VERBATIM)
