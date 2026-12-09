@@ -1,7 +1,8 @@
 ---
-description: Preserve the separation between the stable macOS build and iOS development
+description: Follow the repository rules in AGENTS.md (the one rules file for all agents)
 alwaysApply: true
 ---
 
 Read and follow the repository-root `AGENTS.md` before changing this project.
-It is the canonical policy for macOS/iOS source, build and validation isolation.
+It is the one rules file for all agents: workspace, git, code, testing,
+reporting, docs, and macOS/iOS isolation.

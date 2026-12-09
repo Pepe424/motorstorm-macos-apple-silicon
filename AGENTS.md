@@ -1,9 +1,35 @@
-# MotorStorm: keep macOS and iOS development separate
+# MotorStorm: rules for every AI agent
 
-These instructions apply throughout this repository. Read the platform/build
-sections of `README.md` before changing code or Xcode settings.
+This is the one rules file for all agents (Claude Code, Codex, Antigravity,
+Gemini, Cursor). `CLAUDE.md` and `GEMINI.md` are symlinks to it and
+`.cursor/rules/platform-isolation.mdc` points here. Change rules only here.
+User instructions in the conversation override this file.
 
-## Platform boundary
+## 1. Read first
+
+1. `MACOS-SUMMARY.md`: goal, current state, numbers, history, build and
+   benchmark commands.
+2. `MACOS-TODO.md`: the plan. Every item is mandatory; work in its execution
+   order unless the user says otherwise.
+3. `README.md` platform/build sections before changing code or Xcode settings.
+
+## 2. Workspace layout
+
+One repo, fixed paths, so every agent works in the same space.
+
+| Path | Purpose |
+|---|---|
+| `~/Developer/motorstorm-ps3` | main checkout, branch `main`; holds `game/` and the iOS working tree. Do not switch its branch or touch its uncommitted files from macOS work. |
+| `~/Developer/motorstorm-ps3/vendor/ps3recomp` | the single git home of every ps3recomp runtime branch (`macos/dev` = the macOS runtime) |
+| `~/Developer/motorstorm-worktrees/macos` | git worktree, branch `macos/dev`: all macOS work. Its `vendor/ps3recomp` is a worktree of the runtime repo on branch `macos/dev`; `game` links to the main checkout. |
+| `~/Developer/motorstorm-work` | outside git: `bench/` (benchmark output), `traces/`, `profiles/` (PGO .profdata), `logs/` |
+
+- Never create work trees, clones or scratch files under `/tmp` (wiped on
+  reboot); use `~/Developer/motorstorm-work`.
+- Need a parallel experiment? `git worktree add ~/Developer/motorstorm-worktrees/<name> -b <topic> macos/dev`,
+  merge back into `macos/dev`, then remove the worktree.
+
+## 3. Platform boundary (macOS / iOS)
 
 - An iOS task does not authorize changes to macOS behavior or build settings.
   A macOS task must likewise preserve unrelated iOS work.
@@ -29,7 +55,74 @@ sections of `README.md` before changing code or Xcode settings.
 - Preserve the other platform's uncommitted work. Do not reset, overwrite or
   discard it when restoring or fixing one platform.
 
-## Validation when changing the boundary or macOS build
+## 4. Git
+
+- Branches: `main` (stable), `macos/dev` (macOS work), short-lived topic
+  branches from `macos/dev`. Finished or abandoned lines become `archive/*`
+  tags, not branches.
+- One logical change per commit. The message says what changed, why, and what
+  was verified (numbers) or explicitly "built, not benchmarked".
+- End commit messages with your agent's attribution trailer (Claude Code:
+  `Co-Authored-By:` and `Claude-Session:` lines).
+- Runtime changes: commit in `vendor/ps3recomp` (branch `macos/dev`), then
+  regenerate `patches/ps3recomp-local.patch`, verify it with
+  `git apply --reverse --check`, and commit it in the repo in the same step
+  (command in `MACOS-SUMMARY.md`).
+- Push: `macos/dev` to GitHub `origin` (public); nothing else without the
+  user's go-ahead. Never force-push, rewrite pushed history, or delete
+  branches/tags without asking.
+- Never discard uncommitted work you did not create: commit it as found (say
+  so in the message) or ask.
+
+## 5. Code
+
+- Guard macOS-only code with `#if !TARGET_OS_IPHONE` (C files include
+  `<TargetConditionals.h>`; an undefined macro counts as 0 and would enable
+  the code on iOS).
+- Keep the 60 FPS mode working: `MOTORSTORM_VBLANK_HZ=119.88` with
+  `MOTORSTORM_FRAME_VBLANKS=2`. Game speed must stay real-time at every frame
+  rate (`motorstorm_fixed_delta`, `motorstorm_frame_ticks`, menu pacing in
+  `port/main.cpp`).
+- Generated-code passes are guarded by hashes of the lifted code; never just
+  update a hash. Re-audit the code (see `tools/spu_lift_compat.py`) and say
+  what you checked.
+- New options follow the settings table and compatibility matrix
+  (`MACOS-TODO.md` Phase 1): env override, saved preference, runtime fallback.
+- Every new non-trivial piece of logic gets a small test or self-check.
+- Match the surrounding code's style and comment density; comments explain
+  why, not what.
+
+## 6. Testing and benchmarking
+
+- Run the game only through `tools/perf/` or `tools/play-1080p60.command`;
+  automated runs always with `PS3_MUTE=1` (the runners set it).
+- Never leave `MotorStormRecomp` running: `pkill -x MotorStormRecomp` after
+  every test.
+- Standard benchmarks: `tools/perf/bench.sh <name> 4k` (1280x720 window, 4K
+  render, all GPU settings, Unlimited) and `tools/perf/bench.sh <name> cpu`.
+  Two runs each, same race point, idle machine (`uptime`; never right after a
+  build or while another agent builds).
+- Correctness after engine/gameplay changes: race to the HUD, menus, an
+  overboost wreck, Quit Race, a second race. Rendering changes: pixel-diff
+  frame dumps.
+- Only the user's play-test confirms feel (shake, steering, speed); say when
+  something still needs it.
+
+## 7. Reporting
+
+- Report what was measured, with numbers, and what was not. "Built, not
+  benchmarked" and "not play-tested" are valid states; never imply more.
+- If a result contradicts an earlier claim, say so plainly.
+
+## 8. Docs
+
+- Tick `MACOS-TODO.md` items when they land, with the measured result, in the
+  same commit as the work.
+- Update `MACOS-SUMMARY.md` whenever paths, numbers, the current binary or
+  the branch history change.
+- Long measurement logs go to `MACOS-PERF-BACKLOG.md`.
+
+## 9. Validation when changing the boundary or macOS build
 
 - Run `python3 tools/build_macos_runtime.py --check` to verify the baseline.
 - After building macOS, run `python3 tools/test_macos_isolation.py --compiled`
@@ -37,3 +130,17 @@ sections of `README.md` before changing code or Xcode settings.
 - Build the affected Xcode target. A successful build/startup is not proof of
   correct race performance; test gameplay when engine/gameplay behavior changes
   and report precisely what was verified.
+
+## 10. graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+When the user types `/graphify`, use the installed graphify skill or instructions before doing anything else.
+
+Rules:
+- When graphify-out/graph.json exists, run `graphify query "<question>"` before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. Read raw files only for lines the graph or an earlier read already located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
