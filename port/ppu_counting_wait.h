@@ -26,8 +26,9 @@ static inline bool ms_counting_wait_enabled()
 
 static inline void* ms_counting_wait_address(uint64_t address)
 {
+    const ppu_mm m = ppu_mm_take();
     if (!vm_base || address != (uint32_t)address || (address & 3) ||
-        !vm_inl_ok((uint32_t)address, 4)) return nullptr;
+        !vm_mm_ok(&m, (uint32_t)address, 4)) return nullptr;
     return vm_base + address;
 }
 

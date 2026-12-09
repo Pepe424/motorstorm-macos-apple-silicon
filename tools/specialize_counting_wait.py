@@ -11,7 +11,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'port/recompiled/ppu_recomp_083.cpp'
-HASHES = {'00B9FBE4': '0146d6aed7dfdbf8cc7adec66cc50cb31817608e373dbbeeb1aff646c0265a1f', '00B9FC50': 'acedea7f70d0f6f8b9de957fc21618d4d5f54e913a2194ff7d3eff2be5d94e35'}
+HASHES = {'00B9FBE4': '3e9dea66ee9d95830e8d1b6c09acb3c21a6547d0a66600b5b954d5b21fe388d6', '00B9FC50': 'ded07ae5988e705596059c5f46dc24b976108665fae8ae04c4421beef652c41d'}
 
 
 def bodies(source):

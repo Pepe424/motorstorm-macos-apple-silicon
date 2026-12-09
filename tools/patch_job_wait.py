@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ORIGINAL_SHA256 = "ec8ce3d2b9058e1be50be587dfb5b7e4678d34d2bbf63098e831cf01d1e39e13"
+ORIGINAL_SHA256 = "fa8273f289e36c60f44fcf796175aa882541c65aab9d0d27e1e5a2bfb09af3ed"
 SIGNATURE = "void func_00CF7358(ppu_context* ctx) {"
 IMPLEMENTATION = "static void profiled_job_wait_impl(ppu_context* ctx) {"
 INCLUDE = '#include "ps3emu/ps3_ftrace.h"\n'
