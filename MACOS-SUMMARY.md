@@ -30,7 +30,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binary | `build/game/MotorStormRecomp` = the PGO build from 2026-12-09 (build trees were not kept; configure fresh `build/*` dirs) |
+| Current binary | `build/game/MotorStormRecomp` = copy of `build/pgo` (2026-12-09 evening: native copy, NEON vperm, CPU-race PGO profile) |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -65,9 +65,9 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 ./tools/play-1080p60.command
 ```
 
-The current best binary is `build/game/MotorStormRecomp` (PGO profile
-`~/Developer/motorstorm-work/profiles/2026-12-09-upstream-4k-race.profdata`,
-trained on a 4K race at 7.8 FPS; to be replaced, MACOS-TODO.md 0.3).
+The current best binary is `build/game/MotorStormRecomp` (= `build/pgo`, PGO
+profile `~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata`,
+trained on a CPU-bound 720p race; includes the native copy and NEON vperm).
 
 ## Benchmarks (tools/perf)
 
@@ -93,7 +93,8 @@ trained on a 4K race at 7.8 FPS; to be replaced, MACOS-TODO.md 0.3).
 |---|---|---|
 | 1440p, 60 cap, no PGO, combined runtime | 59.5 (min 55.9) | cap |
 | 4K max, Unlimited, PGO | 56.4 | GPU 96-97% busy |
-| 720p, Unlimited, PGO, with menu pacing | 67-81 (varies by run) | CPU: main thread |
+| 720p, Unlimited, `bench.sh cpu` (2026-12-09 evening build) | 78.4 (79.2 / 77.6) | CPU: main thread |
+| 4K max, Unlimited, `bench.sh 4k` | ~47-54 (noisy) | GPU 92-98% busy |
 
 GPU setting costs at 4K (ablation, measured before the rescale fix):
 MSAA ~10%, 16x aniso ~5%, 4096 vs 2048 shadows ~5%, FXAA ~0.

@@ -244,3 +244,16 @@ Trace `~/Developer/motorstorm-work/traces/2026-12-09-720p-unlimited.trace.txt`
   path. All jobs run under the policy image (0x384); split by job module
   with the job-chain sampler (`MOTORSTORM_JOB_CHAIN=1`, port/job_wait.cpp)
   or a `sample` of the SPU workers (earlier: `jobmod_be896a6374ba_e12230`).
+
+## Native copy + NEON vperm + PGO retrain (2026-12-09 evening)
+
+`tools/perf/bench.sh`, interleaved, runs 1 / 2 (run 2 under Spotlight load 50-185):
+
+| Build | cpu (720p) | 4k (GPU 90-98% busy) |
+|---|---|---|
+| base: always_inline + 4K-race PGO profile | 75.0 / 75.7 | 51.1 / OCR failed |
+| + native copy (4.4), old profile | 75.1 / 72.9 | 48.7 / 47.9 |
+| + NEON vperm (4.5) + CPU-race PGO profile (0.3) | 79.2 / 77.6 | 46.9 / 53.8 |
+
+CPU-bound +4%, consistent in both runs; native copy alone is within noise.
+4K is GPU-bound, so CPU work cannot show there; its spread is noise.

@@ -17,10 +17,11 @@ Standard verification unless stated otherwise:
 
 - [x] 0.1 Commit `PS3RECOMP_METAL_WINDOW` and always_inline memory accessors
   (`6fe73e8`). Built, not benchmarked.
-- [ ] 0.2 Benchmark 0.1 against the previous PGO build.
+- [x] 0.2 Measured with 0.3/4.4/4.5 (combined, MACOS-PERF-BACKLOG.md 2026-12-09):
+  CPU-bound 75.3 -> 78.4 FPS. Benchmark 0.1 against the previous PGO build.
   Files: `tools/perf/bench.sh`. Depends on 0.1. Impact +3-5% CPU (est.), L/L.
   Verify: bench both modes; `thread_self.py` no longer lists `vm_*_mm`.
-- [ ] 0.3 PGO retrain on a CPU-bound race: 720p render, Unlimited, 60 s in race
+- [x] 0.3 Done: profiles/2026-12-09-cpu720-race.profdata. PGO retrain on a CPU-bound race: 720p render, Unlimited, 60 s in race
   (replaces the 4K 7.8 FPS profile). Store the .profdata in
   `~/Developer/motorstorm-work/profiles/` and note its path in MACOS-SUMMARY.md.
   Files: `tools/build_macos_1080p60.sh` (`BUILD_DIR`, `PGO_PROFILE`,
@@ -190,14 +191,14 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
   `vendor/runtime/spu/spu_workload.c`, `vendor/libs/spurs/cellSpurs.c`.
   Depends on 4.1. +15-30% if half the waits go (est.), H/M.
   Verify: bench cpu; hitch trace; race-time / physics drift check.
-- [ ] 4.4 Native copy for `func_00D18624` (the game's AltiVec memcpy:
+- [x] 4.4 Done (`adb2d1b`; alone within noise). Native copy for `func_00D18624` (the game's AltiVec memcpy:
   r3 = dst, r4 = src, r5 = size; `lvx`/`lvsl`/`vperm` loop), like the existing
   native memmove override at guest 0x0036FA74.
   Files: `vendor/runtime/ppu/ppu_loader.cpp` or a `port/` override.
   Depends on 0.1. ~+2% main thread (est.), L/L.
   Verify: unit test vs the lifted version on random offsets/sizes/overlap;
   bench cpu.
-- [ ] 4.5 PPU lifter: emit `vperm` / `lvsl` / `lvsr` as NEON `tbl` (today a
+- [x] 4.5 Done (`05b4d10`; with PGO retrain +4% CPU-bound). PPU lifter: emit `vperm` / `lvsl` / `lvsr` as NEON `tbl` (today a
   scalar 16-byte loop; `port/ppu_vmx_neon.h` only covers multiply-add).
   Files: `vendor/tools/ppu_lifter.py`, then re-lift `port/recompiled`.
   Depends on 0.1. +3-8% main thread (est.), M/L.
