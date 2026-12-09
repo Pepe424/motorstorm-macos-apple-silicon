@@ -59,7 +59,8 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
 - [ ] 1.3 Compatibility matrix and fallbacks (table at the end of this file)
   in the resolver. Depends on 1.1, 1.2. L/M.
   Verify: one unit test per matrix row.
-- [ ] 1.4 Restart-required marking for options that resize targets
+- [x] 1.4 (already present: resolution, MSAA, shadows say "Restart Required";
+  FPS cap, aniso, FXAA, sharpen apply live) Restart-required marking for options that resize targets
   (resolution, MSAA, shadows); verify which already apply live.
   Files: menus in `rsx_metal_backend.m`. Depends on 1.1. L/L.
 - [ ] 1.5 Options to add (each lands with its feature):
@@ -168,7 +169,9 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
 
 ## Phase 4: CPU toward 120 FPS
 
-- [ ] 4.1 Trace the wait chain: per hop, start latency vs work (main to
+- [x] 4.1 (first pass, see MACOS-PERF-BACKLOG.md "Wait chain"): job waits are
+  SPU work, not wake-up latency. Remaining: Havok-wait hop, core types.
+  Trace the wait chain: per hop, start latency vs work (main to
   Havok PPU to SPURS SPU jobs and back), and which core type each thread ran
   on. Files: `vendor/include/ps3emu/ps3_ftrace.h` (spans),
   `port/job_wait.cpp`, `vendor/runtime/spu/spurs_policy.c`. Depends on 0.4.
@@ -178,7 +181,9 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
   Files: `vendor/libs/spurs/cellSpurs.c` (QoS), `tools/play-1080p60.command`
   (`PS3_WORKER_QOS_CRITICAL`). Depends on 4.1. 0-10% (est.), L/L.
   Verify: trace shows no E-core stretches; bench cpu.
-- [ ] 4.3 Help-while-waiting: the main thread runs the queued WWS job itself
+- [ ] 4.3 (re-scoped by 4.1: first speed up the SPU jobs on the critical path,
+  per-module profile of the SPU workers; help-while-waiting only if jobs
+  are found waiting for a free worker) Help-while-waiting: the main thread runs the queued WWS job itself
   in the job wait (`func_00CF7358`) instead of spinning; same for the Havok
   waits. Check wake-up primitives first (spin beat park in the 2026-12-09 A/B).
   Files: `port/job_wait.cpp`, `tools/patch_job_wait.py`,

@@ -228,3 +228,19 @@ screenshot capture off for timed runs. Explicit environment variables
 | `PS3_SHARPEN=0.15` | Mild sharpening, checking for halos and shimmer |
 | `RSX_METAL_NATIVE_MSAA=1` | Hardware diagonal 2× MSAA with lazy residency and graceful 1× fallback |
 | `PS3_MUTE=1` | Silence SDL2 audio output for unattended runs while keeping `cellAudio` pacing intact |
+
+## Wait chain at 720p Unlimited (TODO 4.1, 2026-12-09)
+
+Trace `~/Developer/motorstorm-work/traces/2026-12-09-720p-unlimited.trace.txt`
+(10 s, PGO build of 2026-12-09, 720p, `MOTORSTORM_VBLANK_HZ=240`):
+
+- Main-thread SPU job waits (`func_00CF7358`): 46961 waits in 10 s
+  (~64 per frame), mean 30 us, ~1.9 ms per frame.
+- During those waits at least one SPU worker runs a job 88% of the time,
+  2.31 workers on average. The main thread waits for real job work on 2-3
+  workers, not for wake-up latency; the other workers have nothing to run.
+- Conclusion for TODO 4.3: help-while-waiting gains little (no extra jobs
+  are ready). The lever is the speed of the SPU job code on the critical
+  path. All jobs run under the policy image (0x384); split by job module
+  with the job-chain sampler (`MOTORSTORM_JOB_CHAIN=1`, port/job_wait.cpp)
+  or a `sample` of the SPU workers (earlier: `jobmod_be896a6374ba_e12230`).
