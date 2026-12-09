@@ -1,6 +1,6 @@
 # MotorStorm macOS: project summary for the next agent
 
-Read this first, then `MACOS-TODO.md` (the plan; every item there is
+Rules: `AGENTS.md`. Read this, then `MACOS-TODO.md` (the plan; every item there is
 mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
 ## Goal
@@ -15,39 +15,30 @@ M1 Max, macOS 15 / Darwin 24.6; the user is willing to upgrade to macOS 26):
 - No faster hardware. Frame generation was excluded earlier; the user now
   wants to discuss frame generation and true HDR (see MACOS-TODO.md, Phase 5).
 
-## Rules (from AGENTS.md and the user)
+## Rules
 
-- Keep macOS and iOS separate. Guard macOS-only code with
-  `#if !TARGET_OS_IPHONE` (include `<TargetConditionals.h>` in C files).
-- Never edit `port/macos-baseline.json`, `build/macos-stable`, iOS build
-  settings, or the main checkout `~/Developer/motorstorm-ps3` from this work.
-  Do not promote a macOS baseline without user gameplay validation.
-- Benchmarks always with `PS3_MUTE=1` (the runners set it). Never leave
-  `MotorStormRecomp` running (`pkill -x MotorStormRecomp`).
-- Keep `MOTORSTORM_VBLANK_HZ=119.88` + `MOTORSTORM_FRAME_VBLANKS=2` (the 60 FPS
-  mode) working.
-- Commit and push only on work branches. Commit messages end with the
-  `Co-Authored-By:` / `Claude-Session:` trailers. One logical change per
-  commit; say in the message what was measured and what was not.
-- Report results faithfully: say "built, not benchmarked" when that is the
-  state.
+All rules are in `AGENTS.md` (the one rules file for every agent; `CLAUDE.md`
+and `GEMINI.md` link to it).
 
 ## Where things are
 
+Layout rules: `AGENTS.md`, section "Workspace layout".
+
 | What | Where |
 |---|---|
-| This work tree | `/tmp/motorstorm-upstream` (clone of the main repo; /tmp is wiped on reboot, so push often) |
-| Branch | `upstream/ps3recomp-latest` (pushed to origin) |
-| Runtime (ps3recomp) | `vendor/ps3recomp` = its own git checkout, branch `motorstorm-macos`, on top of upstream `e85647a3`. `vendor/` is gitignored; the runtime travels as `patches/ps3recomp-local.patch` against the commit in `research/ps3recomp-commit.txt` |
-| Previous (pre-upstream) work tree | `/tmp/motorstorm-codex-resize`, branch `codex/macos-window-input` (fire fix 44bbfc4, bike-shake fix 5bad4fd) |
-| Other branches | `macos-1080p60-perf`, `macos-translator-opt` (Antigravity work) in `~/Developer/motorstorm-macos-perf` |
-| Perf scripts | `tools/perf/` (see below) |
-| Scratch output | `/tmp/motorstorm-cpu/` |
+| macOS work tree | `~/Developer/motorstorm-worktrees/macos` (git worktree of the main repo) |
+| Branch | `macos/dev` (also on GitHub `origin`; formerly `upstream/ps3recomp-latest`) |
+| Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
+| Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
+| Current binary | `build/game/MotorStormRecomp` = the PGO build from 2026-12-09 (build trees were not kept; configure fresh `build/*` dirs) |
+| PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
+| Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
+| Perf scripts | `tools/perf/` |
 
 Regenerate the runtime patch after any vendor commit:
 
 ```sh
-cd /tmp/motorstorm-upstream && V=vendor/ps3recomp && base=$(cat research/ps3recomp-commit.txt) && out=patches/ps3recomp-local.patch && \
+cd ~/Developer/motorstorm-worktrees/macos && V=vendor/ps3recomp && base=$(cat research/ps3recomp-commit.txt) && out=patches/ps3recomp-local.patch && \
 ( cd $V && git diff --binary --diff-filter=M $base HEAD -- . && git diff --binary --diff-filter=A $base HEAD -- . ) > $out.tmp && \
 ( cd $V && git apply --reverse --check ../../$out.tmp ) && mv $out.tmp $out
 ```
@@ -68,9 +59,9 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 ./tools/play-1080p60.command
 ```
 
-The current best binary is `build/pgo/MotorStormRecomp` (profile
-`/tmp/motorstorm-cpu/up-pgo1.profdata`, trained on a 4K race at 7.8 FPS; to be
-replaced, MACOS-TODO.md 0.3).
+The current best binary is `build/game/MotorStormRecomp` (PGO profile
+`~/Developer/motorstorm-work/profiles/2026-12-09-upstream-4k-race.profdata`,
+trained on a 4K race at 7.8 FPS; to be replaced, MACOS-TODO.md 0.3).
 
 ## Benchmarks (tools/perf)
 

@@ -21,8 +21,8 @@ Standard verification unless stated otherwise:
   Files: `tools/perf/bench.sh`. Depends on 0.1. Impact +3-5% CPU (est.), L/L.
   Verify: bench both modes; `thread_self.py` no longer lists `vm_*_mm`.
 - [ ] 0.3 PGO retrain on a CPU-bound race: 720p render, Unlimited, 60 s in race
-  (replaces the 4K 7.8 FPS profile). Store the .profdata outside /tmp and note
-  its path in MACOS-SUMMARY.md.
+  (replaces the 4K 7.8 FPS profile). Store the .profdata in
+  `~/Developer/motorstorm-work/profiles/` and note its path in MACOS-SUMMARY.md.
   Files: `tools/build_macos_1080p60.sh` (`BUILD_DIR`, `PGO_PROFILE`,
   `EXTRA_FLAGS`), `port/cli_main.cpp` (SIGTERM flush). Depends on 0.1.
   Impact +1-2% (est.), L/L. Verify: bench both modes against 0.2.

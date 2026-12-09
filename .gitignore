@@ -1,5 +1,6 @@
 # Local game data, generated game code and third-party checkouts.
 /game/
+/game
 /gamedata/
 /build/
 /logs/

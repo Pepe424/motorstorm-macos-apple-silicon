@@ -4,7 +4,7 @@
 # cpu: same window, 720p render, GPU extras off (CPU ceiling).
 here=${0:A:h}; root=${here:h:h}
 n=$1; mode=${2:-4k}; bin=${3:-$root/build/pgo/MotorStormRecomp}; shift $(( $# < 3 ? $# : 3 ))
-out=${PERF_OUT:-/tmp/motorstorm-cpu}; mkdir -p $out; cd $out; rm -rf b-$n
+out=${PERF_OUT:-$HOME/Developer/motorstorm-work/bench}; mkdir -p $out; cd $out; rm -rf b-$n
 if [[ $mode == 4k ]]; then s=(--res-scale 3 --extra-env RSX_METAL_NATIVE_MSAA=1 --extra-env PS3_SHADOW_SCALE=4 --extra-env PS3_ANISO=16 --extra-env PS3_AA=1)
 else s=(--res-scale 1 --extra-env RSX_METAL_NATIVE_MSAA=0 --extra-env PS3_SHADOW_SCALE=1 --extra-env PS3_ANISO=1 --extra-env PS3_AA=0); fi
 ex=(); for kv in "$@"; do ex+=(--extra-env $kv); done

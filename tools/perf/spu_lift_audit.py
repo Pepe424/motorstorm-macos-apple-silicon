@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Audit: does new (upstream) lifted SPU function equal old one modulo mechanical lifter changes?
-usage: spu_audit.py MODULE FUNC_HEX...   (FUNC_HEX like 00008480; 'all' = every function)"""
+usage: spu_lift_audit.py OLD_SPU_DIR NEW_SPU_DIR MODULE FUNC_HEX...
+  (port/spu dirs of two lifts; FUNC_HEX like 00008480; 'all' = every function)"""
 import re, sys, hashlib
-OLD='/tmp/motorstorm-codex-resize/port/spu'; NEW='/tmp/motorstorm-upstream/port/spu'
 def norm(s):
     s=re.sub(r'uint32_t _dr = ctx->drain_ret_pc; ctx->drain_ret_pc = 0x[0-9A-F]+; ','',s)
     s=s.replace('ctx->drain_ret_pc = _dr; ','')
@@ -13,7 +13,7 @@ def funcs(src):
     for m in re.finditer(r'^void (\w+_spu_func_([0-9A-F]{8}))\(spu_context\* ctx\) \{\n', src, re.M):
         end=src.index('\n}\n',m.start())+3; out[m.group(2)]=src[m.start():end]
     return out
-mod=sys.argv[1]; want=sys.argv[2:]
+OLD, NEW, mod = sys.argv[1:4]; want = sys.argv[4:]
 o=funcs(open(f'{OLD}/{mod}/spu_recomp.c').read()); n=funcs(open(f'{NEW}/{mod}/spu_recomp.c').read())
 if want==['all']: want=sorted(set(o)|set(n))
 bad=0
