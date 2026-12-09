@@ -224,6 +224,13 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
   none. Trade-offs to present: added latency (about one frame), artifacts on
   HUD and fast motion, frame pacing with the 60/120 caps, and that game logic
   stays at the real rate.
+- [ ] 5.3 Input-aware frame generation (user question): interpolation cannot
+  use controller input (it needs the next real frame). Evaluate a late
+  reprojection / frame warp to the newest camera (depth + camera matrices
+  from 3.4, disocclusion fill), alone or on top of interpolation. Limit: the
+  camera follows vehicle physics, so the newest camera is at most one physics
+  step newer unless simulation is decoupled from rendering.
+- Phase 5 is brainstormed only after Phases 0-4 are done (user, 2026-12-09).
 
 ## Execution order
 
