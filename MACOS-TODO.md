@@ -1,0 +1,262 @@
+# MotorStorm macOS: TODO plan
+
+Every item is mandatory (user decision, 2026-12-09). Context, rules and how to
+build and benchmark: `MACOS-SUMMARY.md`. Tick items here as they land and
+record the measured result next to them; commit the update with the work.
+
+Paths are relative to the repo root; `vendor/` means `vendor/ps3recomp/`.
+Impact numbers marked (est.) are expectations from profiles, not measurements.
+
+Standard verification unless stated otherwise:
+- `tools/perf/bench.sh <name> 4k` and `tools/perf/bench.sh <name> cpu`, two
+  runs each, same race point, machine idle (check `uptime`).
+- Correctness: a race to the HUD, menus, an overboost wreck, Quit Race, and a
+  second race; frame dumps compared by pixel diff where rendering is touched.
+
+## Phase 0: hygiene and baseline (first thing)
+
+- [x] 0.1 Commit `PS3RECOMP_METAL_WINDOW` and always_inline memory accessors
+  (`6fe73e8`). Built, not benchmarked.
+- [ ] 0.2 Benchmark 0.1 against the previous PGO build.
+  Files: `tools/perf/bench.sh`. Depends on 0.1. Impact +3-5% CPU (est.), L/L.
+  Verify: bench both modes; `thread_self.py` no longer lists `vm_*_mm`.
+- [ ] 0.3 PGO retrain on a CPU-bound race: 720p render, Unlimited, 60 s in race
+  (replaces the 4K 7.8 FPS profile). Store the .profdata outside /tmp and note
+  its path in MACOS-SUMMARY.md.
+  Files: `tools/build_macos_1080p60.sh` (`BUILD_DIR`, `PGO_PROFILE`,
+  `EXTRA_FLAGS`), `port/cli_main.cpp` (SIGTERM flush). Depends on 0.1.
+  Impact +1-2% (est.), L/L. Verify: bench both modes against 0.2.
+- [ ] 0.4 Baseline table: 720p, 1440p, 4K max: median/p95 frame time, min FPS,
+  GPU busy. Record in `MACOS-PERF-BACKLOG.md`. Depends on 0.3. L/L.
+- [ ] 0.5 Decide on the macOS 26 upgrade (user is willing). Needed for MetalFX
+  frame interpolation (3.5) and Metal 4. Before upgrading: push everything,
+  note Xcode / Metal toolchain versions, re-run 0.4 after the upgrade (OS
+  scheduling and the Metal compiler change the numbers).
+
+## Phase 1: user-configurable settings
+
+Existing pattern to extend (`vendor/libs/video/rsx_metal_backend.m`):
+`NSUserDefaults` suite (`rsx_macos_prefs`, `rsx_macos_save_pref_string`),
+env var wins over the saved value (`*_from_env`), macOS menu-bar submenus;
+pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
+
+- [ ] 1.1 One settings table (key, env name, parser, default, allowed values,
+  capability check, restart-required flag) and one resolver
+  `rsx_metal_settings_resolve()`: env, then saved, then default; then the
+  compatibility matrix below; one log line per adjusted option. Move the
+  existing options onto it (resolution preset, FPS cap, aniso, FXAA, sharpen,
+  MSAA, shadow scale). Menus generated from the table.
+  Files: `rsx_metal_backend.m` (prefs ~660-860, init ~6010-6060),
+  `rsx_metal_display_layout.h`. Depends on 0.1. No FPS change, M/L.
+  Verify: unit test of the resolver in `vendor/libs/video/tests/`; existing
+  saved prefs still load; env overrides still win.
+- [ ] 1.2 Capability probe at start: macOS version,
+  `MTLFXSpatialScalerDescriptor supportsDevice:`, temporal scaler support,
+  frame interpolator support (macOS 26), 10-bit / extended-range drawable.
+  Env switches to force-disable each for testing.
+  Files: `rsx_metal_backend.m`. Depends on 1.1. L/L.
+  Verify: start log; forced-disable falls back cleanly.
+- [ ] 1.3 Compatibility matrix and fallbacks (table at the end of this file)
+  in the resolver. Depends on 1.1, 1.2. L/M.
+  Verify: one unit test per matrix row.
+- [ ] 1.4 Restart-required marking for options that resize targets
+  (resolution, MSAA, shadows); verify which already apply live.
+  Files: menus in `rsx_metal_backend.m`. Depends on 1.1. L/L.
+- [ ] 1.5 Options to add (each lands with its feature):
+  - Internal render resolution / scale (exists; becomes the MetalFX input
+    scale when an upscaler is on).
+  - Anti-aliasing: Off, native 2x MSAA (exists), FXAA (exists), SMAA (new post
+    pass next to FXAA, `s_eng_fxaa_pso` ~line 3057).
+  - 4x MSAA: research item. The game's resolve shaders read exactly 2 samples
+    (RSX diagonal 2x packing), so 4x needs our own resolve or shader rewrite;
+    document the finding even if infeasible.
+  - Anisotropic filtering Off-16x (exists), mip/LOD bias (new, 2.6),
+    shadow map scale (exists), 10-bit / HDR output (2.6, Phase 5),
+    draw distance / LOD override (research, 2.8).
+  - MetalFX upscaler: Off / Spatial / Temporal (Phase 3).
+  - MetalFX frame interpolation: Off / On (macOS 26+, Phase 3/5).
+  - In-game overlay menu: not needed while the macOS menu bar works; revisit
+    for fullscreen use.
+
+## Phase 2: Apple GPU (TBDR) optimizations and quality
+
+- [ ] 2.1 Xcode Metal GPU capture at 4K max (hooks
+  `PS3RECOMP_METAL_GPU_TRACE`, `_TRIGGER`, `_AFTER`, `_FRAMES` in
+  `rsx_metal_backend.m`). Inspect, in order:
+  1. Encoder list and GPU time per pass: shadow passes (4096^2), main MSAA
+     scene, particles, post-processing at 4K, MSAA sample transfer
+     (`RSXMetalSampleTransfer`), blits/copies, present.
+  2. Load and store bytes per attachment.
+  3. Memory bandwidth per pass.
+  4. Limiter per pass (ALU / texture / bandwidth).
+  5. Overdraw (fragment invocations per pixel), particles first.
+  6. Encoders and clears per frame.
+  7. Ten most expensive shaders.
+  Write the findings into `MACOS-PERF-BACKLOG.md`. Depends on 0.4. L/L.
+- [ ] 2.2 Depth/stencil `storeAction = DontCare` when the surface is not read
+  before its next clear; memoryless depth/stencil when used inside one pass
+  only. Today every pass stores both.
+  Files: `rsx_metal_backend.m` (render-pass setup ~2600-2645, ~4905-4920,
+  ~5150-5260; existing liveness `rt_live`/`z_live`), surface tracking in
+  `vendor/libs/video/rsx_draw_engine.c`; async batching
+  (`RSX_METAL_ASYNC_ENCODE`) may provide the look-ahead. Depends on 2.1.
+  +5-10% at 4K (est.), M/M. Verify: capture shows fewer store bytes; pixel
+  diff of frame dumps; bench 4k.
+- [ ] 2.3 MSAA: memoryless + `MTLStoreActionMultisampleResolve` only where
+  the game never samples the multisample surface (it does for its own
+  resolve); map which surfaces qualify.
+  Files: `vendor/libs/video/rsx_metal_msaa.h`, `eng_msaa_texture` (~4820).
+  Depends on 2.1. 0 to +5% (est.), M/H. Verify: pixel diff, bench 4k.
+- [ ] 2.4 Merge consecutive render-pass encoders with the same targets and no
+  load in between; audit the 19 `endEncoding` sites.
+  Files: `rsx_metal_backend.m`. Depends on 2.1. +2-5% (est.), M/M.
+  Verify: encoder count per frame (capture), pixel diff, bench 4k.
+- [ ] 2.5 FP16: emit `half` for RSX H-register operations instead of
+  `f16tof32` bit packing (closer to RSX precision too). Only if 2.1 shows
+  ALU-bound passes.
+  Files: `vendor/libs/video/rsx_fp_decompiler.c` (~402-476, ~1554),
+  `vendor/libs/video/rsx_shader_msl.cpp`. Depends on 2.1. 0 to +5% (est.),
+  M/M. Verify: shader unit tests, pixel diff, bench 4k.
+- [ ] 2.6 Quality: 10-bit drawable (`MTLPixelFormatBGR10A2Unorm`, now fixed
+  `BGRA8Unorm` ~line 6094) with 8-bit fallback; mip/LOD bias option (sampler
+  creation next to aniso ~4383; automatic negative bias when an upscaler is
+  on). Files: `rsx_metal_backend.m`. Depends on 1.1. ~0 FPS, L/L.
+  Verify: sky-gradient screenshots (banding), bench 4k.
+- [ ] 2.7 HUD / 2D draws: sharper filtering for UI textures at high render
+  scales (the HUD is 720p art drawn into the scaled backbuffer).
+  Files: `rsx_draw_engine.c`, `rsx_metal_backend.m`. Depends on 3.1.
+  Quality, M/M. Verify: HUD crops at 4K before/after.
+- [ ] 2.8 Draw distance / LOD override: research the game's LOD distance
+  constants in the PPU code; expose as an option only if found and stable.
+  Files: `port/` patch tool like `tools/patch_frame_step.py`. Depends on 0.4.
+  Quality with CPU+GPU cost, H/H. Verify: screenshots, bench both modes.
+
+## Phase 3: MetalFX
+
+Facts: no 3D/HUD split in the API (render scale applies to every target incl.
+the backbuffer); a real depth surface exists; no velocity buffer is known
+(unverified); the game does not jitter its projection.
+
+- [ ] 3.1 Find the 3D/HUD split point: first 2D draw on the display surface
+  after the last post-processing pass. Use the pass dump
+  (`RSX_ENGINE_PASS_DUMP*`) to characterise it in menus, race, pause, replay.
+  Files: `rsx_draw_engine.c`. Depends on 0.4. M/M.
+  Verify: split marked correctly in all screens.
+- [ ] 3.2 Two-scale surfaces: scene targets at the input scale, display
+  surface at output (4K) scale.
+  Files: `rsx_metal_backend.m` (`res_scaled`, surface cache),
+  `vendor/libs/video/rsx_host_surface.h`. Depends on 3.1. H/H.
+  Verify: menus, race, pause correct; no flicker on surface reuse.
+- [ ] 3.3 MetalFX Spatial (`MTLFXSpatialScaler`) at the split; HUD drawn at
+  native 4K; link MetalFX.framework (macOS only).
+  Files: `rsx_metal_backend.m`, `tools/macos_runtime_options.cmake` or port
+  CMake. Depends on 3.2, 1.2. 4K max +30-50% (est.), softer than native, M/M.
+  Verify: bench 4k at input 1440p; crop comparisons vs native 4K.
+- [ ] 3.4 MetalFX Temporal (`MTLFXTemporalScaler`): camera motion vectors
+  from depth + current/previous view-projection (identify the matrices in the
+  vertex constants), sub-pixel projection jitter, reset on camera cuts;
+  negative mip bias. Dynamic objects (cars, mud, particles) will ghost unless
+  per-object motion is found.
+  Files: `vendor/libs/video/rsx_vp_decompiler.c`, `rsx_draw_engine.c`,
+  `rsx_metal_backend.m`. Depends on 3.3. H/H.
+  Verify: still / fast-turn / crash ghosting crops; bench 4k.
+- [ ] 3.5 MetalFX frame interpolation (`MTLFXFrameInterpolator`, macOS 26+):
+  runtime-gated, with the HUD as the UI texture (needs 3.1), optional
+  stacking with an upscaler. Off by default until Phase 5 decides.
+  Files: `rsx_metal_backend.m`. Depends on 3.3, 1.2, 0.5. H/M.
+  Verify: gate disabled on macOS 15; latency and artifact review on 26.
+
+## Phase 4: CPU toward 120 FPS
+
+- [ ] 4.1 Trace the wait chain: per hop, start latency vs work (main to
+  Havok PPU to SPURS SPU jobs and back), and which core type each thread ran
+  on. Files: `vendor/include/ps3emu/ps3_ftrace.h` (spans),
+  `port/job_wait.cpp`, `vendor/runtime/spu/spurs_policy.c`. Depends on 0.4.
+  L/L. Verify: written breakdown in MACOS-PERF-BACKLOG.md.
+- [ ] 4.2 Thread QoS / P-core placement for SPU workers and Havok threads
+  (more than 10 runnable threads on 8 P-cores).
+  Files: `vendor/libs/spurs/cellSpurs.c` (QoS), `tools/play-1080p60.command`
+  (`PS3_WORKER_QOS_CRITICAL`). Depends on 4.1. 0-10% (est.), L/L.
+  Verify: trace shows no E-core stretches; bench cpu.
+- [ ] 4.3 Help-while-waiting: the main thread runs the queued WWS job itself
+  in the job wait (`func_00CF7358`) instead of spinning; same for the Havok
+  waits. Check wake-up primitives first (spin beat park in the 2026-12-09 A/B).
+  Files: `port/job_wait.cpp`, `tools/patch_job_wait.py`,
+  `vendor/runtime/spu/spu_workload.c`, `vendor/libs/spurs/cellSpurs.c`.
+  Depends on 4.1. +15-30% if half the waits go (est.), H/M.
+  Verify: bench cpu; hitch trace; race-time / physics drift check.
+- [ ] 4.4 Native copy for `func_00D18624` (the game's AltiVec memcpy:
+  r3 = dst, r4 = src, r5 = size; `lvx`/`lvsl`/`vperm` loop), like the existing
+  native memmove override at guest 0x0036FA74.
+  Files: `vendor/runtime/ppu/ppu_loader.cpp` or a `port/` override.
+  Depends on 0.1. ~+2% main thread (est.), L/L.
+  Verify: unit test vs the lifted version on random offsets/sizes/overlap;
+  bench cpu.
+- [ ] 4.5 PPU lifter: emit `vperm` / `lvsl` / `lvsr` as NEON `tbl` (today a
+  scalar 16-byte loop; `port/ppu_vmx_neon.h` only covers multiply-add).
+  Files: `vendor/tools/ppu_lifter.py`, then re-lift `port/recompiled`.
+  Depends on 0.1. +3-8% main thread (est.), M/L.
+  Verify: exhaustive byte-select unit test; race correctness; bench cpu.
+- [ ] 4.6 `func_00079CBC` (622 lines, VMX + FP vector math, 1.7%) and
+  `func_00A2ECAC` (1077 lines, VMX math, 1.6%): identify what they compute
+  from their callers (`graphify path`, call graph), re-profile after 4.5, then
+  decide on a native NEON rewrite (like `port/native_geometry.h`).
+  Depends on 4.5. ~+1.5% each (est.), H/H.
+  Verify: native vs lifted differential test, race correctness, bench cpu.
+- [ ] 4.7 Per-call-site inline cache for `ps3_indirect_call` in lifter output;
+  remove the thread-local `t_ic` cache (`_tlv_get_addr` ~2%).
+  Files: `vendor/tools/ppu_lifter.py`, `vendor/runtime/ppu/ppu_loader.cpp`
+  (~2410). Depends on 0.1. +2-3% (est.), M/M.
+  Verify: `_tlv_get_addr` gone from the main-thread profile; bench cpu.
+- [ ] 4.8 Lifter: drop dead `ctx->cr` / `ctx->gpr` stores (compare results
+  nobody reads, registers overwritten before use).
+  Files: `vendor/tools/ppu_lifter.py`, `tools/specialize_ppu_locals.py`.
+  Depends on 4.5. +3-6% (est.), H/M.
+  Verify: lifter unit tests, race correctness, bench cpu.
+
+## Phase 5: true HDR and frame generation (discuss with the user next)
+
+- [ ] 5.1 True HDR: EDR drawable (`wantsExtendedDynamicRange`,
+  `MTLPixelFormatRGBA16Float`, extended linear sRGB / PQ), and patching or
+  replacing the game's tonemap so the scene keeps highlight range. Decide
+  after reading the post-processing chain (from 2.1 / 3.1).
+- [ ] 5.2 Frame generation: MetalFX frame interpolation (3.5) on macOS 26 vs
+  none. Trade-offs to present: added latency (about one frame), artifacts on
+  HUD and fast motion, frame pacing with the 60/120 caps, and that game logic
+  stays at the real rate.
+
+## Execution order
+
+Track A (stable 4K 60+ first): 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 2.1, 2.2,
+2.4, 2.6, 3.1, 3.2, 3.3, 2.3, 2.5, 2.7, 1.4, 1.5, 3.4, 3.5, 2.8; CPU items
+4.4 and 4.5 in parallel.
+
+Track B (120 FPS first): 0.2, 0.3, 0.4, 4.4, 4.5, 4.1, 4.2, 4.3, 4.7, 4.8,
+4.6, then Track A from 0.5.
+
+Recommended: Phase 0, then 4.4 and 4.5 (cheap, raise every resolution's
+ceiling), then Track A, then the rest of Track B. Phase 5 after the user
+discussion.
+
+## Settings compatibility matrix (for 1.3)
+
+| Setting | Conflicts / requires | Rule |
+|---|---|---|
+| Render scale | MetalFX on | becomes the MetalFX input scale; output = window / 4K |
+| Native 2x MSAA | MetalFX Temporal | disabled with a warning (Temporal needs 1 sample/pixel) |
+| Native 2x MSAA | MetalFX Spatial | allowed |
+| FXAA / SMAA | each other | mutually exclusive |
+| FXAA / SMAA | MetalFX Temporal | disabled (Temporal does AA) |
+| FXAA / SMAA | MetalFX Spatial | allowed, applied before upscaling |
+| Sharpen | MetalFX | allowed, applied after upscaling |
+| Anisotropic filtering | none | always allowed |
+| Mip / LOD bias | upscaler on | automatic log2(input/output), e.g. -0.58 for 1440p to 4K; manual value overrides |
+| Shadow scale | none | restart required |
+| 10-bit output | drawable support | fall back to 8-bit with a log line |
+| MetalFX Spatial / Temporal | each other | mutually exclusive |
+| MetalFX Spatial / Temporal | `supportsDevice` | fall back to Off with a log line |
+| MetalFX Temporal | camera motion vectors + jitter (3.4) | hidden until 3.4 lands |
+| Frame interpolation | macOS 26, device support, 3.1 HUD split | hidden on macOS 15; off by default |
+| Frame interpolation | FPS cap 30 | disabled |
+| FPS cap Unlimited | none | menus paced to 60 (`0f9a7a1`) |
+| Draw distance / LOD | none | only if 2.8 finds a stable patch |

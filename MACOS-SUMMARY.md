@@ -1,0 +1,145 @@
+# MotorStorm macOS: project summary for the next agent
+
+Read this first, then `MACOS-TODO.md` (the plan; every item there is
+mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
+
+## Goal
+
+MotorStorm (PS3), statically recompiled to macOS on Apple Silicon (dev Mac:
+M1 Max, macOS 15 / Darwin 24.6; the user is willing to upgrade to macOS 26):
+
+- Stable 60+ FPS at a 4K render with all GPU settings on; then 120 FPS.
+- Game speed and logic must stay correct at any frame rate.
+- Graphics, quality and MetalFX features are user options, with conflicts
+  resolved automatically and runtime fallbacks for unsupported Macs/OSes.
+- No faster hardware. Frame generation was excluded earlier; the user now
+  wants to discuss frame generation and true HDR (see MACOS-TODO.md, Phase 5).
+
+## Rules (from AGENTS.md and the user)
+
+- Keep macOS and iOS separate. Guard macOS-only code with
+  `#if !TARGET_OS_IPHONE` (include `<TargetConditionals.h>` in C files).
+- Never edit `port/macos-baseline.json`, `build/macos-stable`, iOS build
+  settings, or the main checkout `~/Developer/motorstorm-ps3` from this work.
+  Do not promote a macOS baseline without user gameplay validation.
+- Benchmarks always with `PS3_MUTE=1` (the runners set it). Never leave
+  `MotorStormRecomp` running (`pkill -x MotorStormRecomp`).
+- Keep `MOTORSTORM_VBLANK_HZ=119.88` + `MOTORSTORM_FRAME_VBLANKS=2` (the 60 FPS
+  mode) working.
+- Commit and push only on work branches. Commit messages end with the
+  `Co-Authored-By:` / `Claude-Session:` trailers. One logical change per
+  commit; say in the message what was measured and what was not.
+- Report results faithfully: say "built, not benchmarked" when that is the
+  state.
+
+## Where things are
+
+| What | Where |
+|---|---|
+| This work tree | `/tmp/motorstorm-upstream` (clone of the main repo; /tmp is wiped on reboot, so push often) |
+| Branch | `upstream/ps3recomp-latest` (pushed to origin) |
+| Runtime (ps3recomp) | `vendor/ps3recomp` = its own git checkout, branch `motorstorm-macos`, on top of upstream `e85647a3`. `vendor/` is gitignored; the runtime travels as `patches/ps3recomp-local.patch` against the commit in `research/ps3recomp-commit.txt` |
+| Previous (pre-upstream) work tree | `/tmp/motorstorm-codex-resize`, branch `codex/macos-window-input` (fire fix 44bbfc4, bike-shake fix 5bad4fd) |
+| Other branches | `macos-1080p60-perf`, `macos-translator-opt` (Antigravity work) in `~/Developer/motorstorm-macos-perf` |
+| Perf scripts | `tools/perf/` (see below) |
+| Scratch output | `/tmp/motorstorm-cpu/` |
+
+Regenerate the runtime patch after any vendor commit:
+
+```sh
+cd /tmp/motorstorm-upstream && V=vendor/ps3recomp && base=$(cat research/ps3recomp-commit.txt) && out=patches/ps3recomp-local.patch && \
+( cd $V && git diff --binary --diff-filter=M $base HEAD -- . && git diff --binary --diff-filter=A $base HEAD -- . ) > $out.tmp && \
+( cd $V && git apply --reverse --check ../../$out.tmp ) && mv $out.tmp $out
+```
+
+## Build and run
+
+```sh
+# Release build (all generated-code passes on)
+sh tools/build_macos_1080p60.sh                      # into build/game
+BUILD_DIR=build/try sh tools/build_macos_1080p60.sh  # any dir
+# PGO: instrumented build, train, merge, optimized build
+BUILD_DIR=build/pgo-gen EXTRA_FLAGS="-mcpu=apple-m1 -fprofile-instr-generate -DMOTORSTORM_PGO_GEN=1" sh tools/build_macos_1080p60.sh
+#   run it with LLVM_PROFILE_FILE=/path/%p.profraw (SIGTERM flushes, port/cli_main.cpp)
+xcrun llvm-profdata merge -o pgo.profdata /path/*.profraw
+BUILD_DIR=build/pgo PGO_PROFILE=$PWD/pgo.profdata sh tools/build_macos_1080p60.sh
+codesign --force --sign - build/pgo/MotorStormRecomp
+# Play
+./tools/play-1080p60.command
+```
+
+The current best binary is `build/pgo/MotorStormRecomp` (profile
+`/tmp/motorstorm-cpu/up-pgo1.profdata`, trained on a 4K race at 7.8 FPS; to be
+replaced, MACOS-TODO.md 0.3).
+
+## Benchmarks (tools/perf)
+
+- `tools/perf/bench.sh NAME 4k [BINARY] [KEY=VAL..]`: the user's test config:
+  1280x720 window (`PS3RECOMP_METAL_WINDOW`), 4K render (`RES_SCALE=3`),
+  MSAA, 4096 shadows, 16x aniso, FXAA, Unlimited cap (`MOTORSTORM_VBLANK_HZ=240`).
+- `tools/perf/bench.sh NAME cpu`: same window, 720p render, extras off: the
+  CPU ceiling.
+- `run_race.py`: the underlying runner (Bike + The Grizzly, OCR-verified HUD,
+  `--start-after 140` lands about 40 s into the race; `--sample-out` takes a
+  `sample(1)` profile; `--extra-env` passes env).
+- Frame trace: `PS3_FTRACE=1:<sec>:<file>` + `PS3_FTRACE_TRIGGER=<file>`
+  (write `1` to arm) + `PS3_FTRACE_MIN_US=200` (0 halves FPS). Analyse with
+  `frame_blockers.py <trace>`; span kinds are in
+  `vendor/ps3recomp/include/ps3emu/ps3_ftrace.h`.
+- `thread_self.py <sample.txt> run_guest` = main game thread profile.
+- GPU busy: `PS3RECOMP_METAL_GPU_TIME=1` logs `[gpu time] busy=NN%`.
+- Hitch noise: runs right after a build are unreliable; check `uptime`.
+
+## Current numbers (The Grizzly, ~40 s into the race)
+
+| Config | FPS | Limit |
+|---|---|---|
+| 1440p, 60 cap, no PGO, combined runtime | 59.5 (min 55.9) | cap |
+| 4K max, Unlimited, PGO | 56.4 | GPU 96-97% busy |
+| 720p, Unlimited, PGO, with menu pacing | 67-81 (varies by run) | CPU: main thread |
+
+GPU setting costs at 4K (ablation, measured before the rescale fix):
+MSAA ~10%, 16x aniso ~5%, 4096 vs 2048 shadows ~5%, FXAA ~0.
+
+Main thread at 720p Unlimited (~15 ms frames): ~23% waiting (Havok
+`sys_cond_wait` lr 0x00A8B330, plus the SPU job-wait spin `func_00CF7358` 15%);
+SPU workers ~20% busy, Havok PPU threads ~12% busy (spinning in
+`cellSyncMutexLock`). Hot functions: `func_00D18624` 2.4% (the game's AltiVec
+memcpy), `func_00079CBC` 1.7%, `func_00A2ECAC` 1.6% (VMX math);
+out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
+`_tlv_get_addr` ~2% (thread-local icall cache in ppu_loader.cpp).
+
+## History of this branch (what changed and why)
+
+1. `53026f4` Port runtime onto upstream ps3recomp e85647a3 (WIP, 53 FPS).
+2. `2438e22` The upstream merge had dropped most MotorStorm SPU/SPURS work
+   (native SPURS mutex/cond, lock-free spurs_policy, striped locklines):
+   pthread_rwlock contention cost ~4 FPS. Seam: `runtime/spu`, `libs/spurs`,
+   `libs/sync` and the SPU lifter are the MotorStorm versions; everything else
+   is upstream. PPU stores take range locklines; `spu_coh_reserve` publishes
+   `g_spu_coh_bits` (upstream's inline reserved-line test reads it; NULL would
+   silently break SPU reservations). Three God of War SPURS entry points are
+   no-op stubs. Pass guards hash `tools/spu_lift_compat.old_form(...)`.
+   Result 59.5 FPS (no PGO). Inline stores: upstream does it itself.
+3. `0fc364e` Wreck-fire fix (VTC volume-texture de-tiling), user-confirmed.
+4. `0f9a7a1` Menus paced to 60 FPS when the cap is lifted (they advance per
+   frame); `frame_vblanks` defaults to 2 also when `MOTORSTORM_VBLANK_HZ` is
+   set (at 0 the physics rescale was skipped and game speed followed FPS).
+5. `6fe73e8` `PS3RECOMP_METAL_WINDOW=WxH`; always_inline PPU memory accessors.
+6. `9841cea` `tools/perf` scripts.
+
+## Known facts worth not rediscovering
+
+- In-race speed: `motorstorm_fixed_delta` rescales the game's 33.3 ms step to
+  the real frame time (smoothed 1/8 per frame); the countdown uses
+  `motorstorm_frame_ticks` (`port/main.cpp`).
+- The "MSAA" option is the game's own RSX 2x diagonal MSAA mapped to real
+  2-sample textures that the game's shaders read back (not memoryless).
+- Render scale applies to every guest target including the backbuffer; the
+  HUD is drawn there from 720p textures, so it is soft at 4K.
+- Settings live in an `NSUserDefaults` suite with env overrides and macOS
+  menu-bar submenus (`rsx_metal_backend.m`, parsers in
+  `rsx_metal_display_layout.h`).
+- Spin waits beat parking for SPU jobs (parking: 20 vs 2-5 long frames).
+- The SPU lifter output must match the SPU runtime (`SPU_DIRECT`,
+  `drain_ret_pc` are upstream-runtime features not in the MotorStorm core).
