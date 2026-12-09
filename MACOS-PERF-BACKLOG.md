@@ -257,3 +257,45 @@ Trace `~/Developer/motorstorm-work/traces/2026-12-09-720p-unlimited.trace.txt`
 
 CPU-bound +4%, consistent in both runs; native copy alone is within noise.
 4K is GPU-bound, so CPU work cannot show there; its spread is noise.
+
+## GPU passes at 4K max (TODO 2.1, 2026-12-09)
+
+Setup: `bench.sh 4k` (720p window, RES_SCALE=3, MSAA 2x, shadows x4, aniso 16,
+FXAA, Unlimited), `PS3RECOMP_METAL_LABELS=1`, Metal System Trace attached for
+3 s at race_t≈42 s, analysed with `tools/perf/gpu_passes.py`. Traces:
+`~/Developer/motorstorm-work/traces/gpu/{race4k,mst-keep}.trace`.
+
+GPU ms/frame before the MSAA fix: Fragment 14.11, Vertex 3.31, Compute 0.85
+(GPU busy 93-98%). Top fragment costs:
+
+| ms/frame | enc/frame | what |
+|---:|---:|---|
+| 4.27 | 3.9 | main scene, 2x MSAA, 2 RTs |
+| 2.14 | 5.2 | MSAA to RSX samples (MSAA -> packed transfer) |
+| 1.89 | 5.2 | RSX samples to MSAA (packed -> MSAA import) |
+| 1.09 | 1.0 | 3840x2160 1x pass (final composite / HUD) |
+| 1.01 | 4.0 | depth resolve (game reads depth mid-frame) |
+| 0.61 | 4.2 | main scene, 2x MSAA, 1 RT |
+| 0.47 | 1.0 | shadow map 4096^2 |
+| 0.34 | 1.0 | FXAA |
+| 0.30+0.76 vtx | 89.6 | 32x32 passes (90 per frame, separate targets) |
+
+Order within a frame: vertex unpack, 90x 32x32, shadow mip chain
+2048..16, shadow 4096^2 (depth cleared), then the 2x MSAA scene split about
+9 times by MRT changes, 4 depth resolves, a cube snapshot and MSAA -> packed
+transfers when the scene is sampled; then 960x540 / bloom chains (format
+115), a 3840x2160 1x pass, FXAA, display blit.
+
+Findings:
+- Every pass loads and stores color and depth (only the shadow map and the
+  first scene pass clear depth). Each split of the MSAA scene reloads and
+  re-stores ~66 MB color + depth: bandwidth, not shading, is the 4K wall.
+- Imports were redundant: every present flushes MSAA to packed and marked
+  the MSAA copy stale, so the next frame imported the same pixels back.
+  Fixed with a "synced" state (`s_eng_msaa_synced`, off with
+  `RSX_METAL_MSAA_KEEP=0`): import gone, Fragment 14.11 -> 13.07 ms/frame.
+- Remaining transfers (5.7/frame, ~2.6 ms) exist because shaders sample the
+  packed 2x1 layout. Removing them means sampling the MSAA texture directly
+  (texture2d_ms with manual filtering) -- new TODO 2.9.
+- Depth resolves (~1.1 ms) re-run per read; skipping one when the depth was
+  not written since the last resolve needs per-draw depth-write tracking.

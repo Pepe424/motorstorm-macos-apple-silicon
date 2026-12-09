@@ -32,8 +32,26 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
 - [ ] M3 (`frame_vblanks` default 2 on macOS) Race speed at Unlimited
   (`MOTORSTORM_VBLANK_HZ=240`): countdown and lap times in real seconds, same
   as at 60 FPS.
+- [ ] M5 (2.1 fix, `s_eng_msaa_synced`) MSAA on at 4K: look for stale or
+  flickering images where the game reuses the scene (reflections, heat
+  haze, motion blur, mirrors, pause/replay screens, crash camera). If seen,
+  retry with `RSX_METAL_MSAA_KEEP=0` and report which one fixes it.
+- [ ] M6 (2.1, optional) Open a GPU capture in Xcode for bytes / limiter /
+  overdraw per pass: run with `MTL_CAPTURE_ENABLED=1
+  PS3RECOMP_METAL_GPU_TRACE=~/Developer/motorstorm-work/traces/gpu/race.gputrace
+  PS3RECOMP_METAL_GPU_TRACE_AFTER=150`, then open the file in Xcode.
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
+
+## Bugs
+
+- [ ] B1 Crash (wreck) scene: the player's vehicle is drawn partly sunk into
+  the ground (user report, 2026-12-09). Find out whether it is depth
+  (precision / MSAA depth transfer / depth resolve, compare with
+  `RSX_METAL_NATIVE_MSAA=0` and `RSX_METAL_MSAA_KEEP=0`), the wreck camera's
+  projection, or physics position (vehicle actually placed low: timing /
+  `motorstorm_fixed_delta` at high FPS; compare at 60 FPS cap). Get a frame
+  dump of a wreck at 60 and Unlimited first. Verify: user play-test (M-list).
 
 ## Phase 0: hygiene and baseline (first thing)
 
@@ -108,7 +126,12 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
 
 ## Phase 2: Apple GPU (TBDR) optimizations and quality
 
-- [ ] 2.1 Xcode Metal GPU capture at 4K max (hooks
+- [x] 2.1 Done (scripted, MACOS-PERF-BACKLOG.md "GPU passes at 4K max"):
+  `PS3RECOMP_METAL_LABELS=1` + Metal System Trace + `tools/perf/gpu_passes.py`
+  give GPU time per pass. Fix found and landed: redundant MSAA imports
+  (`s_eng_msaa_synced`), fragment 14.11 -> 13.07 ms/frame; bench +1-5% (noisy,
+  load avg high). Items 2-5 and 7 below (bytes, limiter, overdraw, shaders)
+  need Xcode: see M5. Original plan: Xcode Metal GPU capture at 4K max (hooks
   `PS3RECOMP_METAL_GPU_TRACE`, `_TRIGGER`, `_AFTER`, `_FRAMES` in
   `rsx_metal_backend.m`). Inspect, in order:
   1. Encoder list and GPU time per pass: shadow passes (4096^2), main MSAA
@@ -121,6 +144,16 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   6. Encoders and clears per frame.
   7. Ten most expensive shaders.
   Write the findings into `MACOS-PERF-BACKLOG.md`. Depends on 0.4. L/L.
+- [ ] 2.9 (from 2.1) Remove the remaining MSAA -> packed transfers (5.7 per
+  frame, ~2.6 ms at 4K): game shaders sample the packed 2x1 layout, so a
+  texture read of the scene forces a full transfer. Sample the MSAA texture
+  directly (`texture2d_ms`, manual filtering across the packed pair) in the
+  shader translator when the bound texture has a live MSAA twin.
+  Files: shader translator (`vendor/libs/video/`), `eng_msaa_sync_to_packed`
+  callers. +10-15% at 4K (est.), H/H. Verify: pixel diff, bench 4k, trace.
+- [ ] 2.10 (from 2.1) Skip a depth resolve (4 per frame, ~1.1 ms) when the
+  depth was not written since the last resolve to the same destination.
+  Needs per-draw depth/stencil write state in the records. L/M.
 - [ ] 2.2 Depth/stencil `storeAction = DontCare` when the surface is not read
   before its next clear; memoryless depth/stencil when used inside one pass
   only. Today every pass stores both.
@@ -283,7 +316,7 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
 ## Execution order
 
 Track A (stable 4K 60+ first): 0.2, 0.3, 0.4, 0.5, 1.1, 1.2, 1.3, 2.1, 2.2,
-2.4, 2.6, 3.1, 3.2, 3.3, 2.3, 2.5, 2.7, 1.4, 1.5, 3.4, 3.5, 2.8; CPU items
+2.4, 2.9, 2.10, 2.6, 3.1, 3.2, 3.3, 2.3, 2.5, 2.7, 1.4, 1.5, 3.4, 3.5, 2.8; CPU items
 4.4 and 4.5 in parallel.
 
 Track B (120 FPS first): 0.2, 0.3, 0.4, 4.4, 4.5, 4.1, 4.2, 4.3, 4.7, 4.8,

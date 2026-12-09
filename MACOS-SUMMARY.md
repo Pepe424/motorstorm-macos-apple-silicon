@@ -67,7 +67,9 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 
 The current best binary is `build/game/MotorStormRecomp` (= `build/pgo`, PGO
 profile `~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata`,
-trained on a CPU-bound 720p race; includes the native copy and NEON vperm).
+trained on a CPU-bound 720p race; includes the native copy, NEON vperm and
+the MSAA "synced" state from TODO 2.1). Not yet play-tested: see "Manual
+tests pending (user)" in `MACOS-TODO.md`.
 
 ## Benchmarks (tools/perf)
 
@@ -85,6 +87,13 @@ trained on a CPU-bound 720p race; includes the native copy and NEON vperm).
   `vendor/ps3recomp/include/ps3emu/ps3_ftrace.h`.
 - `thread_self.py <sample.txt> run_guest` = main game thread profile.
 - GPU busy: `PS3RECOMP_METAL_GPU_TIME=1` logs `[gpu time] busy=NN%`.
+- GPU time per pass: run with `PS3RECOMP_METAL_LABELS=1` (encoders named
+  `pass WxH xSAMPLES rtN cFMT:<load><store> z<load><store>`, load D/L/C =
+  DontCare/Load/Clear, store D/S = DontCare/Store), attach
+  `xcrun xctrace record --template 'Metal System Trace' --attach PID
+  --time-limit 3s --output X.trace` in the race, then
+  `python3 tools/perf/gpu_passes.py X.trace` (~20 s; caches XML exports
+  next to the trace).
 - Hitch noise: runs right after a build are unreliable; check `uptime`.
 
 ## Current numbers (The Grizzly, ~40 s into the race)
@@ -125,6 +134,12 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
    set (at 0 the physics rescale was skipped and game speed followed FPS).
 5. `6fe73e8` `PS3RECOMP_METAL_WINDOW=WxH`; always_inline PPU memory accessors.
 6. `9841cea` `tools/perf` scripts.
+7. 2026-12-09 `adb2d1b`, `05b4d10`: native copy for the game's memcpy, NEON
+   vperm in the PPU lifter, PGO retrain: `bench.sh cpu` 75.3 -> 78.4.
+8. 2026-12-09 TODO 1.1-1.3 (`722da17`): settings resolver + capability probe.
+9. 2026-12-09 TODO 2.1: per-pass GPU breakdown (encoder labels,
+   `gpu_passes.py`); MSAA copies stay "synced" after a flush, removing a
+   full 4K import per frame (fragment 14.1 -> 13.1 ms/frame).
 
 ## Known facts worth not rediscovering
 
@@ -133,6 +148,10 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
   `motorstorm_frame_ticks` (`port/main.cpp`).
 - The "MSAA" option is the game's own RSX 2x diagonal MSAA mapped to real
   2-sample textures that the game's shaders read back (not memoryless).
+- At 4K max the GPU is bandwidth-bound: the 2x MSAA scene splits into ~9
+  render passes per frame (MRT changes, 4 depth resolves, a cube snapshot,
+  MSAA -> packed transfers when the scene is sampled), each reloading and
+  re-storing color + depth. Details: `MACOS-PERF-BACKLOG.md` "GPU passes".
 - Render scale applies to every guest target including the backbuffer; the
   HUD is drawn there from 720p textures, so it is soft at 4K.
 - Settings live in an `NSUserDefaults` suite with env overrides and macOS
