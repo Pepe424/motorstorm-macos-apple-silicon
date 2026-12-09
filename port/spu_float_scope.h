@@ -5,10 +5,6 @@
  * Do not keep this scope active across guest calls, DMA or runtime callbacks. */
 #include "spu_helpers.h"
 #if defined(__aarch64__) && defined(__ARM_NEON)
-/* Biased exponent per lane (upstream's spu_helpers.h no longer has it). */
-static inline __attribute__((always_inline)) uint32x4_t spu__nv_bexp(uint32x4_t x) {
-    return vshrq_n_u32(vshlq_n_u32(x, 1), 24);
-}
 static inline __attribute__((always_inline)) uint64_t ms_rtz_enter(void) {
     uint64_t old, mode;
     __asm__ volatile("mrs %0, fpcr\n\torr %1, %0, #0xc00000\n\tmsr fpcr, %1"

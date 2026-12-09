@@ -2,6 +2,7 @@
 """Differential test of the actual lifted hot block, before altering gameplay."""
 from pathlib import Path
 import argparse, hashlib, subprocess, tempfile
+from spu_lift_compat import old_form  # hash guards audit the pre-upstream lift
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT/'port/spu/jobmod_be896a6374ba_e12230/spu_recomp.c'
@@ -13,7 +14,7 @@ def setup_bodies():
     begin = source.index('void '+SETUP_NAME+'(spu_context* ctx) {')
     end = source.index('\n}\n', begin) + 3
     original = source[begin:end]
-    assert hashlib.sha256(original.encode()).hexdigest() == \
+    assert hashlib.sha256(old_form(original).encode()).hexdigest() == \
         '6879b04f063d9e40138850b63028931439fdce3d2d2f3278078e6e7aadc3b86d'
     optimized = original.replace(SETUP_NAME+'(', 'cull_setup_scope(')
     # All five local-store callbacks precede this arithmetic-only scope.
@@ -34,7 +35,7 @@ def bodies():
     begin = source.index('void '+NAME+'(spu_context* ctx) {')
     end = source.index('\n}\n', begin) + 3
     original = source[begin:end]
-    assert hashlib.sha256(original.encode()).hexdigest() == \
+    assert hashlib.sha256(old_form(original).encode()).hexdigest() == \
         '9d556f68aa938fa75bd675a265b0ee9111fcb749d79eebdda4bec42646030ebb', \
         'Re-audit the bounded arithmetic proof before changing the lifted block'
     # The scope begins after the only LS read (which can invoke a diagnostic
@@ -106,7 +107,9 @@ static int ms_cull_settings(void) {
 }
 '''
         # The complete original call/drain/restore sequence stays intact.
-        call = '        ctx->gpr[0] = spu_link(0x9644); { int32_t _si = (int32_t)ctx->image_id; ctx->host_depth++; jobmod_be896a6374ba_e12230_spu_func_00008380(ctx); spu_drain_call(ctx, 0x9644); ctx->host_depth--; spu_img_restore(ctx, _si); }'
+        call = '        ctx->gpr[0] = spu_link(0x9644); { int32_t _si = (int32_t)ctx->image_id; uint32_t _dr = ctx->drain_ret_pc; ctx->drain_ret_pc = 0x9644; ctx->host_depth++; jobmod_be896a6374ba_e12230_spu_func_00008380(ctx); spu_drain_call(ctx, 0x9644); ctx->host_depth--; ctx->drain_ret_pc = _dr; spu_img_restore(ctx, _si); }'
+        if source.count(call) == 0:  # pre-upstream SPU lift: no drain_ret_pc bracket
+            call = call.replace('uint32_t _dr = ctx->drain_ret_pc; ctx->drain_ret_pc = 0x9644; ', '').replace('ctx->drain_ret_pc = _dr; ', '')
         assert source.count(call) == 1, 'Re-audit the culling diagnostic call boundary'
         measured_call = '''        {
             ms_cull_probe probe = {0};

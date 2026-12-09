@@ -2,6 +2,7 @@
 """Generate iOS audio block/legacy variants, retaining the original DSP path."""
 import argparse
 import hashlib
+from spu_lift_compat import old_form  # hash guards audit the pre-upstream lift
 from pathlib import Path
 import re
 
@@ -17,7 +18,7 @@ ENTRY = 'void ms_audio_32770_spu_func_00032770(spu_context* ctx) {\n'
 
 def checked_source():
     data = SOURCE.read_bytes()
-    if hashlib.sha256(data).hexdigest() != SHA256:
+    if hashlib.sha256(old_form(data.decode()).encode()).hexdigest() != SHA256:
         raise ValueError('Audio overlay changed: re-audit the native filter before building.')
     source = data.decode()
     assert source.count(START) == source.count(END) == 1

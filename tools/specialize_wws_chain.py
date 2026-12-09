@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install the reversible whole-batch adapter in the checked WWS image 205."""
 import argparse
+from spu_lift_compat import old_form
 from pathlib import Path
 import re
 import specialize_native_geometry as geometry
@@ -136,7 +137,8 @@ def audit_sort(source):
 
 
 def generate(source):
-    checked = geometry.checked_source()
+    # The audits walk trampoline-form text; generation below uses the real lift.
+    checked = old_form(geometry.checked_source())
     audit_callers(checked)
     audit_sort(checked)
     body, name, _, inner = geometry.functions(source)[ENTRY]

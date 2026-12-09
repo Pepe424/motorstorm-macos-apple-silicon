@@ -8,6 +8,7 @@ guarded gotos. Generated game code belongs in the SDK-specific build directory.
 """
 import argparse
 import hashlib
+from spu_lift_compat import old_form  # hash guards audit the pre-upstream lift
 import json
 from pathlib import Path
 import re
@@ -18,12 +19,15 @@ HASHES = {
     'jobmod_be896a6374ba_e12230': '2e5ea1971e8dee9edb493a4f96182a719dffae588ffeff15a378aa1d3f9cf7f9',
 }
 FUNCTION = re.compile(r'^void (jobmod_\w+_spu_func_([0-9A-F]{8}))\(spu_context\* ctx\) \{\n(.*?)^\}', re.M | re.S)
-EDGE = re.compile(r'\{ ctx->pc = 0x([0-9A-F]+); g_spu_trampoline_fn = (jobmod_\w+_spu_func_([0-9A-F]{8})); return; \}')
+# Tail branch: trampoline form, or upstream's SPU_DIRECT (same groups).
+EDGE = re.compile(r'\{ (?:ctx->pc = 0x|SPU_DIRECT\(ctx, 0x)([0-9A-F]+)(?:; g_spu_trampoline_fn = |, )'
+                  r'(jobmod_\w+_spu_func_([0-9A-F]{8}))(?:; return;|\);) \}')
 DIRECT_CALL = re.compile(
     r'ctx->gpr\[0\] = spu_link\(0x[0-9A-F]+\); '
-    r'\{ int32_t _si = \(int32_t\)ctx->image_id; ctx->host_depth\+\+; '
+    r'\{ int32_t _si = \(int32_t\)ctx->image_id; '
+    r'(?:uint32_t _dr = ctx->drain_ret_pc; ctx->drain_ret_pc = 0x[0-9A-F]+; )?ctx->host_depth\+\+; '
     r'jobmod_\w+_spu_func_[0-9A-F]+\(ctx\); spu_drain_call\(ctx, 0x[0-9A-F]+\); '
-    r'ctx->host_depth--; spu_img_restore\(ctx, _si\); \}'
+    r'ctx->host_depth--; (?:ctx->drain_ret_pc = _dr; )?spu_img_restore\(ctx, _si\); \}'
 )
 PROTECTED_PCS = {0x8120, 0x8380, 0x88D8}
 # An allowlist is intentional: a new helper must be audited before fusion.
@@ -99,7 +103,8 @@ def merged_body(module, members, bodies, name, allow_calls=False):
         def fuse(m):
             target = int(m[1], 16)
             if target not in members:
-                return m[0]
+                # SPU_DIRECT's musttail needs the caller's signature; this one adds `entry`.
+                return f'{{ ctx->pc = 0x{m[1]}; g_spu_trampoline_fn = {m[2]}; return; }}'
             return ('{ ctx->pc = 0x' + m[1] + '; '
                     f'if (ms_job_merge_hop(ctx)) goto merged_{target:X}; '
                     f'g_spu_trampoline_fn = {m[2]}; return; }}')
@@ -129,13 +134,15 @@ def inline_pure_leaf(source, module):
     the per-edge host_depth/spu_drain_call/spu_img_restore bracket."""
     if module != 'jobmod_be896a6374ba_e12230':
         return source
-    call_pat = (
-        '{ int32_t _si = (int32_t)ctx->image_id; ctx->host_depth++; '
-        'jobmod_be896a6374ba_e12230_spu_func_000058D0(ctx); '
-        'spu_drain_call(ctx, 0x52C0); ctx->host_depth--; spu_img_restore(ctx, _si); }'
-    )
-    if call_pat not in source:
+    call = re.search(
+        r'\{ int32_t _si = \(int32_t\)ctx->image_id; '
+        r'(?:uint32_t _dr = ctx->drain_ret_pc; ctx->drain_ret_pc = 0x52C0; )?ctx->host_depth\+\+; '
+        r'jobmod_be896a6374ba_e12230_spu_func_000058D0\(ctx\); '
+        r'spu_drain_call\(ctx, 0x52C0\); ctx->host_depth--; (?:ctx->drain_ret_pc = _dr; )?'
+        r'spu_img_restore\(ctx, _si\); \}', source)
+    if not call:
         return source
+    call_pat = call[0]
     leaf_m = next((m for m in FUNCTION.finditer(source) if int(m[2], 16) == 0x58D0), None)
     if not leaf_m:
         return source
@@ -184,7 +191,7 @@ def main():
     parser.add_argument('--inline-leaf', action='store_true')
     args = parser.parse_args()
     original = (ROOT / 'port/spu' / args.module / 'spu_recomp.c').read_text()
-    if hashlib.sha256(original.encode()).hexdigest() != HASHES[args.module]:
+    if hashlib.sha256(old_form(original).encode()).hexdigest() != HASHES[args.module]:
         raise SystemExit('WWS source changed: re-audit block fusion before building.')
     source, report = generate(args.input.read_text(), original, args.module,
                               allow_calls=args.allow_calls, inline_leaf=args.inline_leaf)

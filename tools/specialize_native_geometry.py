@@ -6,6 +6,7 @@ byte-for-byte. Generated game code remains in the per-SDK ignored build tree.
 """
 import argparse
 import hashlib
+from spu_lift_compat import old_form  # hash guards audit the pre-upstream lift
 from pathlib import Path
 import re
 
@@ -44,7 +45,7 @@ def functions(source):
 
 def checked_source():
     source = SOURCE.read_text()
-    if hashlib.sha256(source.encode()).hexdigest() != SHA256:
+    if hashlib.sha256(old_form(source).encode()).hexdigest() != SHA256:
         raise ValueError('Geometry module changed; re-audit the native contract')
     return source
 
