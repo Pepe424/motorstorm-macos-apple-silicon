@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Race benchmark: boots MotorStorm via tools/play-1080p60.command, picks Bike + The Grizzly
+(virtual pad), verifies the race HUD by OCR, then averages [RSX FPS] lines over --duration s."""
+import argparse
+import json
+import os
+import pathlib
+import re
+import signal
+import statistics
+import subprocess
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+# OCR of the race HUD (Vision framework); built from ocr_frame.swift on first use.
+OCR = ROOT / 'build/ocr_frame'
+if not OCR.exists():
+    OCR.parent.mkdir(exist_ok=True)
+    subprocess.run(['swiftc', '-O', str(ROOT / 'tools/ocr_frame.swift'), '-o', str(OCR)], check=True)
+
+# Menu script mirrors .codex-hud-capture.py (selects Bike + The Grizzly).
+MENU_SCRIPT = (
+    '18:0x4000,26:0x4000,35:0x4000,45:0x4000,49:0x4000,'
+    '53:0x4000,57:0x20,61:0x20,65:0x4000,80:0x4000,100:0x4000'
+)
+
+
+def extract_clock(ocr_text):
+    m = re.search(r'\b(\d{2}):([0-5]\d)[.,](\d{2})\b', ocr_text)
+    if not m:
+        return None
+    return int(m[1]) * 60 + int(m[2]) + int(m[3]) / 100.0
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--out', type=pathlib.Path, required=True)
+    p.add_argument('--start-after', type=float, default=113.0,
+                   help='Seconds after launch for single verification frame dump')
+    p.add_argument('--duration', type=float, default=25.0)
+    p.add_argument('--lead-in', type=float, default=2.0)
+    p.add_argument('--res-scale', default='1.5')
+    p.add_argument('--binary', type=pathlib.Path, default=None,
+                   help='Optional binary override instead of build/game/MotorStormRecomp')
+    p.add_argument('--extra-env', action='append', default=[], metavar='KEY=VALUE')
+    p.add_argument('--sample-out', type=pathlib.Path, default=None,
+                   help='Optional sample output path captured AFTER the timed window')
+    p.add_argument('--sample-secs', type=int, default=8)
+    args = p.parse_args()
+
+    out = args.out.resolve()
+    if out.exists():
+        raise SystemExit(f'Choose a fresh output directory: {out}')
+    out.mkdir(parents=True)
+
+    batt = subprocess.run(['pmset', '-g', 'batt'], capture_output=True, text=True)
+    (out / 'power.txt').write_text(batt.stdout)
+
+    pad = out / 'pad.txt'
+    frame = out / 'frame.ppm'
+    log = out / 'native.log'
+    pad.write_text('0x0000 0\n')
+
+    env = dict(os.environ)
+    for key in ('PS3_FTRACE', 'PS3_FTRACE_TRIGGER', 'PS3_WORKER_QOS_CRITICAL',
+                'MOTORSTORM_JOB_EVENT_WAIT', 'MOTORSTORM_JOB_BOOST',
+                'PS3RECOMP_METAL_FRAME_DUMP_EVERY',
+                'PS3RECOMP_METAL_FRAME_DUMP_PAUSE_DURING_TRACE'):
+        env.pop(key, None)
+
+    env.update({
+        'MOTORSTORM_LOG': str(log),
+        'PAD_FILE': str(pad),
+        'PAD_SCRIPT': MENU_SCRIPT,
+        'PS3RECOMP_METAL_FRAME_DUMP': str(frame),
+        'PS3RECOMP_METAL_FRAME_DUMP_AFTER': str(args.start_after),
+        'PS3RECOMP_METAL_RES_SCALE': str(args.res_scale),
+        'PS3RECOMP_METAL_FPS': '1',
+        'PS3_MUTE': '1',
+    })
+    for kv in args.extra_env:
+        k, sep, v = kv.partition('=')
+        if not sep:
+            raise SystemExit(f'--extra-env requires KEY=VALUE, got {kv}')
+        if v == '':
+            env.pop(k, None)
+        else:
+            env[k] = v
+
+    if args.binary is not None:
+        wrapper = out / 'launch.command'
+        text = (ROOT / 'tools/play-1080p60.command').read_text()
+        text = text.replace('cd "$(dirname "$0")/.."', f'cd {str(ROOT)!r}')
+        text = text.replace('./build/game/MotorStormRecomp', str(args.binary.resolve()))
+        wrapper.write_text(text)
+        wrapper.chmod(0o755)
+        cmd = ['sh', str(wrapper)]
+    else:
+        cmd = ['sh', str(ROOT / 'tools/play-1080p60.command')]
+
+    cfg = {k: v for k, v in sorted(env.items())
+           if k.startswith(('MOTORSTORM_', 'RSX_', 'GCM_', 'PS3_', 'PS3RECOMP_',
+                            'SPU_', 'SPURS_', 'PAD_', 'MTL_'))}
+    (out / 'config.json').write_text(json.dumps(cfg, indent=2) + '\n')
+
+    need = int(round(1280 * float(args.res_scale))) * int(round(720 * float(args.res_scale))) * 3
+    child = subprocess.Popen(cmd, cwd=ROOT, env=env, start_new_session=True)
+    t0 = time.monotonic()
+    try:
+        deadline = t0 + max(150.0, args.start_after + 50.0)
+        while child.poll() is None and time.monotonic() < deadline:
+            if frame.exists():
+                data = frame.read_bytes()
+                if data.startswith(b'P6\n'):
+                    parts = data.split(b'\n', 3)
+                    if len(parts) == 4 and len(parts[3]) == need:
+                        break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f'No complete verification screenshot within deadline (poll={child.poll()})')
+
+        png = out / 'before.png'
+        subprocess.run(['sips', '-s', 'format', 'png', str(frame), '--out', str(png)],
+                       check=True, capture_output=True)
+        label = subprocess.check_output([str(OCR), str(png)], text=True)
+        race_t = extract_clock(label)
+        upper = label.upper()
+        has_hud = bool(race_t is not None and any(w in upper for w in ('BOOST', 'LAP', 'POS')))
+        print(f'[{out.name}] before.png race_t={race_t} hud={has_hud} ocr={label.strip()!r}', flush=True)
+        if not has_hud:
+            raise RuntimeError(f'Screenshot does not verify active racing HUD: {label!r}')
+
+        # Lead-in before resetting offset, holding forward throttle (R2 = 0x0200).
+        t_lead = time.monotonic()
+        while child.poll() is None and time.monotonic() - t_lead < args.lead_in:
+            if not pad.read_text().strip() or pad.read_text().strip() == '0x0000 0':
+                staging = pad.with_suffix('.next')
+                staging.write_text('0x0200 4 128 128 128 128\n')
+                staging.replace(pad)
+            time.sleep(0.025)
+
+        offset = log.stat().st_size
+        t_win = time.monotonic()
+        while child.poll() is None and time.monotonic() - t_win < args.duration:
+            txt = pad.read_text().strip()
+            if not txt or txt == '0x0000 0':
+                staging = pad.with_suffix('.next')
+                staging.write_text('0x0200 4 128 128 128 128\n')
+                staging.replace(pad)
+            time.sleep(0.025)
+
+        end_offset = log.stat().st_size
+        with log.open('r', errors='ignore') as f:
+            full_log = f.read()
+        window_text = full_log.encode('utf-8', 'ignore')[offset:end_offset].decode('utf-8', 'ignore')
+        matches = re.findall(
+            r'\[RSX FPS\] display=([\d.]+) guest=([\d.]+) avg_ms=([\d.]+) p95_ms=([\d.]+) max_ms=([\d.]+)',
+            window_text
+        )
+        # Drop first and last partial 1-second boundary buckets.
+        trimmed = matches[1:-1] if len(matches) > 4 else matches
+        disp = [float(m[0]) for m in trimmed]
+        guest = [float(m[1]) for m in trimmed]
+        avg_ms = [float(m[2]) for m in trimmed]
+        p95_ms = [float(m[3]) for m in trimmed]
+        max_ms = [float(m[4]) for m in trimmed]
+        qos_lines = [ln for ln in full_log.splitlines() if ln.startswith('[host qos]')]
+        result = {
+            'run': out.name,
+            'power': batt.stdout.strip(),
+            'res_scale': args.res_scale,
+            'start_after_s': args.start_after,
+            'before_race_clock_s': race_t,
+            'samples': len(trimmed),
+            'guest_fps_mean': round(statistics.mean(guest), 2),
+            'guest_fps_min': round(min(guest), 2),
+            'guest_fps_max': round(max(guest), 2),
+            'display_fps_mean': round(statistics.mean(disp), 2),
+            'avg_ms_mean': round(statistics.mean(avg_ms), 2),
+            'p95_ms_mean': round(statistics.mean(p95_ms), 2),
+            'max_ms_worst': round(max(max_ms), 2),
+            'guest_fps_series': guest,
+            'p95_ms_series': p95_ms,
+            'qos_lines': qos_lines,
+        }
+        (out / 'fps.json').write_text(json.dumps(result, indent=2) + '\n')
+        print(
+            f'[{out.name}] race_t={race_t}s samples={len(trimmed)} '
+            f'guest={result["guest_fps_mean"]:.2f} (min={result["guest_fps_min"]:.2f}) '
+            f'disp={result["display_fps_mean"]:.2f} avg_ms={result["avg_ms_mean"]:.2f} '
+            f'p95_ms={result["p95_ms_mean"]:.2f} worst_max={result["max_ms_worst"]:.2f}',
+            flush=True
+        )
+        if args.sample_out is not None and child.poll() is None:
+            print(f'[{out.name}] sampling pid={child.pid} for {args.sample_secs}s -> {args.sample_out}', flush=True)
+            samp = subprocess.Popen(
+                ['sample', str(child.pid), str(args.sample_secs), '1', '-file', str(args.sample_out)],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            )
+            while samp.poll() is None and child.poll() is None:
+                txt = pad.read_text().strip()
+                if not txt or txt == '0x0000 0':
+                    staging = pad.with_suffix('.next')
+                    staging.write_text('0x0200 4 128 128 128 128\n')
+                    staging.replace(pad)
+                time.sleep(0.025)
+            sout, _ = samp.communicate(timeout=15)
+            print(f'[{out.name}] sample rc={samp.returncode}', flush=True)
+    finally:
+        if child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                child.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait(timeout=4)
+
+
+if __name__ == '__main__':
+    main()
