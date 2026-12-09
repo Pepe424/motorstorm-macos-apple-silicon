@@ -27,7 +27,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | What | Where |
 |---|---|
 | macOS work tree | `~/Developer/motorstorm-worktrees/macos` (git worktree of the main repo) |
-| Branch | `macos/dev` (also on GitHub `origin`; formerly `upstream/ps3recomp-latest`) |
+| Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
 | Current binary | `build/game/MotorStormRecomp` = the PGO build from 2026-12-09 (build trees were not kept; configure fresh `build/*` dirs) |

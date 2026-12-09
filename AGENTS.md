@@ -68,9 +68,13 @@ One repo, fixed paths, so every agent works in the same space.
   regenerate `patches/ps3recomp-local.patch`, verify it with
   `git apply --reverse --check`, and commit it in the repo in the same step
   (command in `MACOS-SUMMARY.md`).
-- Push: `macos/dev` to GitHub `origin` (public); nothing else without the
-  user's go-ahead. Never force-push, rewrite pushed history, or delete
-  branches/tags without asking.
+- Remotes: `fork` = `github.com/Pepe424/motorstorm-macos-apple-silicon`
+  (the user's public fork; `macos/dev` tracks `fork/macos/dev`), `origin` =
+  `github.com/nossramo/motorstorm-ps3` (upstream, read-only for us).
+- Push: `macos/dev` to `fork` after each finished step; nothing else (no other
+  branches, no pushes to `origin`) without the user's go-ahead. The fork is
+  public: never push secrets, game files or game-derived data. Never
+  force-push, rewrite pushed history, or delete branches/tags without asking.
 - Never discard uncommitted work you did not create: commit it as found (say
   so in the message) or ask.
 
