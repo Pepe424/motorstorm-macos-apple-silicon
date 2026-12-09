@@ -30604,10 +30604,10 @@ index c2546882..c7b0bc2f 100644
  void ps3_ww_report_inline(uint32_t,uint64_t,int) {}
  uint32_t vm_read32(uint64_t a) { uint32_t x;std::memcpy(&x,vm_base+a,4);return __builtin_bswap32(x); }
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6a6d9d9a..95633a6e 100644
+index 6a6d9d9a..2e74c6b0 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -144,20 +144,24 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
+@@ -144,22 +144,42 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
  #ifdef __cplusplus
  extern "C" {
  #endif
@@ -30635,8 +30635,26 @@ index 6a6d9d9a..95633a6e 100644
 +static inline __attribute__((always_inline)) void vm_raw_st16(uint64_t ea, const void* src) {
      uint64_t lo, hi; memcpy(&lo, src, 8); memcpy(&hi, (const uint8_t*)src + 8, 8);
      VM_RAW_ST(uint64_t, ea, lo); VM_RAW_ST(uint64_t, ea + 8, hi); }
++/* vperm: d[i] = (a || b)[c[i] & 31], vectors in guest byte order. A byte loop
++ * did not vectorize (one ldrb per byte); on ARM64 it is one TBL. */
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
++static inline __attribute__((always_inline)) void ppu_vperm(void* d, const void* a, const void* b, const void* c) {
++#if defined(__aarch64__)
++    const uint8x16x2_t t = {{ vld1q_u8((const uint8_t*)a), vld1q_u8((const uint8_t*)b) }};
++    vst1q_u8((uint8_t*)d, vqtbl2q_u8(t, vandq_u8(vld1q_u8((const uint8_t*)c), vdupq_n_u8(31))));
++#else
++    uint8_t tmp[16];
++    for (int i = 0; i < 16; i++) { const uint8_t sel = ((const uint8_t*)c)[i] & 0x1F;
++        tmp[i] = sel < 16 ? ((const uint8_t*)a)[sel] : ((const uint8_t*)b)[sel - 16]; }
++    memcpy(d, tmp, 16);
++#endif
++}
  extern int      vm_inline_ok;
-@@ -196,7 +200,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
+ extern int      vm_inline_st_ok;
+ extern uint32_t ppu_vm_size;
+@@ -196,7 +216,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
   * as the hardware sees put whoever writes it), so only the 32-bit store tests
   * that. */
  typedef struct ppu_mm { uint8_t* vb; int64_t ld_span, st_span; uint32_t poll, put; } ppu_mm;
@@ -30645,7 +30663,7 @@ index 6a6d9d9a..95633a6e 100644
  {
      const uint32_t hi = (ppu_vm_size != 0 && ppu_vm_size < 0xE0000000u) ? ppu_vm_size : 0xE0000000u;
      const int64_t span = hi > 0x10000u ? (int64_t)(hi - 0x10000u) : 0;
-@@ -211,30 +215,39 @@ static inline ppu_mm ppu_mm_take(void)
+@@ -211,30 +231,39 @@ static inline ppu_mm ppu_mm_take(void)
  /* [ea, ea + n) inside [0x10000, 0x10000 + span). Below 0x10000 the 32-bit
   * subtraction wraps past any span. Signed, so span - n is computed once per
   * function and a span of 0 still turns everything away. */
@@ -30691,7 +30709,7 @@ index 6a6d9d9a..95633a6e 100644
  {
      const uint32_t ea = (uint32_t)a;
      if (__builtin_expect(vm_mm_ok(m, ea, 2), 1)) {   /* aligned: single-copy atomic, as on Cell */
-@@ -244,7 +257,7 @@ static inline uint16_t vm_read16_mm(const ppu_mm* m, uint64_t a)
+@@ -244,7 +273,7 @@ static inline uint16_t vm_read16_mm(const ppu_mm* m, uint64_t a)
          return __builtin_bswap16(v); }
      return vm_read16(a);
  }
@@ -30700,7 +30718,7 @@ index 6a6d9d9a..95633a6e 100644
  {
      const uint32_t ea = (uint32_t)a;
      if (__builtin_expect(vm_mm_ok(m, ea, 4), 1) && __builtin_expect(ea != m->poll, 1)) {   /* aligned: single-copy atomic, as on Cell */
-@@ -254,7 +267,7 @@ static inline uint32_t vm_read32_mm(const ppu_mm* m, uint64_t a)
+@@ -254,7 +283,7 @@ static inline uint32_t vm_read32_mm(const ppu_mm* m, uint64_t a)
          return __builtin_bswap32(v); }
      return vm_read32(a);
  }
@@ -30709,7 +30727,7 @@ index 6a6d9d9a..95633a6e 100644
  {
      const uint32_t ea = (uint32_t)a;
      if (__builtin_expect(vm_mm_ok(m, ea, 8), 1)) {   /* aligned: single-copy atomic, as on Cell */
-@@ -264,13 +277,13 @@ static inline uint64_t vm_read64_mm(const ppu_mm* m, uint64_t a)
+@@ -264,13 +293,13 @@ static inline uint64_t vm_read64_mm(const ppu_mm* m, uint64_t a)
          return __builtin_bswap64(v); }
      return vm_read64(a);
  }
@@ -30725,7 +30743,7 @@ index 6a6d9d9a..95633a6e 100644
  {
      const uint32_t ea = (uint32_t)a;
      if (__builtin_expect(vm_mm_st_ok(m, ea, 2), 1)) {   /* aligned: single-copy atomic, as on Cell */
-@@ -280,7 +293,7 @@ static inline void vm_write16_mm(const ppu_mm* m, uint64_t a, uint16_t v)
+@@ -280,7 +309,7 @@ static inline void vm_write16_mm(const ppu_mm* m, uint64_t a, uint16_t v)
          return; }
      vm_write16(a, v);
  }
@@ -30734,7 +30752,7 @@ index 6a6d9d9a..95633a6e 100644
  {
      const uint32_t ea = (uint32_t)a;
      if (__builtin_expect(vm_mm_st_ok(m, ea, 4), 1) && __builtin_expect(ea != m->put, 1)) {
-@@ -290,7 +303,7 @@ static inline void vm_write32_mm(const ppu_mm* m, uint64_t a, uint32_t v)
+@@ -290,7 +319,7 @@ static inline void vm_write32_mm(const ppu_mm* m, uint64_t a, uint32_t v)
          return; }
      vm_write32(a, v);
  }
@@ -30743,7 +30761,7 @@ index 6a6d9d9a..95633a6e 100644
  {
      const uint32_t ea = (uint32_t)a;
      if (__builtin_expect(vm_mm_st_ok(m, ea, 8), 1)) {
-@@ -301,14 +314,14 @@ static inline void vm_write64_mm(const ppu_mm* m, uint64_t a, uint64_t v)
+@@ -301,14 +330,14 @@ static inline void vm_write64_mm(const ppu_mm* m, uint64_t a, uint64_t v)
      vm_write64(a, v);
  }
  /* Outside a lifted function: a fresh copy per access. */
@@ -30766,7 +30784,24 @@ index 6a6d9d9a..95633a6e 100644
  #ifndef PPU_NO_INLINE_LOADS
  #define vm_read8(a)  vm_read8_inl(a)
  #define vm_read16(a) vm_read16_inl(a)
-@@ -4424,6 +4437,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
+@@ -3055,15 +3084,7 @@ class PPULifter:
+             va = int(ops[1][1:])
+             vb = int(ops[2][1:])
+             vc = int(ops[3][1:])
+-            return (f"{{ uint8_t* a = (uint8_t*)&ctx->vr[{va}]; "
+-                    f"uint8_t* b = (uint8_t*)&ctx->vr[{vb}]; "
+-                    f"uint8_t* c = (uint8_t*)&ctx->vr[{vc}]; "
+-                    f"uint8_t* d = (uint8_t*)&ctx->vr[{vd}]; "
+-                    f"uint8_t tmp[16]; "
+-                    f"for (int i = 0; i < 16; i++) {{ "
+-                    f"uint8_t sel = c[i] & 0x1F; "
+-                    f"tmp[i] = (sel < 16) ? a[sel] : b[sel - 16]; }} "
+-                    f"memcpy(d, tmp, 16); }}")
++            return f"ppu_vperm(&ctx->vr[{vd}], &ctx->vr[{va}], &ctx->vr[{vb}], &ctx->vr[{vc}]);"
+ 
+         # VMX splat (vspltw, vsplth, vspltb) — duplicate one element across vector
+         if mn == "vspltw":
+@@ -4424,6 +4445,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
      return None
  
  
@@ -30852,7 +30887,7 @@ index 6a6d9d9a..95633a6e 100644
  def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts=None):
      """Find `mtctr rX; bctr` switch dispatchers and read their jump tables.
  
-@@ -4752,6 +4844,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4752,6 +4852,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
                  break                           # first definition of cand wins/loses
              if disp is not None:
                  _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))

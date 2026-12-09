@@ -43,6 +43,8 @@ PURE_HELPERS = {
     'vm_write16', 'ppu_vstu4', 'vmx_vrefp', 'vmx_vminfp', 'vmx_vmaxfp',
     'vmx_vsumsws', 'vmx_vcfsx', 'vmx_vctsxs', 'vmx_vcmpequw', 'vmx_vcmpgefp',
     'vmx_vcmpgtuh', 'vmx_vcmpgtuw',
+    # ppu_vperm (lifter helper): writes its first vr slot, reads the other three.
+    'ppu_vperm',
     'vm_stack_read8', 'vm_stack_read16', 'vm_stack_read32', 'vm_stack_read64',
     'vm_stack_write8', 'vm_stack_write16', 'vm_stack_write32', 'vm_stack_write64',
 }
