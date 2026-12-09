@@ -43,6 +43,12 @@ cd ~/Developer/motorstorm-worktrees/macos && V=vendor/ps3recomp && base=$(cat re
 ( cd $V && git apply --reverse --check ../../$out.tmp ) && mv $out.tmp $out
 ```
 
+Check a restore the way a fresh clone does it (`tools/bootstrap_runtime.py
+--check` reports "different HEAD" in this worktree by design, because the
+runtime commits sit on top of the pinned commit): clone the runtime at
+`research/ps3recomp-commit.txt` into a scratch dir and `git apply --check`
+the patch.
+
 ## Build and run
 
 ```sh
