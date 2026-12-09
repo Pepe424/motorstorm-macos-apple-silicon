@@ -299,3 +299,13 @@ Findings:
   (texture2d_ms with manual filtering) -- new TODO 2.9.
 - Depth resolves (~1.1 ms) re-run per read; skipping one when the depth was
   not written since the last resolve needs per-draw depth-write tracking.
+
+### 2.2 / 2.4 follow-up (2026-12-09)
+
+Handles in labels (`#rt0,rt1,depth`) showed the 4 main-scene splits with
+identical targets came from an early command-buffer cut (every 512 records)
+and a cube snapshot. After deferring the cut to resolve boundaries, hoisting
+the snapshot and memoryless depth for passes without depth use: main scene
+2 passes with 2 RTs per frame, fragment 11.44 ms/frame (from 14.11 at the
+start of 2.1). `bench.sh 4k`: all on 60.4 / 59.3; hoist off 57.5 / 60.7;
+cut + dummy off 58.6 / 57.4; cpu 77.1 vs 76.7.

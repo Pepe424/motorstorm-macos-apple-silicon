@@ -103,7 +103,7 @@ tests pending (user)" in `MACOS-TODO.md`.
 | 1440p, 60 cap, no PGO, combined runtime | 59.5 (min 55.9) | cap |
 | 4K max, Unlimited, PGO | 56.4 | GPU 96-97% busy |
 | 720p, Unlimited, `bench.sh cpu` (2026-12-09 evening build) | 78.4 (79.2 / 77.6) | CPU: main thread |
-| 4K max, Unlimited, `bench.sh 4k` | ~47-54 (noisy) | GPU 92-98% busy |
+| 4K max, Unlimited, `bench.sh 4k` (after 2.1/2.2/2.4) | 59.9 (60.4 / 59.3) | GPU 93-99% busy |
 
 GPU setting costs at 4K (ablation, measured before the rescale fix):
 MSAA ~10%, 16x aniso ~5%, 4096 vs 2048 shadows ~5%, FXAA ~0.
@@ -140,6 +140,10 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
 9. 2026-12-09 TODO 2.1: per-pass GPU breakdown (encoder labels,
    `gpu_passes.py`); MSAA copies stay "synced" after a flush, removing a
    full 4K import per frame (fragment 14.1 -> 13.1 ms/frame).
+10. 2026-12-09 TODO 2.2/2.4: memoryless depth for passes that do not use
+   depth; early command-buffer cuts moved to resolve boundaries; cube
+   snapshots hoisted out of the scene pass. Fragment 13.1 -> 11.4 ms/frame,
+   `bench.sh 4k` ~60 FPS.
 
 ## Known facts worth not rediscovering
 

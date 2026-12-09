@@ -6,6 +6,7 @@ samples and load/store actions), attach `xcrun xctrace record --template
 'Metal System Trace' --attach PID --time-limit 3s --output X.trace`, then:
 
     python3 tools/perf/gpu_passes.py X.trace [--top 25]
+    python3 tools/perf/gpu_passes.py X.trace --sequence   # one frame, in order
 
 Prints, per encoder label and GPU channel (Vertex / Fragment / Compute), the
 GPU milliseconds per frame and encoders per frame. Channels overlap in time,
@@ -52,17 +53,23 @@ def main():
     p.add_argument('trace', type=pathlib.Path)
     p.add_argument('--process', default='MotorStormRecomp')
     p.add_argument('--top', type=int, default=25)
+    p.add_argument('--sequence', action='store_true',
+                   help='encoders of the middle frame in submission order, with GPU us')
     a = p.parse_args()
 
-    labels = {}
+    labels, order = {}, collections.defaultdict(list)
     for cols, v in rows(export(a.trace, 'metal-application-encoders-list')):
         r = dict(zip(cols, v))
-        labels[r['encoder-id'][0]] = r['encoder-label'][1] or r['encoder-label'][0] or '(unlabeled)'
+        label = r['encoder-label'][1] or r['encoder-label'][0] or '(unlabeled)'
+        labels[r['encoder-id'][0]] = label
+        if (r['process'][1] or '').startswith(a.process):
+            order[r['frame-number'][0]].append(r['encoder-id'][0])
 
     time = collections.Counter()
     count = collections.Counter()
     frames = set()
     channel_time = collections.Counter()
+    per_encoder = collections.Counter()
     for cols, v in rows(export(a.trace, 'metal-gpu-intervals')):
         r = dict(zip(cols, v))
         process = r.get('process', (None, None))[1] or ''
@@ -74,8 +81,15 @@ def main():
         time[label, channel] += ns
         count[label, channel] += 1
         channel_time[channel] += ns
+        per_encoder[r['encoder-id'][0]] += ns
         frames.add(r['frame-number'][0])
 
+    if a.sequence:
+        frame = sorted(order, key=int)[len(order) // 2]
+        print(f'frame {frame}: {len(order[frame])} encoders; GPU us (vertex+fragment+compute)')
+        for e in order[frame]:
+            print(f'{per_encoder[e] / 1e3:8.0f}  {labels[e]}')
+        return
     n = max(len(frames), 1)
     print(f'{n} frames; GPU ms/frame by channel: '
           + ', '.join(f'{c} {t / n / 1e6:.2f}' for c, t in channel_time.most_common()))

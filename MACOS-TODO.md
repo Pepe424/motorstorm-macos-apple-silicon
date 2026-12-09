@@ -40,6 +40,10 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   overdraw per pass: run with `MTL_CAPTURE_ENABLED=1
   PS3RECOMP_METAL_GPU_TRACE=~/Developer/motorstorm-work/traces/gpu/race.gputrace
   PS3RECOMP_METAL_GPU_TRACE_AFTER=150`, then open the file in Xcode.
+- [ ] M7 (2.2, 2.4) 4K with MSAA: bloom/glow, heat haze, car reflections
+  (cube map) and the HUD look as before. Switches if something is off:
+  `RSX_METAL_DEPTH_DUMMY=0`, `RSX_METAL_HOIST_SNAPSHOTS=0`,
+  `RSX_METAL_EARLY_ANYWHERE=1`; report which one fixes it.
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -154,7 +158,12 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
 - [ ] 2.10 (from 2.1) Skip a depth resolve (4 per frame, ~1.1 ms) when the
   depth was not written since the last resolve to the same destination.
   Needs per-draw depth/stencil write state in the records. L/M.
-- [ ] 2.2 Depth/stencil `storeAction = DontCare` when the surface is not read
+- [x] 2.2 Done in part (2026-12-09): passes whose draws neither test depth
+  nor use stencil (post, bloom, final composite, shadow mip chain) get a
+  memoryless dummy depth (`eng_depth_dummy`, off: `RSX_METAL_DEPTH_DUMMY=0`);
+  the real surface is untouched. Left: DontCare store for depth that is
+  cleared before its next read (needs look-ahead across command buffers).
+  Original plan: Depth/stencil `storeAction = DontCare` when the surface is not read
   before its next clear; memoryless depth/stencil when used inside one pass
   only. Today every pass stores both.
   Files: `rsx_metal_backend.m` (render-pass setup ~2600-2645, ~4905-4920,
@@ -168,7 +177,16 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   resolve); map which surfaces qualify.
   Files: `vendor/libs/video/rsx_metal_msaa.h`, `eng_msaa_texture` (~4820).
   Depends on 2.1. 0 to +5% (est.), M/H. Verify: pixel diff, bench 4k.
-- [ ] 2.4 Merge consecutive render-pass encoders with the same targets and no
+- [x] 2.4 Done (2026-12-09): early submissions (`RSX_METAL_EARLY_RECORDS=512`
+  in `port/macos-launch.json`) now cut only after a resolve / colour snapshot
+  (cap 4x; old: `RSX_METAL_EARLY_ANYWHERE=1`), and a cube snapshot inside a
+  same-target draw run is moved ahead of it (`eng_hoist_snapshots`, off:
+  `RSX_METAL_HOIST_SNAPSHOTS=0`). Main MSAA scene 4 -> 2 passes per frame
+  with 2 RTs. With 2.2: fragment 13.07 -> 11.44 ms/frame; `bench.sh 4k`
+  58.0 -> 59.9 avg (2 runs each; cpu 76.7 -> 77.1, no regression). The
+  remaining splits are real dependencies (depth resolves, MSAA -> packed
+  transfers: 2.9, 2.10).
+  Original plan: Merge consecutive render-pass encoders with the same targets and no
   load in between; audit the 19 `endEncoding` sites.
   Files: `rsx_metal_backend.m`. Depends on 2.1. +2-5% (est.), M/M.
   Verify: encoder count per frame (capture), pixel diff, bench 4k.
