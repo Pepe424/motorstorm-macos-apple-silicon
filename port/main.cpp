@@ -501,6 +501,9 @@ static bool alloc_guest_vm(void)
  * Setting that interval keeps the guest vblank at its real rate, so anything
  * timed in vblanks keeps real-time speed, unlike raising MOTORSTORM_VBLANK_HZ. */
 static uint32_t frame_vblanks = 0;
+/* Flip count at the last race-lobby update (motorstorm_frame_ticks), +1; 0 = none yet. */
+static std::atomic<unsigned> race_flip{0};
+static uint32_t paced_frame_vblanks();
 
 static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
                                  uint64_t a2, uint64_t a3, uint64_t a4,
@@ -509,7 +512,7 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
     if (frame_vblanks && __builtin_bswap32(*(uint32_t*)(vm_base + opd)) == 0x0087EF88) {
         const uint32_t toc = __builtin_bswap32(*(uint32_t*)(vm_base + opd + 4));
         uint32_t* interval = (uint32_t*)(vm_base + __builtin_bswap32(*(uint32_t*)(vm_base + toc + 0x7F44)));
-        *interval = __builtin_bswap32(frame_vblanks);
+        *interval = __builtin_bswap32(paced_frame_vblanks());
     }
     ppu_guest_call(opd, a0, a1, a2, a3, a4, a5, a6, a7);
 }
@@ -573,6 +576,7 @@ extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
  * below 30 FPS it counts every frame, as the original game does. */
 extern "C" uint32_t motorstorm_frame_ticks(void)
 {
+    race_flip.store(cellGcm_flip_request_count() + 1, std::memory_order_relaxed);
     static std::atomic<int64_t> acc{0};
     const int64_t tick_us = 1000000 / 30;
     const int64_t real_us = frame_real_us.load(std::memory_order_relaxed);
@@ -585,6 +589,26 @@ extern "C" uint32_t motorstorm_frame_ticks(void)
     next = next - tick_us < tick_us ? next - tick_us : tick_us;
     acc.store(next, std::memory_order_relaxed);
     return 1;
+}
+
+/* Menus and vehicle selection advance once per frame, so a lifted cap
+ * (Unlimited) sped them up; races are rescaled to real time above. Outside a
+ * race keep frames to 1/60 s (the 60 FPS mode's pace); a race, meaning the
+ * lobby updated within the last 2 flips, uses the configured interval.
+ * MOTORSTORM_MENU_PACE=0 disables. */
+static uint32_t paced_frame_vblanks()
+{
+    static const bool on = [] { const char* e = getenv("MOTORSTORM_MENU_PACE"); return !e || atoi(e) != 0; }();
+    const int64_t period = vblank_period_ns.load(std::memory_order_relaxed);
+    const uint32_t menu = period > 0 ? (uint32_t)(1e9 / 60.0 / (double)period + 0.5) : 0;
+    if (!on || menu <= frame_vblanks) return frame_vblanks;
+    const unsigned mark = race_flip.load(std::memory_order_relaxed);
+    const bool racing = mark && cellGcm_flip_request_count() + 1 - mark <= 2;
+    static std::atomic<int> logged{-1};
+    if (logged.exchange(racing, std::memory_order_relaxed) != (int)racing)
+        fprintf(stderr, "[pace] %s: %u vblanks per frame\n", racing ? "race" : "menu",
+                racing ? frame_vblanks : menu);
+    return racing ? frame_vblanks : menu;
 }
 
 static uint32_t guest_entry;
@@ -650,9 +674,13 @@ extern "C" int motorstorm_main(int argc, char** argv)
         double saved_hz = 119.88;
         rsx_metal_macos_saved_fps_cap(&saved_hz);
         vblank_period_ns.store((int64_t)(1e9 / saved_hz), std::memory_order_relaxed);
-        if (!getenv("MOTORSTORM_FRAME_VBLANKS")) frame_vblanks = 2;
 #endif
     }
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    /* Also with MOTORSTORM_VBLANK_HZ set: at 0, motorstorm_fixed_delta skips the
+     * real-time rescale and game speed follows the frame rate. */
+    if (!getenv("MOTORSTORM_FRAME_VBLANKS")) frame_vblanks = 2;
+#endif
     if (const char* e = getenv("MOTORSTORM_FRAME_VBLANKS"); e && atoi(e) >= 1)
         frame_vblanks = (uint32_t)atoi(e);
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
