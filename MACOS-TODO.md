@@ -41,7 +41,9 @@ Existing pattern to extend (`vendor/libs/video/rsx_metal_backend.m`):
 env var wins over the saved value (`*_from_env`), macOS menu-bar submenus;
 pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
 
-- [ ] 1.1 One settings table (key, env name, parser, default, allowed values,
+- [x] 1.1 Resolver done (`rsx_metal_settings_resolve`, unit-tested); menus stay
+  hand-written until new options land (no conflicts among today's options).
+  One settings table (key, env name, parser, default, allowed values,
   capability check, restart-required flag) and one resolver
   `rsx_metal_settings_resolve()`: env, then saved, then default; then the
   compatibility matrix below; one log line per adjusted option. Move the
@@ -51,13 +53,15 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   `rsx_metal_display_layout.h`. Depends on 0.1. No FPS change, M/L.
   Verify: unit test of the resolver in `vendor/libs/video/tests/`; existing
   saved prefs still load; env overrides still win.
-- [ ] 1.2 Capability probe at start: macOS version,
+- [x] 1.2 Done; this Mac (macOS 15.8): MetalFX spatial=1 temporal=1, frame
+  interpolation=0, 10-bit=1. Capability probe at start: macOS version,
   `MTLFXSpatialScalerDescriptor supportsDevice:`, temporal scaler support,
   frame interpolator support (macOS 26), 10-bit / extended-range drawable.
   Env switches to force-disable each for testing.
   Files: `rsx_metal_backend.m`. Depends on 1.1. L/L.
   Verify: start log; forced-disable falls back cleanly.
-- [ ] 1.3 Compatibility matrix and fallbacks (table at the end of this file)
+- [x] 1.3 Done; tests in port/tests/test_macos_display_layout.c
+  (`sh tools/test_macos_display_layout.sh`). Compatibility matrix and fallbacks (table at the end of this file)
   in the resolver. Depends on 1.1, 1.2. L/M.
   Verify: one unit test per matrix row.
 - [x] 1.4 (already present: resolution, MSAA, shadows say "Restart Required";

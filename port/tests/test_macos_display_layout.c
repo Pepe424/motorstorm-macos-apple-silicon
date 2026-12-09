@@ -156,12 +156,103 @@ static void test_startup_window_size(void)
     }
 }
 
+
+static int notes;
+static void count_note(const char* line) { (void)line; notes++; }
+
+static RsxMetalSettings base_settings(void)
+{
+    RsxMetalSettings s;
+    memset(&s, 0, sizeof s);
+    s.res_scale = 2.0f; s.output_scale = 3.0f; s.fps_cap = RSX_FPS_CAP_60;
+    s.aniso = 16; s.shadow_scale = 4; s.lod_bias_auto = 1;
+    return s;
+}
+
+static void test_settings_resolver(void)
+{
+    const RsxMetalCaps none = {0, 0, 0, 0, 0, 0};
+    const RsxMetalCaps all = {1, 1, 1, 1, 1, 1};
+    RsxMetalSettings s;
+
+    // Today's options never conflict: nothing changes, nothing is logged.
+    s = base_settings(); s.native_msaa = 1; s.fxaa = 1; s.sharpen_milli = 300;
+    notes = 0;
+    assert(rsx_metal_settings_resolve(&s, &none, count_note) == 0 && notes == 0);
+    assert(s.native_msaa == 1 && s.fxaa == 1 && s.lod_bias == 0.0f);
+
+    // Anisotropic filtering clamps to 1-16.
+    s = base_settings(); s.aniso = 32;
+    assert(rsx_metal_settings_resolve(&s, &all, NULL) == RSX_ADJ_ANISO && s.aniso == 16);
+    s = base_settings(); s.aniso = 0;
+    assert(rsx_metal_settings_resolve(&s, &all, NULL) == RSX_ADJ_ANISO && s.aniso == 1);
+
+    // Spatial: unsupported falls back to Off; supported keeps MSAA/FXAA and biases mips.
+    s = base_settings(); s.upscaler = RSX_UPSCALER_SPATIAL;
+    assert(rsx_metal_settings_resolve(&s, &none, NULL) == RSX_ADJ_UPSCALER);
+    assert(s.upscaler == RSX_UPSCALER_OFF && s.lod_bias == 0.0f);
+    s = base_settings(); s.upscaler = RSX_UPSCALER_SPATIAL; s.native_msaa = 1; s.fxaa = 1;
+    assert(rsx_metal_settings_resolve(&s, &all, NULL) == RSX_ADJ_LOD_BIAS);
+    assert(s.native_msaa == 1 && s.fxaa == 1);
+    assert(fabsf(s.lod_bias - log2f(2.0f / 3.0f)) < 1e-5f);   // 1440p -> 4K: -0.585
+
+    // Temporal without motion vectors: Spatial if supported, else Off.
+    RsxMetalCaps no_inputs = all; no_inputs.temporal_inputs = 0;
+    s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL;
+    rsx_metal_settings_resolve(&s, &no_inputs, NULL);
+    assert(s.upscaler == RSX_UPSCALER_SPATIAL);
+    RsxMetalCaps no_metalfx = none;
+    s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL;
+    rsx_metal_settings_resolve(&s, &no_metalfx, NULL);
+    assert(s.upscaler == RSX_UPSCALER_OFF);
+
+    // Temporal on: MSAA, FXAA and SMAA go off; Spatial keeps them.
+    s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL; s.native_msaa = 1; s.fxaa = 1; s.smaa = 1;
+    unsigned changed = rsx_metal_settings_resolve(&s, &all, NULL);
+    assert(changed & RSX_ADJ_NATIVE_MSAA && changed & RSX_ADJ_FXAA && changed & RSX_ADJ_SMAA);
+    assert(!s.native_msaa && !s.fxaa && !s.smaa && s.upscaler == RSX_UPSCALER_TEMPORAL);
+
+    // FXAA and SMAA are mutually exclusive; SMAA wins.
+    s = base_settings(); s.fxaa = 1; s.smaa = 1;
+    assert(rsx_metal_settings_resolve(&s, &all, NULL) == RSX_ADJ_FXAA && s.smaa && !s.fxaa);
+
+    // Frame interpolation needs support, the HUD split, and a cap above 30.
+    s = base_settings(); s.frame_interp = 1;
+    assert(rsx_metal_settings_resolve(&s, &all, NULL) == 0 && s.frame_interp);
+    RsxMetalCaps no_split = all; no_split.hud_split = 0;
+    s = base_settings(); s.frame_interp = 1;
+    assert(rsx_metal_settings_resolve(&s, &no_split, NULL) == RSX_ADJ_FRAME_INTERP && !s.frame_interp);
+    s = base_settings(); s.frame_interp = 1;
+    assert(rsx_metal_settings_resolve(&s, &none, NULL) == RSX_ADJ_FRAME_INTERP && !s.frame_interp);
+    s = base_settings(); s.frame_interp = 1; s.fps_cap = RSX_FPS_CAP_30;
+    assert(rsx_metal_settings_resolve(&s, &all, NULL) == RSX_ADJ_FRAME_INTERP && !s.frame_interp);
+
+    // 10-bit falls back to 8-bit when the drawable format is unsupported.
+    s = base_settings(); s.ten_bit = 1;
+    assert(rsx_metal_settings_resolve(&s, &none, NULL) == RSX_ADJ_TEN_BIT && !s.ten_bit);
+    s = base_settings(); s.ten_bit = 1;
+    assert(rsx_metal_settings_resolve(&s, &all, NULL) == 0 && s.ten_bit);
+
+    // A manual LOD bias is kept; no upscale (render >= output) gives no auto bias.
+    s = base_settings(); s.upscaler = RSX_UPSCALER_SPATIAL; s.lod_bias_auto = 0; s.lod_bias = -0.25f;
+    rsx_metal_settings_resolve(&s, &all, NULL);
+    assert(s.lod_bias == -0.25f);
+    s = base_settings(); s.upscaler = RSX_UPSCALER_SPATIAL; s.res_scale = 3.0f;
+    assert(rsx_metal_settings_resolve(&s, &all, NULL) == 0 && s.lod_bias == 0.0f);
+
+    // Resolving twice changes nothing more (idempotent).
+    s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL; s.native_msaa = 1; s.frame_interp = 1;
+    rsx_metal_settings_resolve(&s, &no_inputs, NULL);
+    assert(rsx_metal_settings_resolve(&s, &no_inputs, NULL) == 0);
+}
+
 int main(void)
 {
     test_resolution_presets();
     test_graphics_quality_options();
     test_aspect_fit_viewport();
     test_startup_window_size();
-    puts("macos display layout: presets (incl QHD), graphics options, env override, 16:9 letterbox/pillarbox, and startup window sizing PASS");
+    test_settings_resolver();
+    puts("macos display layout: presets (incl QHD), graphics options, env override, 16:9 letterbox/pillarbox, startup window sizing, and the settings compatibility matrix PASS");
     return 0;
 }
