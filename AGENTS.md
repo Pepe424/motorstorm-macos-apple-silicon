@@ -126,6 +126,10 @@ One repo, fixed paths, so every agent works in the same space.
 - Update `MACOS-SUMMARY.md` whenever paths, numbers, the current binary or
   the branch history change.
 - Long measurement logs go to `MACOS-PERF-BACKLOG.md`.
+- Anything only the user can verify (play feel, visuals, Xcode UI) goes into
+  "Manual tests pending (user)" in `MACOS-TODO.md`. Move it into
+  `MACOS-SUMMARY.md` only after the user reports it passes.
+- Update both docs as work progresses, not only at the end of a task.
 
 ## 9. Validation when changing the boundary or macOS build
 

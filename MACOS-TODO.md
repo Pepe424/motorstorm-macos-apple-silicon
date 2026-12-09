@@ -13,6 +13,28 @@ Standard verification unless stated otherwise:
 - Correctness: a race to the HUD, menus, an overboost wreck, Quit Race, and a
   second race; frame dumps compared by pixel diff where rendering is touched.
 
+## Manual tests pending (user)
+
+Things only the user can check: play feel, visuals, Xcode UI. An item stays
+here, with its TODO number, until the user reports it passes; then move the
+result into `MACOS-SUMMARY.md` (History) and delete it here. A failure goes
+back into its phase as an open item.
+
+Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.command`
+(runs `build/game/MotorStormRecomp`).
+
+- [ ] M1 (4.4, 4.5) Native copy + NEON vperm, in `build/game` since
+  2026-12-09. Expect no visible change: race to the HUD, menus, an overboost
+  wreck (fire), Quit Race, a second race. Look for wrong textures, broken
+  particles, crashes.
+- [ ] M2 (`0f9a7a1`) Menus and vehicle select at Unlimited: speed should match
+  60 FPS (menus are paced); races still run at full frame rate.
+- [ ] M3 (`frame_vblanks` default 2 on macOS) Race speed at Unlimited
+  (`MOTORSTORM_VBLANK_HZ=240`): countdown and lap times in real seconds, same
+  as at 60 FPS.
+- [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
+  filtering and FXAA from the menu bar still take effect after restart.
+
 ## Phase 0: hygiene and baseline (first thing)
 
 - [x] 0.1 Commit `PS3RECOMP_METAL_WINDOW` and always_inline memory accessors
