@@ -44,6 +44,11 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   (cube map) and the HUD look as before. Switches if something is off:
   `RSX_METAL_DEPTH_DUMMY=0`, `RSX_METAL_HOIST_SNAPSHOTS=0`,
   `RSX_METAL_EARLY_ANYWHERE=1`; report which one fixes it.
+- [ ] M8 (2.9, 2.10) 4K with MSAA: soft particles / dust and smoke edges
+  against geometry (they read depth), exposure changes entering shade
+  (auto-exposure readback), menus and pause screen after a race. Switches:
+  `RSX_METAL_MSAA_DIRECT=0`; `RSX_METAL_MSAA_KEEP=0` (also restores the
+  flush at present).
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -148,16 +153,35 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   6. Encoders and clears per frame.
   7. Ten most expensive shaders.
   Write the findings into `MACOS-PERF-BACKLOG.md`. Depends on 0.4. L/L.
-- [ ] 2.9 (from 2.1) Remove the remaining MSAA -> packed transfers (5.7 per
+- [x] 2.9 Done for everything except game shaders (2026-12-10): MSAA ->
+  packed transfers 5.7 -> 1 per frame. (a) Present syncs only the display
+  surface and async readbacks instead of flushing every live target (synchronous
+  boundaries still flush all). (b) Our own depth and rg16/b8 colour resolves
+  read a live MSAA target in place (`eng_depth_ms_fs`, `eng_color_*_ms`; off:
+  `RSX_METAL_MSAA_DIRECT=0`); GPU test `tools/test_metal_depth_ms_resolve.sh`
+  checks them bit-exact against the packed path. With 2.10: fragment 11.44 ->
+  10.66 ms/frame, `bench.sh 4k` 59.9 -> 63.9 (direct reads alone +1.3 FPS),
+  cpu 77.7.
+- [ ] 2.9b The last transfer (~0.46 ms/frame at 4K): the game's composite
+  shader samples scene colour (#18) before the 1x 4K pass. Needs the shader
+  translator to read `texture2d_ms` with manual filtering across the packed
+  pair for that binding (pipeline variant per MSAA-bound slot). ~3% for a
+  large, risky change: do after Phase 3 unless 4K 60 needs it.
+  Original 2.9 text: Remove the remaining MSAA -> packed transfers (5.7 per
   frame, ~2.6 ms at 4K): game shaders sample the packed 2x1 layout, so a
   texture read of the scene forces a full transfer. Sample the MSAA texture
   directly (`texture2d_ms`, manual filtering across the packed pair) in the
   shader translator when the bound texture has a live MSAA twin.
   Files: shader translator (`vendor/libs/video/`), `eng_msaa_sync_to_packed`
   callers. +10-15% at 4K (est.), H/H. Verify: pixel diff, bench 4k, trace.
-- [ ] 2.10 (from 2.1) Skip a depth resolve (4 per frame, ~1.1 ms) when the
-  depth was not written since the last resolve to the same destination.
-  Needs per-draw depth/stencil write state in the records. L/M.
+- [x] 2.10 Re-scoped and done (2026-12-10): skipping a resolve of unchanged
+  depth never applies here (per frame the scene depth goes clear, Z, Z, S, Z,
+  S with a depth write between every resolve: 0 of 31200 reusable), so the
+  saving came from (a) passes that only test depth no longer marking its MSAA
+  copy live (per-pipeline `writes_ds`), and (b) resolves reading MSAA depth in
+  place (2.9 b), which removed their transfers.
+  Note: `tools/test_metal_bias.sh` fails to compile (older than this work:
+  calls `eng_encode_draw` with 3 arguments, it takes 4); fix when touching it.
 - [x] 2.2 Done in part (2026-12-09): passes whose draws neither test depth
   nor use stencil (post, bloom, final composite, shadow mip chain) get a
   memoryless dummy depth (`eng_depth_dummy`, off: `RSX_METAL_DEPTH_DUMMY=0`);

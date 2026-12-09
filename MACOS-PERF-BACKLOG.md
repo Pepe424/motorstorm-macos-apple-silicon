@@ -309,3 +309,14 @@ the snapshot and memoryless depth for passes without depth use: main scene
 2 passes with 2 RTs per frame, fragment 11.44 ms/frame (from 14.11 at the
 start of 2.1). `bench.sh 4k`: all on 60.4 / 59.3; hoist off 57.5 / 60.7;
 cut + dummy off 58.6 / 57.4; cpu 77.1 vs 76.7.
+
+### 2.9 / 2.10 (2026-12-10)
+
+Transfers tagged by handle (`MSAA to RSX samples #N` with labels on): #198
+for our rg16 resolve, #18 for the game's composite shader, #7 and #8 flushed
+at present although nothing read them. Depth resolves: shadow map (1x) plus
+three of the MSAA scene depth, with a depth write before each (sequence per
+frame on depth #8: clear, Z, Z, S, Z, S), so resolve reuse never applies.
+After present-targeted sync and in-place MSAA reads: 1 transfer per frame,
+fragment 10.66 ms/frame. `bench.sh 4k`: all 63.7 / 64.0, MSAA_DIRECT=0
+62.6 / 62.5; cpu 77.7.
