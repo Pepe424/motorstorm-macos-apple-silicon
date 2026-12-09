@@ -1,8 +1,8 @@
 # MotorStorm: rules for every AI agent
 
 This is the one rules file for all agents (Claude Code, Codex, Antigravity,
-Gemini, Cursor). `CLAUDE.md` and `GEMINI.md` are symlinks to it and
-`.cursor/rules/platform-isolation.mdc` points here. Change rules only here.
+Gemini). `CLAUDE.md` and `GEMINI.md` are symlinks to it. Change rules only
+here.
 User instructions in the conversation override this file.
 
 ## 1. Read first
@@ -11,7 +11,8 @@ User instructions in the conversation override this file.
    benchmark commands.
 2. `MACOS-TODO.md`: the plan. Every item is mandatory; work in its execution
    order unless the user says otherwise.
-3. `README.md` platform/build sections before changing code or Xcode settings.
+3. `README.md` (macOS build and run); `docs/UPSTREAM-README.md` (Xcode app
+   and iOS) before changing code or Xcode settings.
 
 ## 2. Workspace layout
 
