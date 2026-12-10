@@ -92,6 +92,14 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   shows as blocks at 4K. Fix: scale that buffer with the render scale too
   (`eng_scales` decides which guest sizes scale), or a depth-aware
   (bilateral) upsample in its composite.
+  Tried 2026-12-10: an extra scale (2x, 4x) for every quarter-size RGBA8
+  colour/depth target (pass dump: pass 159 = depth downsample + 7 soft
+  particle draws into 320x180, pass 160 packs colour + low-res depth for
+  the composite's t4) made the dust disappear entirely and shifted colours
+  (two other 320x180 RGBA8 buffers feed the composite's t5 / exposure).
+  Something addresses those surfaces in guest texels. Next: read the
+  pass 159/160 and composite shaders (RSX_ENGINE_SHADER_DUMP) and scale only
+  0x02A59400 / its zeta / 0x02AC9C00, or do a depth-aware upsample instead.
 
 ## Phase 0: hygiene and baseline (first thing)
 
@@ -269,6 +277,16 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   (drawn after the split). Options: a sharper magnification filter for
   guest-texture draws on the display surface (bicubic / Catmull-Rom or a
   smart upscale of the UI atlases once, cached), or replacement textures.
+  Facts (pass dump 2026-12-10): HUD draws after the composite sample guest
+  DXT5 atlases (1024x128 text, 256x128, 2048x2048 elements) authored for
+  720p, magnified 3x at 4K. Shaders go HLSL -> SPIR-V -> MSL
+  (`rsx_shader_msl.cpp`); a pipeline does not know it draws HUD. Options:
+  (a) pre-upscale each guest texture first used after the HUD split (2-3x,
+  cached per handle; bicubic + alpha contrast, or MetalFX on RGB) and bind
+  that instead - no shader change, memory cost for the 2048^2 atlas;
+  (b) HUD pipeline variants with a sharper sampling function (sharp-bilinear
+  or Catmull-Rom) compiled on first use after the split; (c) replacement
+  textures. Text can only get as sharp as its 720p source without (c).
   Original plan: HUD / 2D draws: sharper filtering for UI textures at high render
   scales (the HUD is 720p art drawn into the scaled backbuffer).
   Files: `rsx_draw_engine.c`, `rsx_metal_backend.m`. Depends on 3.1.
