@@ -9,6 +9,6 @@ out=${PERF_OUT:-$HOME/Developer/motorstorm-work/bench}; mkdir -p $out; cd $out; 
 if [[ $mode == 4k ]]; then s=(--res-scale 3 --extra-env RSX_METAL_NATIVE_MSAA=1 --extra-env PS3_SHADOW_SCALE=4 --extra-env PS3_ANISO=16 --extra-env PS3_AA=1)
 else s=(--res-scale 1 --extra-env RSX_METAL_NATIVE_MSAA=0 --extra-env PS3_SHADOW_SCALE=1 --extra-env PS3_ANISO=1 --extra-env PS3_AA=0); fi
 ex=(); for kv in "$@"; do ex+=(--extra-env $kv); done
-python3 $here/run_race.py --out b-$n --binary $bin --duration 20 --start-after 140 $s --extra-env PS3RECOMP_METAL_WINDOW=1280x720 --extra-env MOTORSTORM_VBLANK_HZ=240 --extra-env PS3RECOMP_METAL_GPU_TIME=1 --extra-env PS3RECOMP_METAL_BACKGROUND=${BENCH_WINDOW:-min} $ex 2>&1 | tail -1
+python3 $here/run_race.py --out b-$n --binary $bin --duration 20 --start-after 140 $s --extra-env PS3RECOMP_METAL_WINDOW=1280x720 --extra-env MOTORSTORM_VBLANK_HZ=240 --extra-env PS3RECOMP_METAL_GPU_TIME=1 --extra-env PS3RECOMP_METAL_BACKGROUND=${BENCH_WINDOW:-min} --extra-env PS3_VSYNC=0 $ex 2>&1 | tail -1
 pkill -x MotorStormRecomp
 echo "  gpu busy: $(grep 'gpu time' b-$n/native.log | tail -8 | sed 's/.*busy=\([0-9]*\)%.*/\1/' | tr '\n' ' ')"

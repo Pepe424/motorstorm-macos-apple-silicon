@@ -62,6 +62,8 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   with `RSX_METAL_FINE_NOISE=0` and describe where the noise is.
 - [ ] M12 (2.7) HUD/menu text with View > Sharper HUD Text on vs off; look
   for halos or broken HUD elements (needle, map, boost bar).
+- [ ] M13 (B3) Unlimited cap with View > VSync on: no tearing; FPS up to the
+  display refresh. With VSync off tearing returns (expected).
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -78,7 +80,13 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   car (user report, 2026-12-10). The game's own draw distance / LOD; with
   4K output it is more visible. Belongs to 2.8 (find the LOD distance
   constants or the per-object distance cull in PPU/SPU code).
-- [ ] B3 Tearing at the Unlimited cap (user report): parts of the image
+- [x] B3 Done (2026-12-10): the user's play log ran the Unlimited cap
+  throughout (~60 FPS, vsync off), so "tearing at 60" was the frame rate,
+  not the 60 cap. View > "VSync (No Tearing)" (default on, live,
+  `GraphicsVSync`, env `PS3_VSYNC`) keeps displaySync on at Unlimited too:
+  no tearing, FPS stops at the display refresh (120 Hz built-in screen).
+  `bench.sh` passes `PS3_VSYNC=0`.
+  Old notes: Tearing at the Unlimited cap (user report): parts of the image
   update at different times. Unlimited turns vsync off by design
   (`displaySyncEnabled = NO`). Options: a vsync'd "Unlimited" that keeps
   game speed and renders as fast as possible but presents the newest frame
