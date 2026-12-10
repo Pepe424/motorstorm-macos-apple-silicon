@@ -14,6 +14,16 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
   deferred by the user. Research is in `MACOS-PERF-BACKLOG.md`.
 - B6 (boost feels faster): measured, game time tracks real time in boost;
   waits for the user's M15 (details in the TODO).
+- B7 (audio distortion) runs in parallel in
+  `~/Developer/motorstorm-worktrees/audio`, branch `macos/audio` (repo and
+  runtime), created from `627ca2b` / runtime `02ce218e` with copies of
+  `port/recompiled`, `port/spu`, `gamedata` and `build/ocr_frame`; no build
+  yet. First step there: `BUILD_DIR=build/pgo
+  PGO_PROFILE=~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata
+  sh tools/build_macos_1080p60.sh`, then `codesign --force --sign -
+  build/pgo/MotorStormRecomp`. `macos/audio` stays local (only `macos/dev` is
+  pushed to `fork`).
+  Rules for parallel sessions: `AGENTS.md` §2 and §6.
 - Check `uptime` before benchmarking (load average below 12). The B2 runs
   started at 3.95–11.97. Earlier HUD/noise/VSync changes lack isolated FPS
   measurements.

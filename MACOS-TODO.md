@@ -152,7 +152,9 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   opponents' catch-up AI. Close after M15; if the user still sees it,
   record a video with a stopwatch and compare at 60 vs Unlimited.
 - [ ] B7 Audio too loud and distorted, "like a hi-fi turned up too far"
-  (user report, 2026-12-10). Likely cause (code read, not yet measured):
+  (user report, 2026-12-10). Work it in `~/Developer/motorstorm-worktrees/audio`
+  (branch `macos/audio`; see MACOS-SUMMARY Handoff). Likely cause (code
+  read, not yet measured):
   `vendor/ps3recomp/libs/audio/cellAudio.c` `audio_mix_one_block()` sums
   every port into `s_mix_buffer` as float with no gain stage and no clamp
   (comment at the end: "preserve floating-point headroom"), and macOS plays

@@ -29,6 +29,14 @@ One repo, fixed paths, so every agent works in the same space.
   reboot); use `~/Developer/motorstorm-work`.
 - Need a parallel experiment? `git worktree add ~/Developer/motorstorm-worktrees/<name> -b <topic> macos/dev`,
   merge back into `macos/dev`, then remove the worktree.
+- Parallel sessions (user-approved, one per worktree): `macos` (branch
+  `macos/dev`) and `audio` (branch `macos/audio`, task B7). Each session
+  writes only in its own worktree and its own `vendor/ps3recomp` branch,
+  builds into its own `build/`, and edits only its own TODO items in
+  `MACOS-TODO.md` / `MACOS-SUMMARY.md` (fewer merge conflicts). Merge
+  `macos/audio` into `macos/dev` when B7 is done (runtime branch first, then
+  regenerate `patches/ps3recomp-local.patch` on `macos/dev`), then remove
+  the `audio` worktree (`git worktree remove`, both repos).
 
 ## 3. Platform boundary (macOS / iOS)
 
@@ -102,7 +110,10 @@ One repo, fixed paths, so every agent works in the same space.
 - Run the game only through `tools/perf/` or `tools/play-1080p60.command`;
   automated runs always with `PS3_MUTE=1` (the runners set it).
 - Never leave `MotorStormRecomp` running: `pkill -x MotorStormRecomp` after
-  every test.
+  every test. With parallel sessions: start the game only when
+  `pgrep -x MotorStormRecomp` is empty (another session's run or benchmark
+  is in progress otherwise; wait with one blocking call), and stop only your
+  own process.
 - Standard benchmarks: `tools/perf/bench.sh <name> 4k` (1280x720 window, 4K
   render, all GPU settings, Unlimited) and `tools/perf/bench.sh <name> cpu`.
   Two runs each, same race point, idle machine (`uptime`; never right after a
@@ -119,8 +130,8 @@ Every agent turn re-sends the whole conversation, so waiting and images
 dominate cost (a 2026-12-10 Codex session: 65M input tokens for 71K output,
 mostly 45 s sleep polls and 30 screenshots kept in a 325K context).
 
-- Start in `~/Developer/motorstorm-worktrees/macos` (the main checkout has a
-  different AGENTS.md). One session per TODO item; start a new session or
+- Start in `~/Developer/motorstorm-worktrees/macos` or the worktree your task
+  names (the main checkout has a different AGENTS.md). One session per TODO item; start a new session or
   compact when the context passes ~150K tokens. Before ending a session,
   leave the state in `MACOS-TODO.md` / `MACOS-SUMMARY.md` so the next one
   needs no history.
