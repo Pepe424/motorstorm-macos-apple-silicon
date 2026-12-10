@@ -29,14 +29,13 @@ One repo, fixed paths, so every agent works in the same space.
   reboot); use `~/Developer/motorstorm-work`.
 - Need a parallel experiment? `git worktree add ~/Developer/motorstorm-worktrees/<name> -b <topic> macos/dev`,
   merge back into `macos/dev`, then remove the worktree.
-- Parallel sessions (user-approved, one per worktree): `macos` (branch
-  `macos/dev`) and `audio` (branch `macos/audio`, task B7). Each session
-  writes only in its own worktree and its own `vendor/ps3recomp` branch,
-  builds into its own `build/`, and edits only its own TODO items in
-  `MACOS-TODO.md` / `MACOS-SUMMARY.md` (fewer merge conflicts). Merge
-  `macos/audio` into `macos/dev` when B7 is done (runtime branch first, then
-  regenerate `patches/ps3recomp-local.patch` on `macos/dev`), then remove
-  the `audio` worktree (`git worktree remove`, both repos).
+- Parallel sessions (only when the user asks; one per worktree): each
+  session writes only in its own worktree and its own `vendor/ps3recomp`
+  branch, builds into its own `build/` (copy `port/recompiled`, `port/spu`,
+  `gamedata`, `build/ocr_frame` with `cp -c`; link `game`), and edits only
+  its own TODO items. When done: fast-forward the runtime branch, then the
+  repo branch into `macos/dev`, regenerate the patch
+  (`tools/export_runtime_patch.py`), remove the worktree in both repos.
 
 ## 3. Platform boundary (macOS / iOS)
 

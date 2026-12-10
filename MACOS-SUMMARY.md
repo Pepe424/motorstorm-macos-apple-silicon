@@ -5,8 +5,8 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
 ## Handoff (state on 2026-12-10)
 
-- Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed B2 PGO
-  build is installed as `build/game/MotorStormRecomp`. See "Manual tests
+- Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed PGO build
+  with B2 + B7 (`26748fe`) is installed as `build/game/MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
 - Open work, in the user's order: B5 blocky particle edges (first attempt
   reverted), B1 car sunk into the ground in the crash scene, 4b.1 real-time
@@ -15,7 +15,6 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 - B6 (boost feels faster): measured, game time tracks real time in boost;
   waits for the user's M15 (details in the TODO).
 - B7 (audio distortion) fixed, waiting for the user's M16.
-  Rules for parallel sessions: `AGENTS.md` §2 and §6.
 - Check `uptime` before benchmarking (load average below 12). The B2 runs
   started at 3.95–11.97. Earlier HUD/noise/VSync changes lack isolated FPS
   measurements.
