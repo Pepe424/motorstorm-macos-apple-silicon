@@ -319,7 +319,18 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
   Files: `rsx_metal_backend.m`, `tools/macos_runtime_options.cmake` or port
   CMake. Depends on 3.2, 1.2. 4K max +30-50% (est.), softer than native, M/M.
   Verify: bench 4k at input 1440p; crop comparisons vs native 4K.
-- [ ] 3.4 MetalFX Temporal (`MTLFXTemporalScaler`): camera motion vectors
+- [ ] 3.4 Research done (2026-12-10, MACOS-PERF-BACKLOG.md "MetalFX Temporal
+  inputs"); implementation waits on the user's decision (per-object motion
+  is the expensive part). Findings: camera = `clip = M(c64..c67) x (world -
+  c68)` in the scene vertex shaders, shared by ~820 scene draws per frame
+  (recoverable per frame); jitter can go into `vp_posoffset` (c513) of the
+  draws carrying that camera, no shader change; the scene is rendered
+  transposed (portrait 720x1280) and rotated back by the composite
+  (`tc0.zx`), so depth/motion must be transposed into display space;
+  objects get their own matrix (c256..c259) and nothing ties a draw to its
+  previous frame, so camera-only motion would ghost every moving object,
+  including the player's car in the middle of the screen.
+  Original plan: MetalFX Temporal (`MTLFXTemporalScaler`): camera motion vectors
   from depth + current/previous view-projection (identify the matrices in the
   vertex constants), sub-pixel projection jitter, reset on camera cuts;
   negative mip bias. Dynamic objects (cars, mud, particles) will ghost unless

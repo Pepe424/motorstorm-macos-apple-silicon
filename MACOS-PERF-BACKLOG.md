@@ -320,3 +320,32 @@ frame on depth #8: clear, Z, Z, S, Z, S), so resolve reuse never applies.
 After present-targeted sync and in-place MSAA reads: 1 transfer per frame,
 fragment 10.66 ms/frame. `bench.sh 4k`: all 63.7 / 64.0, MSAA_DIRECT=0
 62.6 / 62.5; cpu 77.7.
+
+## MetalFX Temporal inputs (TODO 3.4 research, 2026-12-10)
+
+Vertex constants of one race frame (temporary dump, 6000 draws) and the
+translated shaders (`RSX_ENGINE_SHADER_DUMP`):
+
+- Scene vertex shaders (main pipeline): `world = M_obj(c256..c259) x local`,
+  `clip = M(c64..c67) x (world - c68)`; `c69..c72 x world` goes to a texture
+  coordinate (shadow map projection). Per frame ~820 scene draws share one
+  c64..c68 block (camera view-projection + camera position); ~830 use other
+  shaders that ignore those registers. The camera moves smoothly frame to
+  frame (c68 127.33 -55.35 326.48 -> 127.37 -55.37 326.44 -> ...).
+- `vp_posoffset` (c513) is added as `pos.w * posoffset` after the program:
+  a sub-pixel jitter can be written there for camera draws at encode time.
+- The 3D scene targets are portrait (720x1280 guest, 2160x3840 at 4K) and
+  the composite samples them with swapped coordinates (`tc0.zx`): the game
+  renders the scene transposed. Depth and motion for MetalFX (landscape,
+  display space) need that transpose.
+- Per-object motion: each object has its own c256..c259 per draw; draws are
+  not tied across frames (stage offsets change), so previous object matrices
+  are not available without matching draws by guest vertex address +
+  pipeline + order. Camera-only motion vectors make every moving object
+  (cars, mud, particles, the player's car at the screen centre) ghost.
+
+Options: (a) camera-only motion + MetalFX Temporal with a reactive mask
+(still ghosts on cars); (b) per-draw previous-matrix matching (guest VB
+address + pipeline + draw index) and a motion output added to the scene
+shaders (MRT or a second pass) - correct but large; (c) stay with Spatial and
+spend the effort on 2.7 / B5 image quality.
