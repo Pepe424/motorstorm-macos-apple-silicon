@@ -6820,7 +6820,7 @@ index c4e4d849..6f98a217 100644
      u32 depth_format;
      u32 raster_type;     /* 1 = pitch (linear), 2 = swizzle                */
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index f8a97a62..8a7684e4 100644
+index f8a97a62..806a06ef 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -1,3 +1,6 @@
@@ -7791,7 +7791,7 @@ index f8a97a62..8a7684e4 100644
 +        if (logged++ < 4u)
 +            fprintf(stderr, "[rsx B8 read] %08X %u pixels x %u rows, guest pitch %u\n",
 +                    offset, bytes, h, pitch);
-+    }
+     }
 +    return 1;
 +}
 +
@@ -7805,7 +7805,7 @@ index f8a97a62..8a7684e4 100644
 +            fprintf(stderr, "[rsx engine] guest_read %u:0x%08X %ux%u: no surface\n",
 +                    location, offset, w, h);
 +        return;
-     }
++    }
 +    eng_guest_read_slot(slot, location, offset, pitch, w * 4u, h, xb, y);
  }
  
@@ -9934,10 +9934,7 @@ index f8a97a62..8a7684e4 100644
 +static u64 s_color_crop_copies, s_color_crop_reuses;
 +static u32 eng_crop_rejected(const eng_surface* s, const rsx_dsp_texture* t,
 +                             const char* reason, u32 conflict)
- {
--    static int on = -1;
--    if (on < 0) { const char* e = getenv("PS3RECOMP_ENG_FEEDBACK_PER_PASS"); on = e && *e && atoi(e) != 0; }
--    return on;
++{
 +    static int enabled = -1;
 +    static u32 logs;
 +    if (enabled < 0) { const char* e=getenv("RSX_COLOR_CROP_TRACE"); enabled=e && atoi(e); }
@@ -10005,20 +10002,17 @@ index f8a97a62..8a7684e4 100644
 +}
 +
 +static u32 eng_cube_alias_failure(const rsx_dsp_texture* t)
-+{
+ {
+-    static int on = -1;
+-    if (on < 0) { const char* e = getenv("PS3RECOMP_ENG_FEEDBACK_PER_PASS"); on = e && *e && atoi(e) != 0; }
+-    return on;
 +    static u32 logs;
 +    if (logs++ < 8)
 +        fprintf(stderr,"[rsx cube] unresolved surface layout at %08X %ux%u fmt%02X levels%u pitch%u\n",
 +            t->offset,t->width,t->height,t->format,t->mipmaps,t->pitch);
 +    return ENG_INVALID;
- }
- 
--/* Note the colour target set and zeta a draw or clear goes to: a change from
-- * the last one starts a new pass (g.pass_serial). The zeta is told apart by
-- * its location and offset registers, which is all a clear has to hand without
-- * creating the target; a change of the zeta's format alone does not start a
-- * pass. */
--static void eng_pass_note(const u32* targets, u32 n_targets)
++}
++
 +/* Dynamic reflection maps render each face into a separate 2D surface. A
 + * same-address surface view is not a cube. Assemble all six in command order,
 + * following RPCS3's cubemap gather model, and retain the immutable result
@@ -10097,8 +10091,14 @@ index f8a97a62..8a7684e4 100644
 +        return eng_cube_alias_failure(t);
 +    return eng_texture_slot(t->location,t->offset,t->format,t->width,t->height,
 +                            t->mipmaps,t->pitch,1,t->remap,1);
-+}
-+
+ }
+ 
+-/* Note the colour target set and zeta a draw or clear goes to: a change from
+- * the last one starts a new pass (g.pass_serial). The zeta is told apart by
+- * its location and offset registers, which is all a clear has to hand without
+- * creating the target; a change of the zeta's format alone does not start a
+- * pass. */
+-static void eng_pass_note(const u32* targets, u32 n_targets)
 +/* Address -> slot indexes for the surface and zeta tables. Every texture unit
 + * of every draw looks its address up in both; most textures are not surfaces,
 + * so a linear scan walked the whole table for nothing. Rebuilt whenever a
@@ -10532,7 +10532,7 @@ index f8a97a62..8a7684e4 100644
      }
  }
  
-@@ -3524,103 +3777,128 @@ static void pd_present(u32 presented)
+@@ -3524,103 +3777,399 @@ static void pd_present(u32 presented)
      }
  }
  
@@ -10707,11 +10707,7 @@ index f8a97a62..8a7684e4 100644
 +                       uint64_t* draws, uint64_t* packed, uint64_t* fallback,
 +                       uint64_t* vertices, uint64_t* pack_bytes,
 +                       uint64_t* const_bytes, uint64_t* index_bytes)
- {
--#ifdef RSX_DRAW_ENGINE_TEXTURE_DECODE_TEST
--    /* Reproduce the measured fork's existing within-draw-only memo as a
--     * second baseline, without changing normal builds. */
--    if (s_texture_decode_bypass == 2) g.decoded_textures_valid = 0;
++{
 +#if defined(MOTORSTORM_RSX_PHASE_ACCOUNT)
 +    mach_timebase_info_data_t info;
 +    mach_timebase_info(&info);
@@ -10732,7 +10728,7 @@ index f8a97a62..8a7684e4 100644
 +    memset(calls, 0, 19u * sizeof *calls);
 +    *draws = *packed = *fallback = *vertices = 0;
 +    *pack_bytes = *const_bytes = *index_bytes = 0;
- #endif
++#endif
 +}
 +
 +int ms_rsx_phase_account_enabled(void)
@@ -10744,6 +10740,281 @@ index f8a97a62..8a7684e4 100644
 +#endif
 +}
 +
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++enum { MOTION_CAMERA_NONE, MOTION_CAMERA_READ, MOTION_CAMERA_UNKNOWN };
++
++typedef struct {
++    u64 key;
++    u32 order;
++    u32 camera_use;
++    u32 camera[5][4], object[4][4];
++} eng_motion_draw;
++
++typedef struct {
++    eng_motion_draw* draws;
++    u32 count, capacity;
++} eng_motion_frame;
++
++typedef struct {
++    u64 hash;
++    u32 first, count, runs;
++} eng_motion_range;
++
++typedef struct {
++    u32 pipeline, primitive, source, n_vb;
++    u32 vb[RSX_DSP_NUM_VERTEX_ATTR][4]; /* attribute + location, offset, stride, frequency */
++    u64 vertex_hash;
++    rsx_dsp_index_array ib;
++    u32 base_index;
++    eng_motion_range arrays, indices;
++} eng_motion_source;
++
++static struct {
++    int mode, incomplete;
++    eng_motion_frame current, previous;
++    eng_motion_source* sources;
++    u32 source_capacity;
++    struct { u32 pipeline, use; } cameras[256];
++    u64 start, draws, matched, moving, duplicates;
++    u32 logged_misses;
++} s_motion;
++
++static u32 eng_motion_camera_use(u32 pipeline)
++{
++    const u32 slot = pipeline % (sizeof s_motion.cameras / sizeof s_motion.cameras[0]);
++    if (s_motion.cameras[slot].pipeline == pipeline) return s_motion.cameras[slot].use;
++
++    /* The staging analysis allows only four runs. Retry with room for
++     * every disjoint run before treating indirect constant reads as unknown. */
++    u16 runs[RSX_DSP_NUM_CONSTANTS / 2][2];
++    const u16 (*used)[2] = g.vp_cb_run;
++    int count = g.vp_cb_runs;
++    if (count < 0) {
++        count = rsx_vp_constant_runs(s_programs.vp, s_programs.vp_instrs * 16u,
++                                     runs, sizeof runs / sizeof runs[0]);
++        used = runs;
++    }
++    u32 camera_mask = 0;
++    for (int i = 0; i < count; ++i)
++        for (u32 c = 64; c <= 68; ++c)
++            if (c >= used[i][0] && c < (u32)used[i][0] + used[i][1])
++                camera_mask |= 1u << (c - 64);
++    const u32 use = count < 0 ? MOTION_CAMERA_UNKNOWN
++                  : camera_mask == 0x1f ? MOTION_CAMERA_READ : MOTION_CAMERA_NONE;
++    s_motion.cameras[slot].pipeline = pipeline;
++    s_motion.cameras[slot].use = use;
++    return use;
++}
++
++static eng_motion_range eng_motion_ranges(const eng_batch* batches, u32 count)
++{
++    eng_motion_range result = {0};
++    if (!count) return result;
++    eng_batch ranges[ENG_MAX_BATCHES];
++    result.first = batches[0].first;
++    for (u32 i = 0; i < count; ++i) {
++        const eng_batch b = batches[i];
++        eng_batch* last = &ranges[result.runs ? result.runs - 1 : 0];
++        if (result.runs && (u64)last->first + last->count == b.first)
++            last->count += b.count;
++        else
++            ranges[result.runs++] = b;
++        result.count += b.count;
++    }
++    result.hash = XXH3_64bits(ranges, result.runs * sizeof ranges[0]);
++    return result;
++}
++
++static __attribute__((noinline)) void eng_motion_record(u32 pipeline, u32 primitive,
++                                                       const rsx_vertex_layout_plan* layout)
+ {
+-#ifdef RSX_DRAW_ENGINE_TEXTURE_DECODE_TEST
+-    /* Reproduce the measured fork's existing within-draw-only memo as a
+-     * second baseline, without changing normal builds. */
+-    if (s_texture_decode_bypass == 2) g.decoded_textures_valid = 0;
++    if (s_motion.incomplete) return;
++    const u32 camera_use = eng_motion_camera_use(pipeline);
++    if (camera_use == MOTION_CAMERA_NONE) return;
++
++    eng_motion_frame* frame = &s_motion.current;
++    if (frame->count == frame->capacity) {
++        const u32 capacity = frame->capacity ? 2 * frame->capacity : 1024;
++        eng_motion_draw* draws = realloc(frame->draws, (size_t)capacity * sizeof *draws);
++        if (!draws) goto incomplete;
++        frame->draws = draws;
++        frame->capacity = capacity;
++    }
++    if (s_motion.mode == 2 && frame->count == s_motion.source_capacity) {
++        eng_motion_source* sources = realloc(s_motion.sources,
++            (size_t)frame->capacity * sizeof *sources);
++        if (!sources) goto incomplete;
++        s_motion.sources = sources;
++        s_motion.source_capacity = frame->capacity;
++    }
++
++    eng_motion_source source = {.pipeline = pipeline, .primitive = primitive};
++    if (dc.n_immediate) {
++        source.source = 1;
++        source.vertex_hash = XXH3_64bits(dc.verts, (size_t)dc.n_immediate * layout->stride);
++    } else if (dc.inl) {
++        source.source = 2;
++        source.vertex_hash = XXH3_64bits(dc.inl, dc.inl_bytes);
++    } else {
++        const rsx_vertex_fetch_plan* plan = &dc.fetch_plan;
++        for (u32 i = 0; i < layout->count; ++i) {
++            const u32 attr = layout->attrs[i];
++            const rsx_vertex_fetch_attr* fetch = &plan->attr[attr];
++            if (!fetch->elem_size) continue;
++            u32* vb = source.vb[source.n_vb++];
++            vb[0] = attr * 2 + fetch->desc.location;
++            vb[1] = rsx_dsp_resolve_vertex_offset(plan->base_offset, fetch->desc.offset);
++            vb[2] = fetch->stride;
++            vb[3] = 2u * fetch->desc.frequency + ((plan->divider_mask >> attr) & 1u);
++        }
++        source.vertex_hash = XXH3_64bits(source.vb, source.n_vb * sizeof source.vb[0]);
++    }
++    source.arrays = eng_motion_ranges(dc.arr, dc.n_arr);
++    if (dc.n_idx) {
++        rsx_dsp_get_index_array(&g.rsx, &source.ib);
++        source.base_index = rsx_dsp_vertex_data_base_index(&g.rsx);
++        source.indices = eng_motion_ranges(dc.idx, dc.n_idx);
++    }
++
++    /* FIFO ranges describe the guest mesh even when the host reuses a
++     * topology cache entry or uploads a different compact vertex buffer. */
++    const u64 parts[] = {pipeline, primitive, source.source, source.vertex_hash,
++        source.arrays.runs, source.arrays.hash, source.ib.location, source.ib.offset,
++        source.ib.is_u32, source.base_index, source.indices.runs, source.indices.hash};
++    eng_motion_draw* draw = &frame->draws[frame->count];
++    draw->key = XXH3_64bits(parts, sizeof parts);
++    draw->order = frame->count;
++    draw->camera_use = camera_use;
++    memcpy(draw->camera, g.rsx.constants[64], sizeof draw->camera);
++    memcpy(draw->object, g.rsx.constants[256], sizeof draw->object);
++    if (s_motion.mode == 2) s_motion.sources[frame->count] = source;
++    ++frame->count;
++    return;
++
++incomplete:
++    s_motion.incomplete = 1;
++    fprintf(stderr, "[motion ids] frame skipped after allocation failure\n");
++}
++
++static int eng_motion_camera_cmp(const void* a, const void* b)
++{
++    const eng_motion_draw* x = a;
++    const eng_motion_draw* y = b;
++    return memcmp(x->camera, y->camera, sizeof x->camera);
++}
++
++static int eng_motion_key_cmp(const void* a, const void* b)
++{
++    const eng_motion_draw* x = a;
++    const eng_motion_draw* y = b;
++    if (x->key != y->key) return x->key < y->key ? -1 : 1;
++    return (x->order > y->order) - (x->order < y->order);
++}
++
++static void eng_motion_select_scene(eng_motion_frame* frame)
++{
++    u32 known = 0;
++    for (u32 i = 0; i < frame->count; ++i)
++        known += frame->draws[i].camera_use == MOTION_CAMERA_READ;
++    if (known == frame->count) return;
++
++    /* Prefer votes from verified shaders. A shader known to ignore these
++     * constants never votes, even if the register file still holds them. */
++    qsort(frame->draws, frame->count, sizeof *frame->draws, eng_motion_camera_cmp);
++    u32 dominant[5][4], most = 0;
++    int unique = 0;
++    for (u32 first = 0, end; first < frame->count; first = end) {
++        u32 votes = 0;
++        for (end = first; end < frame->count &&
++             !eng_motion_camera_cmp(&frame->draws[first], &frame->draws[end]); ++end)
++            votes += !known || frame->draws[end].camera_use == MOTION_CAMERA_READ;
++        if (votes > most) {
++            memcpy(dominant, frame->draws[first].camera, sizeof dominant);
++            most = votes;
++            unique = 1;
++        } else if (votes == most) {
++            unique = 0;
++        }
++    }
++    u32 scene = 0;
++    for (u32 i = 0; i < frame->count; ++i) {
++        const eng_motion_draw* draw = &frame->draws[i];
++        if (draw->camera_use == MOTION_CAMERA_READ ||
++            (unique && !memcmp(draw->camera, dominant, sizeof dominant)))
++            frame->draws[scene++] = *draw;
++    }
++    frame->count = scene;
++}
++
++static void eng_motion_log_miss(const eng_motion_draw* draw, u32 occurrence)
++{
++    const eng_motion_source* s = &s_motion.sources[draw->order];
++    char vertices[RSX_DSP_NUM_VERTEX_ATTR * 32 + 1] = {0};
++    size_t size = 0;
++    for (u32 i = 0; i < s->n_vb; ++i)
++        size += (size_t)snprintf(vertices + size, sizeof vertices - size, "%s%u:%u:%08x/%u",
++            i ? "," : "", s->vb[i][0] / 2, s->vb[i][0] % 2, s->vb[i][1], s->vb[i][2]);
++    fprintf(stderr, "[motion ids] miss frame=%u key=%016llx occurrence=%u pipeline=%u primitive=%u"
++            " source=%u vb=%s vb_hash=%016llx ib=%u:%08x/%u base_index=%u"
++            " indices=%u+%u/%u:%016llx arrays=%u+%u/%u:%016llx\n",
++            g.frames, (unsigned long long)draw->key, occurrence, s->pipeline, s->primitive,
++            s->source, vertices, (unsigned long long)s->vertex_hash, s->ib.location, s->ib.offset,
++            s->indices.runs ? (s->ib.is_u32 ? 32u : 16u) : 0, s->base_index,
++            s->indices.first, s->indices.count, s->indices.runs, (unsigned long long)s->indices.hash,
++            s->arrays.first, s->arrays.count, s->arrays.runs, (unsigned long long)s->arrays.hash);
++}
++
++static void eng_motion_end_frame(void)
++{
++    const u64 now = ps3_ft_now();
++    if (!s_motion.start) s_motion.start = now;
++    eng_motion_frame* current = &s_motion.current;
++    eng_motion_frame* previous = &s_motion.previous;
++    if (s_motion.incomplete) {
++        current->count = 0;
++        s_motion.incomplete = 0;
++    }
++    eng_motion_select_scene(current);
++    if (current->count > 1)
++        qsort(current->draws, current->count, sizeof *current->draws, eng_motion_key_cmp);
++    u32 old = 0, occurrence = 0;
++    for (u32 i = 0; i < current->count; ++i) {
++        const eng_motion_draw* draw = &current->draws[i];
++        occurrence = i && current->draws[i - 1].key == draw->key ? occurrence + 1 : 0;
++        s_motion.duplicates += occurrence != 0;
++        while (old < previous->count && previous->draws[old].key < draw->key) ++old;
++        if (old < previous->count && previous->draws[old].key == draw->key) {
++            ++s_motion.matched;
++            s_motion.moving += memcmp(previous->draws[old].object, draw->object, sizeof draw->object) != 0;
++            ++old;
++        } else if (s_motion.mode == 2 && s_motion.logged_misses < 10) {
++            eng_motion_log_miss(draw, occurrence);
++            ++s_motion.logged_misses;
++        }
++    }
++    s_motion.draws += current->count;
++    const eng_motion_frame finished = *current;
++    *current = *previous;
++    current->count = 0;
++    *previous = finished;
++
++    if (now - s_motion.start >= 1000000000ull) {
++        fprintf(stderr, "[motion ids] draws=%llu matched=%llu (%.1f%%) unmatched=%llu moving=%llu dup=%llu\n",
++                (unsigned long long)s_motion.draws, (unsigned long long)s_motion.matched,
++                s_motion.draws ? 100.0 * s_motion.matched / s_motion.draws : 0.0,
++                (unsigned long long)(s_motion.draws - s_motion.matched),
++                (unsigned long long)s_motion.moving, (unsigned long long)s_motion.duplicates);
++        s_motion.start = now;
++        s_motion.draws = s_motion.matched = s_motion.moving = s_motion.duplicates = 0;
++        s_motion.logged_misses = 0;
++    }
++}
+ #endif
++
 +static void sink_end(void* user, const rsx_dispatch* r)
 +{
      (void)user; (void)r;
@@ -10752,7 +11023,7 @@ index f8a97a62..8a7684e4 100644
      /* Mixed geometry sources have no defined concatenation here. Reject the
       * whole group instead of drawing partial/misordered geometry. */
      if (dc.n_immediate && (dc.n_arr || dc.n_idx || dc.inl_bytes ||
-@@ -3644,33 +3922,22 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3644,33 +4193,22 @@ static void sink_end(void* user, const rsx_dispatch* r)
          if (topology == RSX_TOPOLOGY_UNSUPPORTED) return;
      }
  
@@ -10795,7 +11066,7 @@ index f8a97a62..8a7684e4 100644
          if (!eng_topology_rebuild(prim, dc.refs_remapped, &indexed)) return;
          n_draw = indexed
              ? rsx_draw_engine_topology_index_count(prim, dc.n_source_refs,
-@@ -3679,13 +3946,22 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3679,13 +4217,22 @@ static void sink_end(void* user, const rsx_dispatch* r)
      }
      if (!n_draw) return;
  
@@ -10818,7 +11089,7 @@ index f8a97a62..8a7684e4 100644
  
      /* A guest program pair that will not translate has no fallback: the draw
       * is dropped, as the reference engine drops it. Substituting the built-in
-@@ -3694,11 +3970,19 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3694,11 +4241,19 @@ static void sink_end(void* user, const rsx_dispatch* r)
      int pipeline_is_fixed = 1;
      u32 tex_used = 0;
      u64 fp_hash = 0;
@@ -10841,7 +11112,7 @@ index f8a97a62..8a7684e4 100644
      if (!pipeline) return;
      if (fp_hash && eng_debug_fp(fp_hash, pipeline)) return;
  
-@@ -3712,27 +3996,49 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3712,27 +4267,49 @@ static void sink_end(void* user, const rsx_dispatch* r)
      memset(samplers, 0, sizeof samplers);
      memset(vtextures, 0, sizeof vtextures);
      memset(vsamplers, 0, sizeof vsamplers);
@@ -10901,7 +11172,7 @@ index f8a97a62..8a7684e4 100644
  
      /* The transform constant block, then the viewport epilogue the vertex
       * program's tail multiplies by: RSX window coordinates mapped into the
-@@ -3752,19 +4058,23 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3752,19 +4329,23 @@ static void sink_end(void* user, const rsx_dispatch* r)
          xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
          xf[6] = vp.translate[2];
      }
@@ -10933,7 +11204,7 @@ index f8a97a62..8a7684e4 100644
      if (g.fp_cb_cap < fp_bytes) {
          u8* n = (u8*)realloc(g.fp_cb, fp_bytes);
          if (!n) return;
-@@ -3776,17 +4086,15 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3776,17 +4357,15 @@ static void sink_end(void* user, const rsx_dispatch* r)
          memcpy(g.fp_cb, g.fp_constants.values, g.fp_constants.count * 16u);
      { float* alpha = (float*)(g.fp_cb + nslots * 16u);
        alpha[0] = rsx_fp_alpha_ref(rs.alpha_ref_raw, rs.alpha_ref_format);
@@ -10957,7 +11228,7 @@ index f8a97a62..8a7684e4 100644
      /* The depth attachment is cleared the first time it is bound, so a title
       * that never clears its shadow zeta still tests against something. */
      const u32 depth_handle = (zslot != ENG_INVALID) ? g.zdepths[zslot].handle : 0;
-@@ -3798,20 +4106,55 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3798,20 +4377,55 @@ static void sink_end(void* user, const rsx_dispatch* r)
          g.zdepths[zslot].had_write = 0;
      }
  
@@ -11017,7 +11288,7 @@ index f8a97a62..8a7684e4 100644
      }
      /* Dynamic, and deliberately outside the pipeline key. */
      g.be->set_stencil_ref(g.be->user,
-@@ -3826,47 +4169,34 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3826,47 +4440,38 @@ static void sink_end(void* user, const rsx_dispatch* r)
          memcpy(&fmax, &hi, sizeof fmax);
          g.be->set_depth_bounds(g.be->user, fmin, fmax);
      }
@@ -11077,6 +11348,10 @@ index f8a97a62..8a7684e4 100644
 +    else
 +        g.be->draw(g.be->user, topology, dc.verts, uploaded, layout.stride,
 +                   draw_indices, indexed ? n_draw : 0);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    if (s_motion.mode && !pipeline_is_fixed)
++        eng_motion_record(pipeline, prim, &layout);
++#endif
 +#if defined(MOTORSTORM_RSX_PHASE_ACCOUNT)
 +    eng_account_draw(dc.uses_packed, uploaded,
 +                     dc.uses_packed ? dc.active_packed->size : (u64)uploaded * layout.stride,
@@ -11088,7 +11363,7 @@ index f8a97a62..8a7684e4 100644
      /* Counted only when the draw ran the guest's OWN programs, which is what
       * the test hook means: a draw through the built-in pair is a draw, not
       * evidence that the decompile-translate-compile path worked. */
-@@ -3886,7 +4216,6 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3886,7 +4491,6 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
      u32 targets[RSX_BE_MAX_COLOR_TARGETS];
      const u32 n_targets = eng_current_target_set(targets);
      if (!n_targets) return;
@@ -11096,7 +11371,7 @@ index f8a97a62..8a7684e4 100644
      if (pd_capturing()) {
          rsx_dsp_surface zs;
          rsx_dsp_get_surface(&g.rsx, &zs);
-@@ -3895,8 +4224,6 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3895,8 +4499,6 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
                  NULL, 0, 0);
      }
  
@@ -11105,7 +11380,7 @@ index f8a97a62..8a7684e4 100644
      if (mask & (RSX_CLEAR_COLOR_R | RSX_CLEAR_COLOR_G |
                  RSX_CLEAR_COLOR_B | RSX_CLEAR_COLOR_A)) {
          const u32 c = rsx_dsp_clear_color(&g.rsx);
-@@ -3908,40 +4235,17 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3908,40 +4510,17 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
          };
          /* Every target the set names, not only A: a deferred pass clears its
           * whole G-buffer in one CLEAR_SURFACE, and B, C and D would otherwise
@@ -11152,7 +11427,7 @@ index f8a97a62..8a7684e4 100644
          u32 flags = 0;
          if (mask & RSX_CLEAR_DEPTH)   flags |= RSX_BE_CLEAR_DEPTH;
          if (mask & RSX_CLEAR_STENCIL) flags |= RSX_BE_CLEAR_STENCIL;
-@@ -3950,36 +4254,18 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3950,36 +4529,18 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
           * field 1). Read as Z24S8, a Z16 surface's 0xFFFF -- its far plane --
           * would clear it to 255/16777215, nearly the near plane, and every
           * LESS or LEQUAL draw into it would then fail. The nv40 reset
@@ -11194,7 +11469,7 @@ index f8a97a62..8a7684e4 100644
              g.zdepths[zslot].snapshot_valid = 0;
              eng_zdepth_wrote(zslot, &sf);
          }
-@@ -4002,26 +4288,33 @@ static u32 eng_present_surface(u32 buffer_id)
+@@ -4002,26 +4563,36 @@ static u32 eng_present_surface(u32 buffer_id)
      return eng_current_surface();
  }
  
@@ -11238,12 +11513,15 @@ index f8a97a62..8a7684e4 100644
 +        }
 +    }
      const u32 target = eng_present_surface(buffer_id);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    if (s_motion.mode) eng_motion_end_frame();
++#endif
      if (target == ENG_INVALID) return;
 -    g.surfaces[target].last_use = g.frames;
      if (getenv("PS3RECOMP_METAL_FRAME_DUMP") && g.frames % 120 == 0) {
          u32 current = eng_current_surface();
          fprintf(stderr, "[rsx capture] frame=%u buffer=%u selected=%u current=%u draws=%u surfaces=%u\n",
-@@ -4034,42 +4327,94 @@ static void eng_present(u32 buffer_id)
+@@ -4034,42 +4605,94 @@ static void eng_present(u32 buffer_id)
      pd_present(target);
      g.last_present_surface = target;
      g.be->present(g.be->user, g.surfaces[target].handle);
@@ -11364,7 +11642,7 @@ index f8a97a62..8a7684e4 100644
  }
  
  /* ---- public API ---------------------------------------------------------- */
-@@ -4105,16 +4450,39 @@ int rsx_draw_engine_enabled(void)
+@@ -4105,16 +4728,39 @@ int rsx_draw_engine_enabled(void)
  
  int rsx_draw_engine_init(u32 width, u32 height)
  {
@@ -11409,24 +11687,37 @@ index f8a97a62..8a7684e4 100644
      g.vp_cb = (u8*)calloc(1, ENG_VP_CB_BYTES);
      if (!g.vp_cb) return -1;
      if (g.be->init && g.be->init(g.be->user, g.width, g.height) != 0) {
-@@ -4132,7 +4500,6 @@ int rsx_draw_engine_init(u32 width, u32 height)
+@@ -4132,7 +4778,11 @@ int rsx_draw_engine_init(u32 width, u32 height)
      sink.immediate_vertex = sink_immediate_vertex;
      sink.flip             = sink_flip;
      rsx_dispatch_init(&g.rsx, &sink);
 -    g.decoded_textures_valid = 0;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    const char* motion = getenv("RSX_METAL_MOTION_IDS");
++    if (motion && !strcmp(motion, "1")) s_motion.mode = 1;
++    else if (motion && !strcmp(motion, "2")) s_motion.mode = 2;
++#endif
      g.ready = 1;
      /* Display buffers the title registered before the backend came up. */
      cellGcm_replay_display_buffers_to_engine();
-@@ -4144,8 +4511,6 @@ int rsx_draw_engine_init(u32 width, u32 height)
+@@ -4144,8 +4794,14 @@ int rsx_draw_engine_init(u32 width, u32 height)
  void rsx_draw_engine_shutdown(void)
  {
      if (!g.be) return;
 -    eng_churn_report(1);
 -    s_churn_on = 0;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    if (s_motion.mode) {
++        free(s_motion.current.draws);
++        free(s_motion.previous.draws);
++        free(s_motion.sources);
++        memset(&s_motion, 0, sizeof s_motion);
++    }
++#endif
      if (g.ready && g.be->submit_and_wait)
          g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_SHUTDOWN);
      for (u32 i = 0; i < g.n_textures; i++)
-@@ -4154,22 +4519,29 @@ void rsx_draw_engine_shutdown(void)
+@@ -4154,22 +4810,29 @@ void rsx_draw_engine_shutdown(void)
          if (g.pipelines[i].handle) g.be->pipeline_release(g.be->user, g.pipelines[i].handle);
      for (u32 i = 0; i < g.n_surfaces; i++) {
          if (g.surfaces[i].feedback) g.be->texture_release(g.be->user, g.surfaces[i].feedback);
@@ -11459,7 +11750,7 @@ index f8a97a62..8a7684e4 100644
      g.be = be;
  }
  
-@@ -4183,7 +4555,6 @@ void rsx_draw_engine_method(u32 method, u32 arg)
+@@ -4183,7 +4846,6 @@ void rsx_draw_engine_method(u32 method, u32 arg)
       * (0xE9xx, 0xEBxx) encode the subchannel bits as part of the address;
       * preserve them with the wider mask. */
      u32 m = (method >= 0xE000u) ? (method & 0xFFFCu) : (method & 0x1FFCu);
@@ -11467,7 +11758,7 @@ index f8a97a62..8a7684e4 100644
      rsx_dispatch_method(&g.rsx, m, arg);
  }
  
-@@ -4213,29 +4584,19 @@ void rsx_draw_engine_present(void)
+@@ -4213,29 +4875,19 @@ void rsx_draw_engine_present(void)
       * a runner that both consumes 0xE944 and calls here would otherwise
       * re-present a double-buffered title's OTHER scanout. Presenting twice is
       * harmless either way -- the engine never clears the surface, so a second
@@ -22554,6 +22845,197 @@ index 00000000..2cc60095
 +    puts("PASS: direct GPU decode, mixed input buffers/heap fallback, exact indices, pending snapshot across submission, latest fence across two readers, nonblocking exhaustion, bounded reuse/abandonment and mode-off fallback");
 +    return 0;
 +}}
+diff --git a/libs/video/tests/test_motion_ids.c b/libs/video/tests/test_motion_ids.c
+new file mode 100644
+index 00000000..9fa74481
+--- /dev/null
++++ b/libs/video/tests/test_motion_ids.c
+@@ -0,0 +1,185 @@
++/* CPU-only frame history test. Build like test_rsx_draw_engine.c. */
++#include "rsx_draw_engine.h"
++#include "rsx_primitives.h"
++#include "rsx_test_programs.h"
++#include "rsx_tiling.c"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#define GUEST_BYTES (2u << 20)
++#define VTX_OFFSET 0x10000u
++#define TEX_OFFSET 0x20000u
++#define IDX_OFFSET 0x30000u
++
++u8* vm_base;
++u32 ppu_vm_size;
++u32 cellGcmResolveLocated(int local, u32 offset) { return offset + (local ? 0x100000u : 0); }
++u32 cellGcmResolveIO(u32 offset) { return offset; }
++void cellGcm_replay_display_buffers_to_engine(void) {}
++
++static u32 next_handle, draws;
++static u32 color(void* u, rsx_be_format f, u32 w, u32 h, const void* p, u32 pitch)
++{ (void)u; (void)f; (void)w; (void)h; (void)p; (void)pitch; return ++next_handle; }
++static u32 depth(void* u, u32 w, u32 h)
++{ (void)u; (void)w; (void)h; return ++next_handle; }
++static u32 pipeline(void* u, const char* vs, const char* ps,
++                    const rsx_be_render_state* state, const rsx_vertex_layout_plan* layout,
++                    u32 stride, rsx_be_format f, u32 targets)
++{
++    (void)u; (void)state; (void)layout; (void)stride; (void)f; (void)targets;
++    return vs && *vs && ps && *ps ? ++next_handle : 0;
++}
++static void handle(void* u, u32 id) { (void)u; (void)id; }
++static void clear_depth(void* u, u32 id, u32 flags, float z, u8 stencil)
++{ (void)u; (void)id; (void)flags; (void)z; (void)stencil; }
++static void bind_targets(void* u, const u32* ids, u32 n, u32 z)
++{ (void)u; (void)ids; (void)n; (void)z; }
++static void bind_constants(void* u, const void* data, u32 size)
++{ (void)u; (void)data; (void)size; }
++static void bind_textures(void* u, const u32* ids, const rsx_be_sampler_desc* s, u32 mask)
++{ (void)u; (void)ids; (void)s; (void)mask; }
++static void viewport(void* u, float x, float y, float w, float h)
++{ (void)u; (void)x; (void)y; (void)w; (void)h; }
++static void scissor(void* u, u32 x, u32 y, u32 w, u32 h)
++{ (void)u; (void)x; (void)y; (void)w; (void)h; }
++static void draw(void* u, rsx_topology t, const void* v, u32 n, u32 stride, const u32* i, u32 ni)
++{ (void)u; (void)t; (void)v; (void)n; (void)stride; (void)i; (void)ni; ++draws; }
++
++static const rsx_draw_backend backend = {
++    .color_target_create = color, .color_target_release = handle,
++    .depth_target_create = depth, .depth_target_release = handle,
++    .clear_depth_stencil = clear_depth,
++    .pipeline_create = pipeline, .pipeline_release = handle,
++    .bind_pipeline = handle, .bind_targets = bind_targets,
++    .bind_vs_constants = bind_constants, .bind_ps_constants = bind_constants,
++    .bind_textures = bind_textures, .bind_vertex_textures = bind_textures,
++    .set_viewport = viewport, .set_scissor = scissor, .set_stencil_ref = handle,
++    .draw = draw, .present = handle,
++};
++
++static void m(u32 method, u32 arg) { rsx_draw_engine_method(method, arg); }
++
++#define M_VTXBUF_OFFSET 0x1680u
++
++static int engine_up(void)
++{
++    rsx_draw_engine_set_backend(&backend);
++    if (rsx_draw_engine_init(1280, 720) != 0) return 0;
++    m(0x0194, 0xFEED0000u); /* context DMA color A, local memory */
++    m(0x0200, 256u << 16);
++    m(0x0204, 256u << 16);
++    m(0x0210, 0x40000u);
++    m(0x1740, 2u | (4u << 4) | (16u << 8));
++    m(M_VTXBUF_OFFSET, 0x80000000u | VTX_OFFSET);
++    return 1;
++}
++
++enum { NO_CAMERA, DIRECT_CAMERA, INDIRECT_CAMERA };
++
++static void upload_motion_vp(int camera)
++{
++    m(0x1E9C, 0);
++    for (u32 slot = 64; slot <= 68; ++slot) {
++        u8 vp[16];
++        rsx_test_vp_mov_out(vp, 0, RSX_TEST_VP_SWZ_IDENT, 0, !camera || slot == 68);
++        u32 words[4];
++        memcpy(words, vp, sizeof words);
++        if (camera) {
++            words[1] |= slot << 12;
++            words[2] |= 1u << 23; /* src0 type 2 (input) becomes 3 (constant) */
++            if (camera == INDIRECT_CAMERA && slot == 64) words[3] |= 1u << 1;
++        }
++        for (u32 i = 0; i < 4; ++i) m(0xB80 + i * 4, words[i]);
++        if (!camera) break;
++    }
++    m(0x1EA0, 0);
++}
++
++static void motion_constant(u32 slot, u32 bits)
++{
++    m(0x1EFC, slot);
++    m(0x1F00, bits);
++}
++
++static void motion_triangle(u32 object_x, u32 first, int split)
++{
++    motion_constant(256, object_x);
++    m(0x1808, RSX_PRIMITIVE_TRIANGLES);
++    if (split) {
++        m(0x1824, first);
++        m(0x1824, (first + 1u) | (1u << 24));
++    } else {
++        m(0x1824, first | (2u << 24));
++    }
++    m(0x1808, 0);
++}
++
++int main(int argc, char** argv)
++{
++    const char* mode = argc > 1 ? argv[1] : "2";
++    if (setenv("RSX_METAL_MOTION_IDS", mode, 1) ||
++        unsetenv("RSX_VP_METADATA_CACHE")) return 2;
++    vm_base = calloc(1, GUEST_BYTES);
++    ppu_vm_size = GUEST_BYTES;
++    FILE* log = tmpfile();
++    int saved = dup(STDERR_FILENO);
++    if (!vm_base || !log || saved < 0 || dup2(fileno(log), STDERR_FILENO) < 0) return 2;
++
++    if (!engine_up()) return 2;
++    rsx_test_fp_instr(vm_base + TEX_OFFSET,
++        RSX_TEST_FP_OPC(0x01) | RSX_TEST_FP_MASK_XYZW | RSX_TEST_FP_INSRC_COL0 | RSX_TEST_FP_END,
++        RSX_TEST_FP_SRC_INPUT | RSX_TEST_FP_SWZ_IDENT);
++    m(0x8E4, TEX_OFFSET | 2);
++    m(0x1D60, 64);
++    m(0x181C, IDX_OFFSET);
++    m(0x1820, 0x11); /* Main memory, 16-bit indices. */
++    for (u32 i = 0; i < 6; ++i) vm_base[IDX_OFFSET + 2 * i + 1] = (u8)(i % 3);
++    upload_motion_vp(DIRECT_CAMERA);
++    motion_constant(68, 0x3f800000);
++    motion_triangle(0x3f800000, 0, 0);
++    motion_triangle(0x40000000, 0, 0);
++    upload_motion_vp(INDIRECT_CAMERA);
++    motion_triangle(0x3f800000, 0, 0);
++    rsx_draw_engine_present();
++
++    sleep(1);
++    upload_motion_vp(DIRECT_CAMERA);
++    motion_constant(68, 0x40000000);
++    m(M_VTXBUF_OFFSET, 0x80000000u | (VTX_OFFSET + 16));
++    motion_triangle(0x3f800000, 0, 0);
++    m(M_VTXBUF_OFFSET, 0x80000000u | VTX_OFFSET);
++    motion_triangle(0x3f800000, 0, 1);
++    motion_triangle(0x40400000, 0, 0);
++    motion_triangle(0x3f800000, 3, 0);
++    upload_motion_vp(INDIRECT_CAMERA);
++    motion_triangle(0x3f800000, 0, 0);
++    motion_constant(68, 0x40400000);
++    motion_triangle(0x3f800000, 0, 0);
++    upload_motion_vp(NO_CAMERA);
++    motion_constant(68, 0x40000000);
++    motion_triangle(0x3f800000, 0, 0);
++    rsx_draw_engine_present();
++    rsx_draw_engine_shutdown();
++
++    fflush(stderr);
++    if (dup2(saved, STDERR_FILENO) < 0) return 2;
++    close(saved);
++    rewind(log);
++    int summary = 0, misses = 0, lines = 0;
++    char line[2048];
++    while (fgets(line, sizeof line, log)) {
++        lines += strstr(line, "[motion ids] ") != NULL;
++        summary |= strstr(line, "[motion ids] draws=8 matched=3 (37.5%) unmatched=5 moving=1 dup=2") != NULL;
++        misses += strstr(line, "[motion ids] miss ") != NULL;
++    }
++    printf("Draws reaching backend=%u, expected summary=%d, miss lines=%d\n", draws, summary, misses);
++    fclose(log);
++    free(vm_base);
++    if (draws != 10) return 1;
++    if (!strcmp(mode, "0")) return lines != 0;
++    const int expected_misses = !strcmp(mode, "2") ? 5 : 0;
++    return summary && misses == expected_misses && lines == 1 + expected_misses ? 0 : 1;
++}
 diff --git a/libs/video/tests/test_msl_cache.cpp b/libs/video/tests/test_msl_cache.cpp
 new file mode 100644
 index 00000000..e403bcdf
