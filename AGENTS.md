@@ -15,7 +15,7 @@ and implement it cleanly, with verification numbers.
 
 1. `MACOS-SUMMARY.md`: goal, current state, numbers, history, build and
    benchmark commands.
-2. `MACOS-TODO.md`: the plan. Every item is mandatory; work in its execution
+2. `MACOS-TODO.md`: index of open GitHub issues (details are in the issue). Every item is mandatory; work in its
    order unless the user says otherwise.
 3. `README.md` (macOS build and run); `docs/UPSTREAM-README.md` (Xcode app
    and iOS) before changing code or Xcode settings.
@@ -138,7 +138,7 @@ mostly 45 s sleep polls and 30 screenshots kept in a 325K context).
 - Start in `~/Developer/motorstorm-worktrees/macos` or the worktree your task
   names (the main checkout has a different AGENTS.md). One session per TODO item; start a new session or
   compact when the context passes ~150K tokens. Before ending a session,
-  leave the state in `MACOS-TODO.md` / `MACOS-SUMMARY.md` so the next one
+  leave the state in the issue (comment), `MACOS-TODO.md` / `MACOS-SUMMARY.md` so the next one
   needs no history.
 - No sub-agents, parallel agents or orchestrator/worker setups unless the
   user asks for them; the work here is sequential (build, run, measure).
@@ -163,15 +163,22 @@ mostly 45 s sleep polls and 30 screenshots kept in a 325K context).
 
 ## 8. Docs
 
-- Tick `MACOS-TODO.md` items when they land, with the measured result, in the
-  same commit as the work.
+- Work items live in GitHub issues on the fork
+  (`gh issue ... -R Pepe424/motorstorm-macos-apple-silicon`); `MACOS-TODO.md`
+  is only the index of open ones (one line each, linked).
+- New bug or feature found while working: open an issue (label `bug` or
+  `enhancement` + phase label) and add its index line, in the same commit
+  as related work or right away.
+- Progress and results (numbers, commits) go into issue comments, not the
+  docs. When an item lands: comment the result; if it needs a play-test,
+  open a `manual-test` issue that links it.
+- Close an issue only when done and verified (tests/benchmarks, and the
+  user's report for `manual-test`); then remove its index line. Done work
+  never stays in `MACOS-TODO.md`.
 - Update `MACOS-SUMMARY.md` whenever paths, numbers, the current binary or
-  the branch history change.
+  the branch history change (short; details belong in the issue).
 - Long measurement logs go to `MACOS-PERF-BACKLOG.md`.
-- Anything only the user can verify (play feel, visuals, Xcode UI) goes into
-  "Manual tests pending (user)" in `MACOS-TODO.md`. Move it into
-  `MACOS-SUMMARY.md` only after the user reports it passes.
-- Update both docs as work progresses, not only at the end of a task.
+- Never put game files, game-derived data or secrets in issues (public).
 
 ## 9. Validation when changing the boundary or macOS build
 

@@ -13,7 +13,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
   menus at Unlimited, then the rest of Track A/B. 3.4 (MetalFX Temporal) comes
   after 4b.1, as the full per-object-motion solution (user decision). Research is in `MACOS-PERF-BACKLOG.md`.
 - B6 (boost feels faster): measured, game time tracks real time in boost;
-  waits for the user's M15 (details in the TODO).
+  waits for the user's M15 (details: issue #21).
 - B7 (audio distortion) fixed, waiting for the user's M16.
 - Check `uptime` before benchmarking (load average below 12). The B2 runs
   started at 3.95–11.97. Earlier HUD/noise/VSync changes lack isolated FPS
