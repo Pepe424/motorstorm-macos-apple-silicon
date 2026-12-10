@@ -60,6 +60,8 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
 - [ ] M11 (B4) Noise: drive fast on dirt (motion blur) at 1440p/4K; the grain
   in blurred ground should be fine, not blotchy. If it is unchanged, compare
   with `RSX_METAL_FINE_NOISE=0` and describe where the noise is.
+- [ ] M12 (2.7) HUD/menu text with View > Sharper HUD Text on vs off; look
+  for halos or broken HUD elements (needle, map, boost bar).
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -281,7 +283,15 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   creation next to aniso ~4383; automatic negative bias when an upscaler is
   on). Files: `rsx_metal_backend.m`. Depends on 1.1. ~0 FPS, L/L.
   Verify: sky-gradient screenshots (banding), bench 4k.
-- [ ] 2.7 User report 2026-12-10: the yellow HUD text (timer, lap, position)
+- [x] 2.7 Option (a) done (2026-12-10, user's choice): after the HUD split,
+  each guest 2D texture the HUD samples is upscaled once to the output
+  scale (cap 4096 px; clamped Catmull-Rom on premultiplied colour, mipmaps
+  when the source has them), cached per handle, dropped on re-upload, and
+  bound for the HUD draws. View > "Sharper HUD Text (Upscaled)" (live,
+  `GraphicsHudSharp`, env `PS3_HUD_SHARP`), default on, works with or
+  without MetalFX. Result at 4K: crisper outlines, modest; the 720p source
+  limits it (option (c) replacement textures for more).
+  User report 2026-12-10: the yellow HUD text (timer, lap, position)
   and menu text are not sharp at 4K. They are the game's 720p-era UI
   textures magnified 3x with bilinear filtering; MetalFX does not touch them
   (drawn after the split). Options: a sharper magnification filter for
