@@ -54,7 +54,7 @@ A profile-guided (PGO) build is faster; the commands are in
 ./tools/play-1080p60.command
 ```
 
-Ctrl+C in the terminal quits. Output goes to `logs/play.log`. Controllers
+Ctrl+C in the terminal quits. Output goes to `logs/play-<date>_<time>.log`; `logs/play.log` links to the newest. Controllers
 work through SDL; the keyboard also works.
 
 ## Settings

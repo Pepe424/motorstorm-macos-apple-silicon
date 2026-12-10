@@ -66,6 +66,11 @@ for kv in RSX_VERTEX_TOPOLOGY_CACHE=1 RSX_METAL_DIRECT_VERTEX_SNAPSHOT=1 SPU_LOC
     eval "[ -n \"\${${kv%%=*}:-}\" ] || export $kv"
 done
 mkdir -p logs logs/msl-translation-cache
-play_log="${MOTORSTORM_LOG:-logs/play.log}"
+# Each run keeps its own dated log; logs/play.log links to the newest.
+play_log="${MOTORSTORM_LOG:-}"
+if [ -z "$play_log" ]; then
+    play_log="logs/play-$(date +%Y-%m-%d_%H-%M-%S).log"
+    ln -sfn "${play_log#logs/}" logs/play.log
+fi
 printf 'MotorStorm Full HD 1080p/60 development build. Output: %s\n' "$play_log"
 exec "${MOTORSTORM_BIN:-./build/game/MotorStormRecomp}" ./game/PS3_GAME/USRDIR/EBOOT.elf > "$play_log" 2>&1
