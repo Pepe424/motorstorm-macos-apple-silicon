@@ -420,6 +420,30 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
 
 ## Phase 4: CPU toward 120 FPS
 
+Where the CPU frame goes (720p Unlimited, ~78 FPS = ~12.8 ms, main thread
+is the limit; profile of 2026-12-09, before 4.4/4.5): ~23% waiting (SPU
+job waits ~1.9 ms/frame of real job work on 2-3 workers; Havok
+`sys_cond_wait`, Havok threads spinning in `cellSyncMutexLock`); the rest is
+game code spread flat (top functions 1.6-2.4%) plus recompiler overhead
+(4.7, 4.8). Open items may give ~10-20%; 120 FPS needs ~+50%, so the SPU
+jobs (4.9) and Havok waits (4.10) must shrink too. Order: 4.0, 4.9, 4.8,
+4.2, 4.7, 4.10, 4.6.
+
+- [ ] 4.0 Fresh baseline: `bench.sh cpu` and a `sample` profile of the main
+  thread, SPU workers and Havok threads on the current PGO build; update
+  the shares above (vm accessors fix `6fe73e8` was never measured alone).
+  L/L. Verify: numbers in MACOS-PERF-BACKLOG.md.
+- [ ] 4.9 Profile the SPU job modules on the main thread's critical path
+  (`MOTORSTORM_JOB_CHAIN=1` in `port/job_wait.cpp`, or `sample` of the SPU
+  workers; earlier hot module `jobmod_be896a6374ba_e12230`), then speed up
+  the top ones (SPU lifter output, native rewrite). Depends on 4.0. H/H.
+  Verify: job-wait ms/frame down; race correctness; bench cpu.
+- [ ] 4.10 Havok waits: why the main thread waits in `sys_cond_wait`
+  (lr 0x00A8B330) and the Havok PPU threads spin in `cellSyncMutexLock`
+  (~12% busy). Check placement (4.2) and the mutex/cond path in
+  `vendor/libs/sync`. Depends on 4.0. M/M.
+  Verify: wait time per frame down; physics drift check; bench cpu.
+
 - [x] 4.1 (first pass, see MACOS-PERF-BACKLOG.md "Wait chain"): job waits are
   SPU work, not wake-up latency. Remaining: Havok-wait hop, core types.
   Trace the wait chain: per hop, start latency vs work (main to
