@@ -69,6 +69,10 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   small props on a denser track. Choose Original and restart again to confirm
   the saved preset restores the stock range. Check an overboost wreck and
   report how Extended feels in play.
+- [ ] M15 (B6) Boost feel: race once at the 60 FPS cap and once at
+  Unlimited, boosting a lot. Does the game still look faster while boosting,
+  and in which mode? Time the whole race with a phone stopwatch; it should
+  match the HUD race time within ~0.5 s.
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -130,6 +134,20 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   Something addresses those surfaces in guest texels. Next: read the
   pass 159/160 and composite shaders (RSX_ENGINE_SHADER_DUMP) and scale only
   0x02A59400 / its zeta / 0x02AC9C00, or do a depth-aware upsample instead.
+- [ ] B6 "When I boost, the whole race incl. opponents runs faster" (user
+  report, 2026-12-10). Measured, no timing bug found: in
+  `~/Developer/motorstorm-work/boost-clock` (Grizzly, scripted
+  throttle/boost windows, HUD clock read by OCR vs host time) the race clock
+  advanced 1.000 / 0.999 s per real second in boost windows at Unlimited and
+  1.001 at the 60 FPS cap (throttle windows 1.000-1.006). An instrumented
+  build (`diagnostic/main.cpp`, logs `motorstorm_fixed_delta` per timer)
+  showed applied/real game time ~1.0 through the race, with short
+  +-10-19% swings over 0.25 s from the 1/8 dt smoothing when FPS changes
+  (timer calls per 0.25 s rose from ~15 to ~20 while boosting). The
+  0.2-0.5x windows in both runs were the game's own slow-motion wreck
+  camera. Likely perception: boost FOV/blur, FPS rising during boost,
+  opponents' catch-up AI. Close after M15; if the user still sees it,
+  record a video with a stopwatch and compare at 60 vs Unlimited.
 
 ## Phase 0: hygiene and baseline (first thing)
 

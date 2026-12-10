@@ -12,6 +12,8 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
   reverted), B1 car sunk into the ground in the crash scene, 4b.1 real-time
   menus at Unlimited, then the rest of Track A/B. 3.4 (MetalFX Temporal) is
   deferred by the user. Research is in `MACOS-PERF-BACKLOG.md`.
+- B6 (boost feels faster): measured, game time tracks real time in boost;
+  waits for the user's M15 (details in the TODO).
 - Check `uptime` before benchmarking (load average below 12). The B2 runs
   started at 3.95–11.97. Earlier HUD/noise/VSync changes lack isolated FPS
   measurements.
