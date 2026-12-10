@@ -104,6 +104,7 @@ tests pending (user)" in `MACOS-TODO.md`.
 | 4K max, Unlimited, PGO | 56.4 | GPU 96-97% busy |
 | 720p, Unlimited, `bench.sh cpu` (2026-12-09 evening build) | 78.4 (79.2 / 77.6) | CPU: main thread |
 | 4K max, Unlimited, `bench.sh 4k` (after 2.9/2.10) | 63.9 (63.7 / 64.0) | GPU 94-99% busy |
+| 4K output, MetalFX Spatial 67% (`PS3_UPSCALER=spatial:0.67`) | 75.8 / 71.3 | GPU 97-98% busy |
 
 GPU setting costs at 4K (ablation, measured before the rescale fix):
 MSAA ~10%, 16x aniso ~5%, 4096 vs 2048 shadows ~5%, FXAA ~0.
@@ -150,6 +151,9 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
    `bench.sh 4k` 63.9 FPS.
 12. 2026-12-10 TODO 2.6: 10-bit output and texture LOD bias options (LOD
    bias is macOS 26 only: `MTLSamplerDescriptor.lodBias`).
+13. 2026-12-10 TODO 3.1-3.3: MetalFX Spatial upscaler with the HUD drawn at
+   output resolution (split after the game's composite draw). 4K output from
+   1440p: ~72-76 FPS vs 63.9 native.
 
 ## Known facts worth not rediscovering
 

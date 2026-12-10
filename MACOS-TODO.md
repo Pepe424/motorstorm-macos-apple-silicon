@@ -53,6 +53,10 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   fog should band less (look at the window, not a screenshot of the game
   surface); colours unchanged. Texture LOD Bias needs macOS 26 (greyed out
   on 15).
+- [ ] M10 (3.1-3.3) View > Upscaler > MetalFX Spatial 67%, restart: race
+  image a little softer than native, HUD/timer sharp; menus, vehicle
+  select, pause, results and replays look right (menus are upscaled whole);
+  no flicker on the HUD. Compare FPS with Off.
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -251,17 +255,37 @@ Facts: no 3D/HUD split in the API (render scale applies to every target incl.
 the backbuffer); a real depth surface exists; no velocity buffer is known
 (unverified); the game does not jitter its projection.
 
-- [ ] 3.1 Find the 3D/HUD split point: first 2D draw on the display surface
+- [x] 3.1 Done (2026-12-10): the presented surface's last pass is one
+  opaque composite draw sampling render targets (scene, bloom, luminance),
+  then HUD draws sampling only guest textures (pass dump: race frame, pass
+  213, 14 draws). `eng_fx_split` = first guest-only draw after a draw that
+  sampled a render target; screens without one (menus) are not split.
+  Original plan: Find the 3D/HUD split point: first 2D draw on the display surface
   after the last post-processing pass. Use the pass dump
   (`RSX_ENGINE_PASS_DUMP*`) to characterise it in menus, race, pause, replay.
   Files: `rsx_draw_engine.c`. Depends on 0.4. M/M.
   Verify: split marked correctly in all screens.
-- [ ] 3.2 Two-scale surfaces: scene targets at the input scale, display
+- [x] 3.2 Done differently (2026-12-10): no two-scale surface cache. Every
+  surface renders at the input scale; at the split the presented surface's
+  handle is pointed at the MetalFX output texture until the present
+  (`eng_fx_upscale` / `eng_fx_restore`), so the HUD draws render at output
+  scale through the normal per-target scale. Frames without a split get the
+  whole surface upscaled at present.
+  Original plan: Two-scale surfaces: scene targets at the input scale, display
   surface at output (4K) scale.
   Files: `rsx_metal_backend.m` (`res_scaled`, surface cache),
   `vendor/libs/video/rsx_host_surface.h`. Depends on 3.1. H/H.
   Verify: menus, race, pause correct; no flicker on surface reuse.
-- [ ] 3.3 MetalFX Spatial (`MTLFXSpatialScaler`) at the split; HUD drawn at
+- [x] 3.3 Done (2026-12-10): View > "Upscaler (Restart Required)": Off /
+  MetalFX Spatial at 75 / 67 / 50% render (`GraphicsUpscaler`, env
+  `PS3_UPSCALER=spatial[:ratio]`). MetalFX is dlopen'ed (no link change);
+  falls back to Off if the scaler cannot be created. 4K output, MSAA etc. on:
+  67% (2560x1440) 75.8 / 71.3 FPS, 75% 72.7, 50% 70.2, native 63.9. 50% is
+  slower than 67% with the GPU 98% busy at every ratio: something that does
+  not scale with render size dominates (to check with a trace: shadow maps,
+  90 small passes, 4K FXAA/HUD). Slightly softer fine texture detail than
+  native, HUD native.
+  Original plan: MetalFX Spatial (`MTLFXSpatialScaler`) at the split; HUD drawn at
   native 4K; link MetalFX.framework (macOS only).
   Files: `rsx_metal_backend.m`, `tools/macos_runtime_options.cmake` or port
   CMake. Depends on 3.2, 1.2. 4K max +30-50% (est.), softer than native, M/M.
