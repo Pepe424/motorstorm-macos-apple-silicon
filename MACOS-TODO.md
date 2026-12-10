@@ -57,6 +57,9 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   image a little softer than native, HUD/timer sharp; menus, vehicle
   select, pause, results and replays look right (menus are upscaled whole);
   no flicker on the HUD. Compare FPS with Off.
+- [ ] M11 (B4) Noise: drive fast on dirt (motion blur) at 1440p/4K; the grain
+  in blurred ground should be fine, not blotchy. If it is unchanged, compare
+  with `RSX_METAL_FINE_NOISE=0` and describe where the noise is.
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -80,7 +83,14 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   on vblank (CAMetalLayer with 3 drawables, or a present thread); or tell
   users to use the 60 cap / match the display (120 Hz ProMotion). Decide
   with the user.
-- [ ] B4 Noise in the image (user report, 2026-12-10). Candidates: CAS
+- [ ] B4 Likely fixed (2026-12-10), waiting for M11. User: noise with every
+  setting (aniso, MSAA, CAS on/off). Cause found: the composite jitters its
+  blur taps (motion blur) with a 32x32 R8 noise tile addressed in guest
+  pixels, so at render scale k each noise texel covers k x k pixels and
+  shows as coarse grain. Fix: 32x32 R8 guest textures are stored k times
+  finer, filled from the game's own values by hash (`s_eng_noise_k`,
+  `RSX_METAL_FINE_NOISE=0` disables).
+  Old notes: Noise in the image (user report, 2026-12-10). Candidates: CAS
   sharpening, FXAA on top of MSAA, MetalFX Spatial sharpening, the game's
   own film grain / dithering. Bisect with the View menu (sharpening off,
   FXAA off, upscaler off) and frame dumps; ask the user which settings were on.
