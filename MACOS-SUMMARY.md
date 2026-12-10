@@ -204,6 +204,9 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
 19. 2026-12-10 B7: audio offered as stereo only plus a peak limiter on the
     final mix (the 7.1 fold hard-clipped 14.7% of race samples). Waiting
     for M16.
+20. 2026-12-10 2.7 follow-up: HUD text crisper (edge-adaptive HUD upscale,
+    8192 cap so 2048 font atlases get 3x at 4K). Timer/POS edge gradient
+    at 4K +34% / +25%. Waiting for M12.
 
 ## Runtime switches and options (macOS)
 

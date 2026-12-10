@@ -61,7 +61,10 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   in blurred ground should be fine, not blotchy. If it is unchanged, compare
   with `RSX_METAL_FINE_NOISE=0` and describe where the noise is.
 - [ ] M12 (2.7) HUD/menu text with View > Sharper HUD Text on vs off; look
-  for halos or broken HUD elements (needle, map, boost bar).
+  for halos or broken HUD elements (needle, map, boost bar). Since
+  `a99e37fb` (user: timer, boost squares, POS, language and pause menu
+  text still soft): glyph edges are re-thresholded; check that text is
+  crisper and that curves don't look jagged, glows stay soft.
 - [ ] M13 (B3) Unlimited cap with View > VSync on: no tearing; FPS up to the
   display refresh. With VSync off tearing returns (expected).
 - [ ] M14 (B2) Set View > Detail Distance to Extended, restart and compare
@@ -338,7 +341,9 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   Verify: sky-gradient screenshots (banding), bench 4k.
 - [x] 2.7 Option (a) done (2026-12-10, user's choice): after the HUD split,
   each guest 2D texture the HUD samples is upscaled once to the output
-  scale (cap 4096 px; clamped Catmull-Rom on premultiplied colour, mipmaps
+  scale (cap 8192 px since `a99e37fb`; clamped Catmull-Rom, hard edges
+  re-thresholded to ~1 output texel; `RSX_METAL_HUD_LOG=1` lists the HUD
+  textures on premultiplied colour, mipmaps
   when the source has them), cached per handle, dropped on re-upload, and
   bound for the HUD draws. View > "Sharper HUD Text (Upscaled)" (live,
   `GraphicsHudSharp`, env `PS3_HUD_SHARP`), default on, works with or
