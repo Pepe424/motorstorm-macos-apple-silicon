@@ -64,6 +64,11 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   for halos or broken HUD elements (needle, map, boost bar).
 - [ ] M13 (B3) Unlimited cap with View > VSync on: no tearing; FPS up to the
   display refresh. With VSync off tearing returns (expected).
+- [ ] M14 (B2) Set View > Detail Distance to Extended, restart and compare
+  grass and ground detail at the same spot in a race. Check stones and other
+  small props on a denser track. Choose Original and restart again to confirm
+  the saved preset restores the stock range. Check an overboost wreck and
+  report how Extended feels in play.
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -76,21 +81,15 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   projection, or physics position (vehicle actually placed low: timing /
   `motorstorm_fixed_delta` at high FPS; compare at 60 FPS cap). Get a frame
   dump of a wreck at 60 and Unlimited first. Verify: user play-test (M-list).
-- [ ] B2 In progress. User wants a settings option for the grass / small
-  object distance. Found so far (pass dump 2026-12-10, race frame): scene
-  order = shadow map (pass 153, 340 draws) -> depth prepass into the
-  portrait scene depth (154, 221 draws) -> main MRT pass (155, 607 draws;
-  grass tufts and rocks are already there) -> lighting/second accumulation
-  (158, 175 blended draws with one 128x128 DXT1 texture: not grass). No
-  draw uses alpha test (foliage blends). Next: split pass 155 by pipeline
-  and texture to find the grass/stone draws, dump their vertex constants
-  per frame (fade/scale distance in the VS?), then find the CPU/SPU code
-  that decides which instances get drawn (the spawn radius) and expose a
-  multiplier as View > Detail Distance.
-- [ ] B2 Pop-in: grass, stones and small props appear close in front of the
-  car (user report, 2026-12-10). The game's own draw distance / LOD; with
-  4K output it is more visible. Belongs to 2.8 (find the LOD distance
-  constants or the per-object distance cull in PPU/SPU code).
+- [x] B2 GroundRush Detail Distance. View > Detail Distance offers Original
+  (1×, default) and Extended (1.5×), applied after restart. Production Grizzly
+  screenshots show farther grass with Extended (slight camera yaw difference).
+  Two 18-sample runs per preset averaged 62.05 / 63.33 FPS at 4K max and
+  75.83 / 75.94 FPS at 720p CPU (Original / Extended, minimized, muted,
+  Unlimited). Extended at the 60 FPS cap reached the race HUD, then Pause,
+  Quit Race, Yes, Play and the Coyote Rage 3-lap HUD. Preset persistence, a
+  denser track, overboost wreck and play feel remain in M14. Broader stone
+  and small-prop LOD coverage remains open in 2.8.
 - [x] B3 Done (2026-12-10): the user's play log ran the Unlimited cap
   throughout (~60 FPS, vsync off), so "tearing at 60" was the frame rate,
   not the 60 cap. View > "VSync (No Tearing)" (default on, live,
@@ -330,10 +329,10 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   scales (the HUD is 720p art drawn into the scaled backbuffer).
   Files: `rsx_draw_engine.c`, `rsx_metal_backend.m`. Depends on 3.1.
   Quality, M/M. Verify: HUD crops at 4K before/after.
-- [ ] 2.8 Draw distance / LOD override: research the game's LOD distance
-  constants in the PPU code; expose as an option only if found and stable.
-  Files: `port/` patch tool like `tools/patch_frame_step.py`. Depends on 0.4.
-  Quality with CPU+GPU cost, H/H. Verify: screenshots, bench both modes.
+- [ ] 2.8 Draw distance / LOD override. B2 implements the GroundRush
+  option with two hash-checked loader hooks in `tools/patch_detail_distance.py`.
+  B2 benchmarks and race flow are verified. Check broader stone and small-prop
+  LOD on a denser track (M14) before closing this item.
 
 ## Phase 3: MetalFX
 
@@ -523,4 +522,4 @@ discussion.
 | Frame interpolation | macOS 26, device support, 3.1 HUD split | hidden on macOS 15; off by default |
 | Frame interpolation | FPS cap 30 | disabled |
 | FPS cap Unlimited | none | menus paced to 60 (`0f9a7a1`) |
-| Draw distance / LOD | none | only if 2.8 finds a stable patch |
+| Detail Distance (GroundRush) | none | restart required |

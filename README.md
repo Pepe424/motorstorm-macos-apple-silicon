@@ -69,6 +69,7 @@ Environment variables override them for one launch:
 | Anti-aliasing | `RSX_METAL_NATIVE_MSAA`, `PS3_AA` | the game's own 2x MSAA; FXAA |
 | Anisotropic filtering | `PS3_ANISO` | 1-16 |
 | Shadow map resolution | `PS3_SHADOW_SCALE` | 1, 2, 4 (1024-4096) |
+| Detail Distance (restart) | `MOTORSTORM_DETAIL_DISTANCE` | 1 (Original, default), 1.5 (Extended ground detail) |
 | Sharpening | `PS3_SHARPEN` | 0-1 |
 | Window size | `PS3RECOMP_METAL_WINDOW` | e.g. `1280x720` |
 

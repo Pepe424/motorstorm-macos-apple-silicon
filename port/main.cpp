@@ -40,6 +40,7 @@
 #include "apple_game_qos.h"
 #include "ps3emu/passive_threads.h"
 
+#include <cmath>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -200,6 +201,7 @@ extern "C" int  rsx_metal_backend_pump_messages(void);
 typedef void (*rsx_metal_fps_cap_cb)(int cap_preset, double vblank_hz);
 extern "C" void rsx_metal_set_fps_cap_handler(rsx_metal_fps_cap_cb cb);
 extern "C" int  rsx_metal_macos_saved_fps_cap(double* out_vblank_hz);
+extern "C" float rsx_metal_macos_detail_distance_scale(void);
 #endif
 #  define rsx_backend_init    rsx_metal_backend_init
 #  define rsx_backend_present rsx_metal_backend_present
@@ -516,6 +518,30 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
     }
     ppu_guest_call(opd, a0, a1, a2, a3, a4, a5, a6, a7);
 }
+
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+extern "C" void motorstorm_scale_detail_distance(uint32_t resource)
+{
+    const float scale = rsx_metal_macos_detail_distance_scale();
+    if (scale == 1.0f) return;
+
+    // GroundRush uses Far to select cells and derives its fade from both fields after loading.
+    uint32_t near_bits = vm_read32(resource + 0x4A8);
+    uint32_t far_bits = vm_read32(resource + 0x4AC);
+    float near_distance, far_distance;
+    memcpy(&near_distance, &near_bits, sizeof near_distance);
+    memcpy(&far_distance, &far_bits, sizeof far_distance);
+    near_distance *= scale;
+    far_distance *= scale;
+    if (!std::isfinite(near_distance) || !std::isfinite(far_distance) || near_distance >= far_distance)
+        return;
+
+    memcpy(&near_bits, &near_distance, sizeof near_bits);
+    memcpy(&far_bits, &far_distance, sizeof far_bits);
+    vm_write32(resource + 0x4A8, near_bits);
+    vm_write32(resource + 0x4AC, far_bits);
+}
+#endif
 
 /* A fixed-step game timer copies its config's step, 1000000 * vblanks / rate *
  * scale us (config +0x00, +0x18 / +0x10 / +0x14), every frame: 33.3 ms at the

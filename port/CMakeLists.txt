@@ -66,15 +66,15 @@ endif()
 list(LENGTH RECOMP_SOURCES RECOMP_SOURCE_COUNT)
 message(STATUS "Lifted sources:  ${RECOMP_SOURCE_COUNT} file(s)")
 
-# Out-of-tree macOS timing patches; RECOMP_DIR stays immutable.
+# Out-of-tree lifted-code hooks; RECOMP_DIR stays immutable.
 option(MOTORSTORM_FRAME_STEP_HOOK "Route fixed timer step and race-lobby countdown through host hooks" OFF)
 if(MOTORSTORM_FRAME_STEP_HOOK)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(frame_step_units 044 058)
+    set(ppu_hook_units 044 058)
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        list(APPEND frame_step_units 031)
+        list(APPEND ppu_hook_units 031)
     endif()
-    foreach(unit IN LISTS frame_step_units)
+    foreach(unit IN LISTS ppu_hook_units)
         set(original "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
         if(EXISTS "${original}")
             set(framed "${CMAKE_CURRENT_BINARY_DIR}/frame_step/ppu_recomp_${unit}.cpp")
@@ -83,9 +83,22 @@ if(MOTORSTORM_FRAME_STEP_HOOK)
                     --unit "${unit}" --input "${original}" --output "${framed}"
                 DEPENDS "${original}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_frame_step.py"
                 VERBATIM)
-            set(FRAME_STEP_OUT_${unit} "${framed}")
+            set(PPU_HOOK_OUT_${unit} "${framed}")
         endif()
     endforeach()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND EXISTS "${RECOMP_DIR}/ppu_recomp_060.cpp")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(DETAIL_DISTANCE_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/detail_distance/ppu_recomp_060.cpp")
+    add_custom_command(OUTPUT "${DETAIL_DISTANCE_SOURCE}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_detail_distance.py"
+            --input "${RECOMP_DIR}/ppu_recomp_060.cpp" --output "${DETAIL_DISTANCE_SOURCE}"
+        DEPENDS "${RECOMP_DIR}/ppu_recomp_060.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_detail_distance.py"
+        VERBATIM)
+    set(PPU_HOOK_OUT_060 "${DETAIL_DISTANCE_SOURCE}")
+    list(APPEND ppu_hook_units 060)
 endif()
 
 # Four sampled functions, with original bodies retained for process-level A/B.
@@ -128,8 +141,8 @@ if(MOTORSTORM_PPU_LOCALS)
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_native_copy.py"
                 --original "${original}" --file "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
         endif()
-        if(MOTORSTORM_FRAME_STEP_HOOK AND DEFINED FRAME_STEP_OUT_${unit})
-            set(locals_input "${FRAME_STEP_OUT_${unit}}")
+        if(DEFINED PPU_HOOK_OUT_${unit})
+            set(locals_input "${PPU_HOOK_OUT_${unit}}")
         endif()
         set(specialized "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
         add_custom_command(OUTPUT "${specialized}"
@@ -144,19 +157,17 @@ if(MOTORSTORM_PPU_LOCALS)
             VERBATIM)
         list(REMOVE_ITEM RECOMP_SOURCES "${original}")
         list(APPEND RECOMP_SOURCES "${specialized}")
-        set(FRAME_STEP_CONSUMED_${unit} TRUE)
+        set(PPU_HOOK_CONSUMED_${unit} TRUE)
     endforeach()
 endif()
-if(MOTORSTORM_FRAME_STEP_HOOK)
-    foreach(unit IN LISTS frame_step_units)
-        if(DEFINED FRAME_STEP_OUT_${unit} AND NOT FRAME_STEP_CONSUMED_${unit})
-            list(REMOVE_ITEM RECOMP_SOURCES "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
-            list(APPEND RECOMP_SOURCES "${FRAME_STEP_OUT_${unit}}")
-            set_property(SOURCE "${FRAME_STEP_OUT_${unit}}" APPEND PROPERTY
-                INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${RECOMP_DIR}")
-        endif()
-    endforeach()
-endif()
+foreach(unit IN LISTS ppu_hook_units)
+    if(DEFINED PPU_HOOK_OUT_${unit} AND NOT PPU_HOOK_CONSUMED_${unit})
+        list(REMOVE_ITEM RECOMP_SOURCES "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
+        list(APPEND RECOMP_SOURCES "${PPU_HOOK_OUT_${unit}}")
+        set_property(SOURCE "${PPU_HOOK_OUT_${unit}}" APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${RECOMP_DIR}")
+    endif()
+endforeach()
 
 # iOS scheduling for the measured physics counting-semaphore wait. The
 # immutable macOS source/builder never consumes this generated copy.
@@ -948,6 +959,15 @@ foreach(unit IN LISTS PPU_LOCALS_UNITS)
     endforeach()
 endforeach()
 
+if(DETAIL_DISTANCE_SOURCE AND DETAIL_DISTANCE_SOURCE IN_LIST RECOMP_SOURCES)
+    foreach(property COMPILE_OPTIONS COMPILE_DEFINITIONS)
+        get_source_file_property(value "${RECOMP_DIR}/ppu_recomp_060.cpp" ${property})
+        if(value)
+            set_property(SOURCE "${DETAIL_DISTANCE_SOURCE}" APPEND PROPERTY ${property} "${value}")
+        endif()
+    endforeach()
+endif()
+
 if(COUNTING_WAIT_SOURCE)
     foreach(property COMPILE_OPTIONS COMPILE_DEFINITIONS)
         get_source_file_property(value "${COUNTING_WAIT_ORIGINAL}" ${property})
@@ -996,6 +1016,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
     foreach(unit IN ITEMS 090 075 092 091 082 002 065 076 035 060 064 063 070 055 074 068 056 029 081 089 062 079 030 057 083)
         foreach(cand IN ITEMS
             "${CMAKE_CURRENT_BINARY_DIR}/counting_wait/ppu_recomp_${unit}.cpp"
+            "${CMAKE_CURRENT_BINARY_DIR}/detail_distance/ppu_recomp_${unit}.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp"
             "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
             if(cand IN_LIST RECOMP_SOURCES)

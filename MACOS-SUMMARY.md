@@ -5,20 +5,16 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
 ## Handoff (state on 2026-12-10)
 
-- Branch `macos/dev` (repo and `vendor/ps3recomp`), pushed to `fork`, tree
-  clean. `build/game/MotorStormRecomp` = `build/pgo` = HEAD (all fixes
-  below). The user has not play-tested most of it yet: "Manual tests
-  pending (user)" in `MACOS-TODO.md` (M1-M13) is the list; move an item to
-  History here only after the user reports it passes.
-- Open work, in the user's order: B2 draw distance option (in progress,
-  notes in the TODO), B5 blocky particle edges (first attempt reverted,
-  notes in the TODO), B1 car sunk into the ground in the crash scene, 4b.1
-  real-time menus at Unlimited, then the rest of Track A/B
-  (`MACOS-TODO.md` "Execution order"). 3.4 (MetalFX Temporal) is deferred
-  by the user: research in `MACOS-PERF-BACKLOG.md`.
-- Benchmarks are only valid with the machine idle (load average < 12):
-  `uptime` first. The last session ended with load ~35-130 from other
-  processes, so the HUD/noise/VSync changes have no clean FPS number yet.
+- Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed B2 PGO
+  build is installed as `build/game/MotorStormRecomp`. See "Manual tests
+  pending (user)" in `MACOS-TODO.md` for play-test checks.
+- Open work, in the user's order: B5 blocky particle edges (first attempt
+  reverted), B1 car sunk into the ground in the crash scene, 4b.1 real-time
+  menus at Unlimited, then the rest of Track A/B. 3.4 (MetalFX Temporal) is
+  deferred by the user. Research is in `MACOS-PERF-BACKLOG.md`.
+- Check `uptime` before benchmarking (load average below 12). The B2 runs
+  started at 3.95–11.97. Earlier HUD/noise/VSync changes lack isolated FPS
+  measurements.
 - Test runs start minimized (`bench.sh`, `PS3RECOMP_METAL_BACKGROUND=min`):
   keep it that way, the user works on the same Mac.
 
@@ -49,7 +45,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binary | `build/game/MotorStormRecomp` = copy of `build/pgo` (2026-12-09 evening: native copy, NEON vperm, CPU-race PGO profile) |
+| Current binary | `build/game/MotorStormRecomp` = signed B2 copy of `build/pgo/MotorStormRecomp` (2026-12-10, CPU-race PGO profile) |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -87,8 +83,10 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 The current best binary is `build/game/MotorStormRecomp` (= `build/pgo`, PGO
 profile `~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata`,
 trained on a CPU-bound 720p race; includes the native copy, NEON vperm and
-the MSAA "synced" state from TODO 2.1). Not yet play-tested: see "Manual
-tests pending (user)" in `MACOS-TODO.md`.
+the GroundRush Detail Distance option). SHA-256:
+`652126daf7128857aea4fdc1e5bbf672a8fe9dcbf930ab5f445909c5796c84cf`.
+The previous build is backed up in
+`~/Developer/motorstorm-work/b2-probe/pre-b2-MotorStormRecomp`.
 
 ## Benchmarks (tools/perf)
 
@@ -124,6 +122,15 @@ tests pending (user)" in `MACOS-TODO.md`.
 | 720p, Unlimited, `bench.sh cpu` (2026-12-09 evening build) | 78.4 (79.2 / 77.6) | CPU: main thread |
 | 4K max, Unlimited, `bench.sh 4k` (after 2.9/2.10) | 63.9 (63.7 / 64.0) | GPU 94-99% busy |
 | 4K output, MetalFX Spatial 67% (`PS3_UPSCALER=spatial:0.67`) | 75.8 / 71.3 | GPU 97-98% busy |
+
+B2 production A/B on The Grizzly ran minimized, muted and Unlimited, with
+two 18-sample runs per preset. FPS is the mean of both runs, with each run
+in parentheses.
+
+| Render | Original | Extended |
+|---|---:|---:|
+| 4K max | 62.05 (63.88 / 60.22) | 63.33 (64.50 / 62.16) |
+| 720p CPU | 75.83 (74.06 / 77.60) | 75.94 (74.60 / 77.28) |
 
 GPU setting costs at 4K (ablation, measured before the rescale fix):
 MSAA ~10%, 16x aniso ~5%, 4096 vs 2048 shadows ~5%, FXAA ~0.
@@ -182,6 +189,15 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
    Catmull-Rom) and bound for the HUD draws after the split. Waiting for M12.
 17. 2026-12-10 B3: VSync option, also at the Unlimited cap (the user's
    tearing). Waiting for M13.
+18. 2026-12-10 B2: Detail Distance scales GroundRush Near/Far after either
+    resource reader, ahead of cell selection and fade. A diagnostic check at
+    the Grizzly bridge found no cell or instance limit hits in that segment.
+    Production screenshots show farther grass in Extended, with slight
+    camera yaw differences. Local A/B image:
+    `~/Developer/motorstorm-work/b2-probe/production-grizzly-detail.jpg`.
+    At the 60 FPS cap with Extended, the run reached the race HUD, paused,
+    confirmed Quit Race, and used Play to reach the Coyote Rage 3-lap HUD.
+    M14 covers preset persistence, broader terrain detail, wreck and feel.
 
 ## Runtime switches and options (macOS)
 
@@ -193,6 +209,7 @@ the env var overrides the saved value. "Off" switches exist for A/B tests.
 | Upscaler (restart), `PS3_UPSCALER=off\|spatial[:ratio]` | MetalFX Spatial, HUD at output res | off |
 | Sharper HUD Text, `PS3_HUD_SHARP` | upscaled HUD textures | on |
 | VSync (No Tearing), `PS3_VSYNC` | displaySync also at Unlimited | on |
+| Detail Distance (restart), `MOTORSTORM_DETAIL_DISTANCE` | GroundRush range, Original (`1`) or Extended (`1.5`) | Original |
 | 10-bit Output (restart), `PS3_10BIT` | BGR10A2 drawable | off |
 | Texture LOD Bias, `PS3_LOD_BIAS` | macOS 26 only | Auto |
 | `RSX_METAL_MSAA_KEEP=0` | MSAA copies not kept synced (2.1) | on |

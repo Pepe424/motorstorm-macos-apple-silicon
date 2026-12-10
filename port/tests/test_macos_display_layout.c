@@ -86,6 +86,15 @@ static void test_graphics_quality_options(void)
     assert(rsx_metal_resolve_fps_cap("59.94", "unlimited", &from_env) == RSX_FPS_CAP_30 && from_env == 1);
     assert(rsx_metal_resolve_fps_cap("240", "30", &from_env) == RSX_FPS_CAP_UNLIMITED && from_env == 1);
 
+    // Ground detail is launch-only, with an explicit override and stock fallback.
+    assert(rsx_metal_resolve_detail_distance(NULL, NULL, &from_env) == 0 && from_env == 0);
+    assert(rsx_metal_resolve_detail_distance(NULL, "1.5", &from_env) == 1 && from_env == 0);
+    assert(rsx_metal_resolve_detail_distance("", "1.5", &from_env) == 1 && from_env == 0);
+    assert(rsx_metal_resolve_detail_distance("1.5", "1", &from_env) == 1 && from_env == 1);
+    assert(rsx_metal_resolve_detail_distance("1", "1.5", &from_env) == 0 && from_env == 1);
+    assert(rsx_metal_resolve_detail_distance("2", "1.5", &from_env) == 0 && from_env == 1);
+    assert(rsx_metal_resolve_detail_distance(NULL, "bogus", NULL) == 0);
+
     // Shadow Map Scale (default 2 = High 2048)
     assert(rsx_metal_resolve_shadow_scale(NULL, NULL, &from_env) == 2 && from_env == 0);
     assert(rsx_metal_resolve_shadow_scale(NULL, "1", &from_env) == 1 && from_env == 0);
