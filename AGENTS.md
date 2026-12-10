@@ -113,6 +113,32 @@ One repo, fixed paths, so every agent works in the same space.
 - Only the user's play-test confirms feel (shake, steering, speed); say when
   something still needs it.
 
+## 6a. Token economy (mandatory)
+
+Every agent turn re-sends the whole conversation, so waiting and images
+dominate cost (a 2026-12-10 Codex session: 65M input tokens for 71K output,
+mostly 45 s sleep polls and 30 screenshots kept in a 325K context).
+
+- Start in `~/Developer/motorstorm-worktrees/macos` (the main checkout has a
+  different AGENTS.md). One session per TODO item; start a new session or
+  compact when the context passes ~150K tokens. Before ending a session,
+  leave the state in `MACOS-TODO.md` / `MACOS-SUMMARY.md` so the next one
+  needs no history.
+- No sub-agents, parallel agents or orchestrator/worker setups unless the
+  user asks for them; the work here is sequential (build, run, measure).
+- Wait for long commands (build ~3-5 min, `bench.sh` ~4 min, a race capture
+  ~2.5 min) with one blocking call and a long timeout (up to 10 min). Never
+  poll with sleep/wait loops shorter than 5 minutes, never wait on another
+  agent with short timeouts.
+- Images: compare frames with numbers first (pixel diff, crop mean/variance,
+  OCR). Look at an image only when a number cannot answer the question: one
+  small crop (<= 768 px), at most two per question, not kept across many
+  turns.
+- Keep command output short: `tail`, `grep`, `head -c`; never print logs,
+  traces or generated code whole. Read files by line range.
+- Do not re-read files or re-run commands whose result is already in the
+  conversation.
+
 ## 7. Reporting
 
 - Report what was measured, with numbers, and what was not. "Built, not
