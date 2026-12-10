@@ -10,8 +10,8 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
   pending (user)" in `MACOS-TODO.md` for play-test checks.
 - Open work, in the user's order: B5 blocky particle edges (first attempt
   reverted), B1 car sunk into the ground in the crash scene, 4b.1 real-time
-  menus at Unlimited, then the rest of Track A/B. 3.4 (MetalFX Temporal) is
-  deferred by the user. Research is in `MACOS-PERF-BACKLOG.md`.
+  menus at Unlimited, then the rest of Track A/B. 3.4 (MetalFX Temporal) comes
+  after 4b.1, as the full per-object-motion solution (user decision). Research is in `MACOS-PERF-BACKLOG.md`.
 - B6 (boost feels faster): measured, game time tracks real time in boost;
   waits for the user's M15 (details in the TODO).
 - B7 (audio distortion) fixed, waiting for the user's M16.

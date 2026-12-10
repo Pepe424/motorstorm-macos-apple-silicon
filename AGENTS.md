@@ -5,6 +5,12 @@ Gemini). `CLAUDE.md` and `GEMINI.md` are symlinks to it. Change rules only
 here.
 User instructions in the conversation override this file.
 
+Project standard (user, 2026-12-10): make it perfect, whatever it costs:
+code quality, image quality and speed. Effort or difficulty is never a
+reason to defer, downscope or take an approximation; pick the correct,
+complete solution (e.g. real per-object motion vectors, not camera-only)
+and implement it cleanly, with verification numbers.
+
 ## 1. Read first
 
 1. `MACOS-SUMMARY.md`: goal, current state, numbers, history, build and

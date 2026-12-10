@@ -410,9 +410,28 @@ the backbuffer); a real depth surface exists; no velocity buffer is known
   Files: `rsx_metal_backend.m`, `tools/macos_runtime_options.cmake` or port
   CMake. Depends on 3.2, 1.2. 4K max +30-50% (est.), softer than native, M/M.
   Verify: bench 4k at input 1440p; crop comparisons vs native 4K.
-- [ ] 3.4 Research done (2026-12-10, MACOS-PERF-BACKLOG.md "MetalFX Temporal
-  inputs"); implementation waits on the user's decision (per-object motion
-  is the expensive part). Findings: camera = `clip = M(c64..c67) x (world -
+- [ ] 3.4 Decided (user, 2026-12-10): full solution, option (b), real
+  per-object motion vectors; no camera-only shortcut. Research:
+  MACOS-PERF-BACKLOG.md "MetalFX Temporal inputs". Plan:
+  1. Draw identity across frames: key each scene draw by guest vertex
+     buffer address + index buffer/range + pipeline (+ order among equal
+     keys); keep last frame's object matrix (c256..c259) and camera
+     (c64..c68) per key. Measure the match rate on a race (target: every
+     moving car/wheel/rider/debris draw matched; log misses).
+  2. Motion output: in the translated scene vertex shaders compute the
+     previous clip position (previous camera x previous object matrix, same
+     skinning/vertex path), pass both to the fragment stage and write
+     screen-space motion into an extra MRT (RG16F), transposed like the
+     scene. Unmatched draws: camera-only motion + a reactive-mask bit.
+     Particles/alpha: reactive mask.
+  3. Jitter: Halton(2,3) sub-pixel offset via `vp_posoffset` (c513) on the
+     camera draws; un-jitter for the HUD split; negative mip bias by the
+     upscale ratio.
+  4. `MTLFXTemporalScaler` at the existing HUD split (3.1 path): colour,
+     depth (transposed to display space), motion, reactive mask, reset on
+     camera cuts/menus/replays; menu Upscaler gains "Temporal[:ratio]",
+     Spatial stays as fallback (resolver/caps, older macOS).
+  Original notes: Findings: camera = `clip = M(c64..c67) x (world -
   c68)` in the scene vertex shaders, shared by ~820 scene draws per frame
   (recoverable per frame); jitter can go into `vp_posoffset` (c513) of the
   draws carrying that camera, no shader change; the scene is rendered
