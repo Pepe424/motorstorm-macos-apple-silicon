@@ -151,41 +151,20 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   camera. Likely perception: boost FOV/blur, FPS rising during boost,
   opponents' catch-up AI. Close after M15; if the user still sees it,
   record a video with a stopwatch and compare at 60 vs Unlimited.
-- [ ] B7 Audio too loud and distorted, "like a hi-fi turned up too far"
-  (user report, 2026-12-10). Work it in `~/Developer/motorstorm-worktrees/audio`
-  (branch `macos/audio`; see MACOS-SUMMARY Handoff). Likely cause (code
-  read, not yet measured):
-  `vendor/ps3recomp/libs/audio/cellAudio.c` `audio_mix_one_block()` sums
-  every port into `s_mix_buffer` as float with no gain stage and no clamp
-  (comment at the end: "preserve floating-point headroom"), and macOS plays
-  it through SDL2 as `AUDIO_F32SYS` stereo. For 8-channel ports the stereo
-  downmix adds C x0.707 and (rear + side) x0.707 on top of L/R, so a side
-  can reach ~3.1x full scale; several ports add up further. Samples above
-  1.0 are hard-clipped by SDL/CoreAudio: harsh distortion on loud
-  engines/crashes. The PS3 hands 7.1 to the TV/receiver, which never
-  folds it this hot.
-  Steps:
-  1. Measure: a race (not `PS3_MUTE`, it silences only at the device) with
-     `AUDIO_PEAK=1` (per-second peak of the mix) and `AUDIO_WAV=<file>`
-     (raw f32le stereo 48 kHz). Log the ports' `nChannel` and count samples
-     with |x| > 1.0. Confirms the cause if peaks exceed 1.0 when it sounds
-     bad.
-  2. Fix in the mix, then before submit:
-     a. Normalized 7.1 -> stereo downmix: scale the folded L/R so
-        coefficients sum to 1 per side (L + 0.707 C + 0.707 Ls + 0.707 Lrs,
-        then x1/3.12; check how RPCS3 normalizes its downmix before
-        choosing); compare loudness with the user.
-     b. A soft limiter on the final stereo mix (e.g. unity below ~0.8,
-        smooth knee to 1.0, or a short-attack/slow-release peak limiter),
-        so summed ports never hard-clip. Cheap: 512 samples per block.
-     c. Optional menu option "Audio > Volume" (100/75/50%, NSUserDefaults
-        like the other settings, env `PS3_VOLUME`) applied before the
-        limiter.
-  3. `cellAudio.c` is shared with iOS and Windows: guard macOS-only
-     behaviour with `#if !TARGET_OS_IPHONE` (or apply to all and say so in
-     the commit), regenerate `patches/ps3recomp-local.patch`.
-  Verify: AUDIO_WAV of the same race segment before/after (no samples
-  above 1.0, peak/RMS numbers in the commit), then M16.
+- [ ] B7 Fixed (2026-12-10, runtime `76cd1076`), waiting for M16. User:
+  audio too loud and distorted, "like a hi-fi turned up too far". Cause,
+  measured with `AUDIO_WAV` over a 70 s Grizzly race: the runtime offered
+  7.1, so MotorStorm mixed 8 channels; the stereo fold peaked at 3.7x full
+  scale and CoreAudio hard-clipped 14.7% of samples. Fix
+  (`libs/misc/cellAvconfExt.c`, `libs/audio/cellAudio.c`, macOS only):
+  offer only stereo (the game then configures 2 channels with the PS3
+  downmixer; mix RMS 0.69 -> 0.34, still peaks ~2x), plus a peak limiter
+  on the final mix (instant attack, 100 ms release, ceiling 0.97). Result:
+  peak 0.97, no samples above 1.0, RMS 0.30. A/B: `PS3_AUDIO_CHANNELS=8`
+  (old 7.1 offer), `PS3_AUDIO_LIMIT=0`. Recordings in
+  `~/Developer/motorstorm-work/b7` (`ch8.f32` old, `ch2.f32`, `fix.f32`).
+  Not done: a Volume menu option (not needed so far; add if M16 says it is
+  too quiet or too loud).
 
 ## Phase 0: hygiene and baseline (first thing)
 

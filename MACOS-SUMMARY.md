@@ -14,15 +14,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
   deferred by the user. Research is in `MACOS-PERF-BACKLOG.md`.
 - B6 (boost feels faster): measured, game time tracks real time in boost;
   waits for the user's M15 (details in the TODO).
-- B7 (audio distortion) runs in parallel in
-  `~/Developer/motorstorm-worktrees/audio`, branch `macos/audio` (repo and
-  runtime), created from `627ca2b` / runtime `02ce218e` with copies of
-  `port/recompiled`, `port/spu`, `gamedata` and `build/ocr_frame`; no build
-  yet. First step there: `BUILD_DIR=build/pgo
-  PGO_PROFILE=~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata
-  sh tools/build_macos_1080p60.sh`, then `codesign --force --sign -
-  build/pgo/MotorStormRecomp`. `macos/audio` stays local (only `macos/dev` is
-  pushed to `fork`).
+- B7 (audio distortion) fixed, waiting for the user's M16.
   Rules for parallel sessions: `AGENTS.md` §2 and §6.
 - Check `uptime` before benchmarking (load average below 12). The B2 runs
   started at 3.95–11.97. Earlier HUD/noise/VSync changes lack isolated FPS
@@ -210,6 +202,9 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
     At the 60 FPS cap with Extended, the run reached the race HUD, paused,
     confirmed Quit Race, and used Play to reach the Coyote Rage 3-lap HUD.
     M14 covers preset persistence, broader terrain detail, wreck and feel.
+19. 2026-12-10 B7: audio offered as stereo only plus a peak limiter on the
+    final mix (the 7.1 fold hard-clipped 14.7% of race samples). Waiting
+    for M16.
 
 ## Runtime switches and options (macOS)
 
@@ -222,6 +217,8 @@ the env var overrides the saved value. "Off" switches exist for A/B tests.
 | Sharper HUD Text, `PS3_HUD_SHARP` | upscaled HUD textures | on |
 | VSync (No Tearing), `PS3_VSYNC` | displaySync also at Unlimited | on |
 | Detail Distance (restart), `MOTORSTORM_DETAIL_DISTANCE` | GroundRush range, Original (`1`) or Extended (`1.5`) | Original |
+| `PS3_AUDIO_CHANNELS=2\|6\|8` (no menu) | LPCM channels offered to the game | 2 |
+| `PS3_AUDIO_LIMIT=0` (no menu) | disables the final-mix peak limiter | on |
 | 10-bit Output (restart), `PS3_10BIT` | BGR10A2 drawable | off |
 | Texture LOD Bias, `PS3_LOD_BIAS` | macOS 26 only | Auto |
 | `RSX_METAL_MSAA_KEEP=0` | MSAA copies not kept synced (2.1) | on |
