@@ -53,6 +53,9 @@
 #include <TargetConditionals.h>
 #include <unistd.h>
 #if !TARGET_OS_IPHONE
+#ifdef MOTORSTORM_MENU_PROBE
+#include <mutex>
+#endif
 #define MOTORSTORM_PLAYER_OPTIONS_SYNC_RUNTIME 1
 #include "player_options_sync.h"
 #endif
@@ -176,6 +179,78 @@ unsigned cellGcm_flip_request_count(void);
 void*    cellGcm_fifo_kick_event(void);
 void     cellGcm_fifo_kick_wait(unsigned ms);
 }
+
+#if defined(__APPLE__) && !TARGET_OS_IPHONE && defined(MOTORSTORM_MENU_PROBE)
+extern "C" const bool motorstorm_menu_probe_enabled = [] {
+    const char* value = getenv("MOTORSTORM_MENU_PROBE");
+    return value && strcmp(value, "1") == 0;
+}();
+
+namespace {
+struct MenuProbeStats {
+    unsigned long long calls = 0;
+    double sum = 0, min = 0, max = 0;
+    uint32_t a = 0, b = 0;
+};
+
+struct MenuProbeSite {
+    uint32_t address;
+    MenuProbeStats stats{};
+};
+
+constexpr int64_t menu_probe_second = 1000000000;
+std::mutex menu_probe_mutex;
+MenuProbeSite menu_probe_sites[] = {
+    {0x0056C148}, {0x006F5808}, {0x0034087C}, {0x0061144C},
+    {0x002EF484}, {0x006118A0}, {0x006E58A4},
+};
+
+// Called with the mutex held so samples and flip deltas share a window.
+int64_t menu_probe_roll_window()
+{
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    static int64_t deadline = now + menu_probe_second;
+    static unsigned start_flips = cellGcm_flip_request_count();
+    static long long elapsed = 0;
+    if (now >= deadline) {
+        const unsigned flips = cellGcm_flip_request_count();
+        const int64_t windows = 1 + (now - deadline) / menu_probe_second;
+        for (auto& site : menu_probe_sites) {
+            const auto& stats = site.stats;
+            if (!stats.calls) continue;
+            fprintf(stderr, "[menu probe] t=%lld site=0x%08x calls=%llu flips=%u "
+                    "v_sum=%.9g v_min=%.9g v_max=%.9g a=0x%08x b=0x%08x\n",
+                    elapsed + 1, site.address, stats.calls, flips - start_flips,
+                    stats.sum, stats.min, stats.max, stats.a, stats.b);
+            site.stats = {};
+        }
+        elapsed += windows;
+        deadline += windows * menu_probe_second;
+        start_flips = flips;
+    }
+    return deadline;
+}
+}
+
+extern "C" void motorstorm_menu_probe(uint32_t site, uint32_t a, uint32_t b, double v)
+{
+    if (!motorstorm_menu_probe_enabled) return;
+    const std::lock_guard lock(menu_probe_mutex);
+    menu_probe_roll_window();
+    for (auto& entry : menu_probe_sites) {
+        if (entry.address != site) continue;
+        auto& stats = entry.stats;
+        stats.min = stats.calls ? std::fmin(stats.min, v) : v;
+        stats.max = stats.calls ? std::fmax(stats.max, v) : v;
+        ++stats.calls;
+        stats.sum += v;
+        stats.a = a;
+        stats.b = b;
+        break;
+    }
+}
+#endif
 
 /* ---------------------------------------------------------------------------
  * RSX present backend
@@ -353,6 +428,9 @@ static DWORD WINAPI frame_clock(LPVOID)
     const auto tick_now = [] { return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count(); };
     int64_t next_tick = tick_now();
+#if defined(__APPLE__) && !TARGET_OS_IPHONE && defined(MOTORSTORM_MENU_PROBE)
+    int64_t next_menu_report = next_tick;
+#endif
 
     for (;;) {
 #if TARGET_OS_IPHONE
@@ -368,6 +446,13 @@ static DWORD WINAPI frame_clock(LPVOID)
          * template still used an unconditional sleep. */
         cellGcm_fifo_kick_wait(1);
         int64_t now = tick_now();
+#if defined(__APPLE__) && !TARGET_OS_IPHONE && defined(MOTORSTORM_MENU_PROBE)
+        // Flush completed windows even after the last instrumented call.
+        if (motorstorm_menu_probe_enabled && now >= next_menu_report) {
+            const std::lock_guard lock(menu_probe_mutex);
+            next_menu_report = menu_probe_roll_window();
+        }
+#endif
         const int64_t tick_period = vblank_period_ns.load(std::memory_order_relaxed);
 
         int fired = 0;
@@ -551,6 +636,41 @@ extern "C" void motorstorm_scale_detail_distance(uint32_t resource)
 /* Real duration of the last frame in us, bounded like a 120..20 FPS frame; 0 until measured. */
 static std::atomic<int64_t> frame_real_us{0};
 
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+static bool menu_realtime_enabled()
+{
+    static const bool enabled = [] {
+        const char* value = getenv("MOTORSTORM_MENU_REALTIME");
+        return !value || atoi(value) != 0;
+    }();
+    return enabled;
+}
+
+extern "C" float motorstorm_frame_step_scale(void)
+{
+    if (!frame_vblanks || !menu_realtime_enabled()) return 1.0f;
+    /* The real interval of the current frame, measured flip to flip here: the
+     * smoothed race-timer value (frame_real_us) ran menus ~9% slow at 120 FPS. */
+    static std::atomic<unsigned> last_flips{0};
+    static std::atomic<int64_t> last_ns{0}, frame_us{0};
+    const unsigned flips = cellGcm_flip_request_count();
+    const unsigned prev = last_flips.exchange(flips, std::memory_order_relaxed);
+    if (flips != prev) {
+        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const int64_t prev_ns = last_ns.exchange(now, std::memory_order_relaxed);
+        const int64_t us = prev_ns ? (now - prev_ns) / 1000 / (int64_t)(flips - prev) : 0;
+        if (us > 0 && us < 100000) frame_us.store(us, std::memory_order_relaxed);
+    }
+    const int64_t real_us = frame_us.load(std::memory_order_relaxed);
+    constexpr int64_t nominal_us = 16683;
+    // Keep the original increments exact at the 60 FPS cap.
+    if (!real_us || std::abs(real_us - nominal_us) <= 300) return 1.0f;
+    const double scale = real_us / (double)nominal_us;
+    return scale < 0.25 ? 0.25f : scale > 4.0 ? 4.0f : (float)scale;
+}
+#endif
+
 extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
 {
     static std::atomic<unsigned> last_flips{0};
@@ -617,14 +737,21 @@ extern "C" uint32_t motorstorm_frame_ticks(void)
     return 1;
 }
 
-/* Menus and vehicle selection advance once per frame, so a lifted cap
- * (Unlimited) sped them up; races are rescaled to real time above. Outside a
- * race keep frames to 1/60 s (the 60 FPS mode's pace); a race, meaning the
- * lobby updated within the last 2 flips, uses the configured interval.
- * MOTORSTORM_MENU_PACE=0 disables. */
+/* macOS scales fixed menu steps to real time, so pacing defaults off.
+ * MOTORSTORM_MENU_REALTIME=0 restores the 60 FPS menu pacing default.
+ * MOTORSTORM_MENU_PACE overrides either default (1 forces pacing, 0 disables).
+ * A lobby update within the last two flips keeps the configured race interval. */
 static uint32_t paced_frame_vblanks()
 {
-    static const bool on = [] { const char* e = getenv("MOTORSTORM_MENU_PACE"); return !e || atoi(e) != 0; }();
+    static const bool on = [] {
+        const char* value = getenv("MOTORSTORM_MENU_PACE");
+        if (value) return atoi(value) != 0;
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+        return !menu_realtime_enabled();
+#else
+        return true;
+#endif
+    }();
     const int64_t period = vblank_period_ns.load(std::memory_order_relaxed);
     const uint32_t menu = period > 0 ? (uint32_t)(1e9 / 60.0 / (double)period + 0.5) : 0;
     if (!on || menu <= frame_vblanks) return frame_vblanks;

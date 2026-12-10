@@ -169,6 +169,51 @@ foreach(unit IN LISTS ppu_hook_units)
     endif()
 endforeach()
 
+option(MOTORSTORM_MENU_PROBE "Instrument lifted menu timing sites on macOS" OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(frame_step_scale_units 038 039 054 058)
+    set(menu_timing_units ${frame_step_scale_units})
+    set(frame_step_scale_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_frame_step_scale.py")
+    set(menu_probe_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_menu_probe.py")
+    if(MOTORSTORM_MENU_PROBE)
+        list(APPEND menu_timing_units 051)
+        set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MOTORSTORM_MENU_PROBE=1)
+    endif()
+    foreach(unit IN LISTS menu_timing_units)
+        if(PPU_HOOK_CONSUMED_${unit})
+            set(timing_input "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
+        elseif(DEFINED PPU_HOOK_OUT_${unit})
+            set(timing_input "${PPU_HOOK_OUT_${unit}}")
+        else()
+            set(timing_input "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
+        endif()
+        list(REMOVE_ITEM RECOMP_SOURCES "${timing_input}")
+        if(unit IN_LIST frame_step_scale_units)
+            set(scaled "${CMAKE_CURRENT_BINARY_DIR}/frame_step_scale/ppu_recomp_${unit}.cpp")
+            add_custom_command(OUTPUT "${scaled}"
+                COMMAND "${Python3_EXECUTABLE}" "${frame_step_scale_tool}"
+                    --unit "${unit}" --input "${timing_input}" --output "${scaled}"
+                DEPENDS "${timing_input}" "${frame_step_scale_tool}"
+                VERBATIM)
+            set(timing_input "${scaled}")
+        endif()
+        if(MOTORSTORM_MENU_PROBE)
+            set(probed "${CMAKE_CURRENT_BINARY_DIR}/menu_probe/ppu_recomp_${unit}.cpp")
+            add_custom_command(OUTPUT "${probed}"
+                COMMAND "${Python3_EXECUTABLE}" "${menu_probe_tool}"
+                    --unit "${unit}" --input "${timing_input}" --output "${probed}"
+                DEPENDS "${timing_input}" "${menu_probe_tool}" "${frame_step_scale_tool}"
+                VERBATIM)
+            set(timing_input "${probed}")
+        endif()
+        set(PPU_MENU_TIMING_OUT_${unit} "${timing_input}")
+        list(APPEND RECOMP_SOURCES "${timing_input}")
+        set_property(SOURCE "${timing_input}" APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${RECOMP_DIR}")
+    endforeach()
+endif()
+
 # iOS scheduling for the measured physics counting-semaphore wait. The
 # immutable macOS source/builder never consumes this generated copy.
 if(APPLE)
@@ -947,14 +992,20 @@ if(MOTORSTORM_INLINE_STORES)
     endforeach()
 endif()
 
-# Carry the reviewed per-unit VMX/store options onto the generated iOS copies.
+# Carry the reviewed per-unit VMX/store options onto the generated copies.
 # The common lifted flags above already apply through RECOMP_SOURCES.
-foreach(unit IN LISTS PPU_LOCALS_UNITS)
+set(ppu_option_copy_units ${PPU_LOCALS_UNITS} ${menu_timing_units})
+list(REMOVE_DUPLICATES ppu_option_copy_units)
+foreach(unit IN LISTS ppu_option_copy_units)
+    if(DEFINED PPU_MENU_TIMING_OUT_${unit})
+        set(option_copy "${PPU_MENU_TIMING_OUT_${unit}}")
+    else()
+        set(option_copy "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
+    endif()
     foreach(property COMPILE_OPTIONS COMPILE_DEFINITIONS)
         get_source_file_property(value "${RECOMP_DIR}/ppu_recomp_${unit}.cpp" ${property})
         if(value)
-            set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp"
-                APPEND PROPERTY ${property} "${value}")
+            set_property(SOURCE "${option_copy}" APPEND PROPERTY ${property} "${value}")
         endif()
     endforeach()
 endforeach()
@@ -1018,6 +1069,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
             "${CMAKE_CURRENT_BINARY_DIR}/counting_wait/ppu_recomp_${unit}.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/detail_distance/ppu_recomp_${unit}.cpp"
             "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp"
+            "${PPU_MENU_TIMING_OUT_${unit}}"
             "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
             if(cand IN_LIST RECOMP_SOURCES)
                 set_property(SOURCE "${cand}" APPEND PROPERTY COMPILE_OPTIONS "-flto=thin")

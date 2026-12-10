@@ -9,6 +9,9 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
   with B2, B7, HUD text and B5 is installed as `build/game/MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
 - B5 (#21) fixed (particle chain at scene resolution), waiting for M17.
+- 4b.1 (#61) menus real-time at any FPS (five frame-locked steps scaled by
+  the measured frame interval); menu pacing now off by default
+  (`MOTORSTORM_MENU_PACE=1` forces it, `MOTORSTORM_MENU_REALTIME=0` = old).
 - Open work, in the user's order: B1 car sunk into the
   ground in the crash scene, 4b.1 real-time
   menus at Unlimited, then the rest of Track A/B. 3.4 (MetalFX Temporal) comes

@@ -12,7 +12,7 @@ dumps where rendering changes.
 
 ## Next, in order
 
-B1, 4b.1, 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
+B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
 the rest of Phases 0-3, Phase 5 after a discussion with the user.
 
 ## Manual tests pending (user)
@@ -37,6 +37,7 @@ failure reopens or creates a bug.
 - [M15](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/14) Manual test - Boost feel and race timing at 60 FPS and Unlimited
 - [M16](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/15) Manual test - Race audio loudness and distortion
 - [M17](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/65) Manual test - Dust and smoke edges around cars at 1080p and 4K
+- [M18](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/66) Manual test - Menu and vehicle-select animation speed at Unlimited
 - [M4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/16) Manual test - Graphics settings persistence after restart
 
 ## Bugs
@@ -81,7 +82,7 @@ failure reopens or creates a bug.
 
 ## Phase 4b: real-time menus at Unlimited (user priority: above Phase 5)
 
-- [4b.1](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/61) Keep menu and vehicle select timing real-time at Unlimited
+- [4b.1](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/61) Keep menu and vehicle select timing real-time at Unlimited (done, waiting for M18)
 
 ## Phase 5: true HDR and frame generation (discuss with the user next)
 
