@@ -69,6 +69,29 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   projection, or physics position (vehicle actually placed low: timing /
   `motorstorm_fixed_delta` at high FPS; compare at 60 FPS cap). Get a frame
   dump of a wreck at 60 and Unlimited first. Verify: user play-test (M-list).
+- [ ] B2 Pop-in: grass, stones and small props appear close in front of the
+  car (user report, 2026-12-10). The game's own draw distance / LOD; with
+  4K output it is more visible. Belongs to 2.8 (find the LOD distance
+  constants or the per-object distance cull in PPU/SPU code).
+- [ ] B3 Tearing at the Unlimited cap (user report): parts of the image
+  update at different times. Unlimited turns vsync off by design
+  (`displaySyncEnabled = NO`). Options: a vsync'd "Unlimited" that keeps
+  game speed and renders as fast as possible but presents the newest frame
+  on vblank (CAMetalLayer with 3 drawables, or a present thread); or tell
+  users to use the 60 cap / match the display (120 Hz ProMotion). Decide
+  with the user.
+- [ ] B4 Noise in the image (user report, 2026-12-10). Candidates: CAS
+  sharpening, FXAA on top of MSAA, MetalFX Spatial sharpening, the game's
+  own film grain / dithering. Bisect with the View menu (sharpening off,
+  FXAA off, upscaler off) and frame dumps; ask the user which settings were on.
+- [ ] B5 Blocky square edges around dust / particles against the car and
+  ground (user screenshot 2026-12-10, `~/Desktop/Screenshot 2026-12-10 at
+  8.43.53.png`): the game renders particles into a low-resolution buffer
+  (the 960x540 passes with their own depth resolve) and composites it with
+  a depth test against the full-resolution scene, so the low-res depth
+  shows as blocks at 4K. Fix: scale that buffer with the render scale too
+  (`eng_scales` decides which guest sizes scale), or a depth-aware
+  (bilateral) upsample in its composite.
 
 ## Phase 0: hygiene and baseline (first thing)
 
@@ -240,7 +263,13 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   creation next to aniso ~4383; automatic negative bias when an upscaler is
   on). Files: `rsx_metal_backend.m`. Depends on 1.1. ~0 FPS, L/L.
   Verify: sky-gradient screenshots (banding), bench 4k.
-- [ ] 2.7 HUD / 2D draws: sharper filtering for UI textures at high render
+- [ ] 2.7 User report 2026-12-10: the yellow HUD text (timer, lap, position)
+  and menu text are not sharp at 4K. They are the game's 720p-era UI
+  textures magnified 3x with bilinear filtering; MetalFX does not touch them
+  (drawn after the split). Options: a sharper magnification filter for
+  guest-texture draws on the display surface (bicubic / Catmull-Rom or a
+  smart upscale of the UI atlases once, cached), or replacement textures.
+  Original plan: HUD / 2D draws: sharper filtering for UI textures at high render
   scales (the HUD is 720p art drawn into the scaled backbuffer).
   Files: `rsx_draw_engine.c`, `rsx_metal_backend.m`. Depends on 3.1.
   Quality, M/M. Verify: HUD crops at 4K before/after.
