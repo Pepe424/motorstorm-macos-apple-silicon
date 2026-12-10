@@ -6,10 +6,11 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 ## Handoff (state on 2026-12-10)
 
 - Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed PGO build
-  with B2 + B7 (`26748fe`) is installed as `build/game/MotorStormRecomp`. See "Manual tests
+  with B2, B7, HUD text and B5 is installed as `build/game/MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
-- Open work, in the user's order: B5 blocky particle edges (first attempt
-  reverted), B1 car sunk into the ground in the crash scene, 4b.1 real-time
+- B5 (#21) fixed (particle chain at scene resolution), waiting for M17.
+- Open work, in the user's order: B1 car sunk into the
+  ground in the crash scene, 4b.1 real-time
   menus at Unlimited, then the rest of Track A/B. 3.4 (MetalFX Temporal) comes
   after 4b.1, as the full per-object-motion solution (user decision). Research is in `MACOS-PERF-BACKLOG.md`.
 - B6 (boost feels faster): measured, game time tracks real time in boost;
@@ -48,7 +49,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binary | `build/game/MotorStormRecomp` = signed B2 copy of `build/pgo/MotorStormRecomp` (2026-12-10, CPU-race PGO profile) |
+| Current binaries | `build/game/MotorStormRecomp` = signed copy of `build/pgo` with B2, B7, HUD text and B5 (2026-12-10, CPU-race PGO profile). |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -83,7 +84,7 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 ./tools/play-1080p60.command
 ```
 
-The current best binary is `build/game/MotorStormRecomp` (= `build/pgo`, PGO
+The installed binary is `build/game/MotorStormRecomp` (PGO
 profile `~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata`,
 trained on a CPU-bound 720p race; includes the native copy, NEON vperm and
 the GroundRush Detail Distance option). SHA-256:

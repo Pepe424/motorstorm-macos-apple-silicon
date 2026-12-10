@@ -12,7 +12,7 @@ dumps where rendering changes.
 
 ## Next, in order
 
-B5, B1, 4b.1, 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
+B1, 4b.1, 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
 the rest of Phases 0-3, Phase 5 after a discussion with the user.
 
 ## Manual tests pending (user)
@@ -36,13 +36,14 @@ failure reopens or creates a bug.
 - [M14](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/13) Manual test - Extended detail distance, preset persistence and feel
 - [M15](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/14) Manual test - Boost feel and race timing at 60 FPS and Unlimited
 - [M16](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/15) Manual test - Race audio loudness and distortion
+- [M17](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/65) Manual test - Dust and smoke edges around cars at 1080p and 4K
 - [M4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/16) Manual test - Graphics settings persistence after restart
 
 ## Bugs
 
 - [B1](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/17) Fix the vehicle sinking into the ground in wreck scenes
 - [B4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/20) Reduce coarse motion blur grain at high resolutions
-- [B5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/21) Fix blocky dust and particle edges against cars and terrain
+- [B5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/21) Fix blocky dust and particle edges against cars and terrain (fixed, waiting for M17)
 - [B6](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/22) Investigate apparent race speedup during boost
 - [B7](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/23) Fix loud, distorted race audio
 
