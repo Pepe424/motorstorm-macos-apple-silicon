@@ -171,8 +171,9 @@ static RsxMetalSettings base_settings(void)
 
 static void test_settings_resolver(void)
 {
-    const RsxMetalCaps none = {0, 0, 0, 0, 0, 0};
-    const RsxMetalCaps all = {1, 1, 1, 1, 1, 1};
+    const RsxMetalCaps none = {0};
+    const RsxMetalCaps all = {.metalfx_spatial = 1, .metalfx_temporal = 1, .frame_interp = 1,
+                              .ten_bit = 1, .lod_bias = 1, .temporal_inputs = 1, .hud_split = 1};
     RsxMetalSettings s;
 
     // Today's options never conflict: nothing changes, nothing is logged.
@@ -239,6 +240,13 @@ static void test_settings_resolver(void)
     assert(s.lod_bias == -0.25f);
     s = base_settings(); s.upscaler = RSX_UPSCALER_SPATIAL; s.res_scale = 3.0f;
     assert(rsx_metal_settings_resolve(&s, &all, NULL) == 0 && s.lod_bias == 0.0f);
+
+    // LOD bias needs macOS 26 (MTLSamplerDescriptor.lodBias): manual and auto go to 0.
+    RsxMetalCaps no_bias = all; no_bias.lod_bias = 0;
+    s = base_settings(); s.lod_bias_auto = 0; s.lod_bias = -0.5f;
+    assert(rsx_metal_settings_resolve(&s, &no_bias, NULL) == RSX_ADJ_LOD_BIAS && s.lod_bias == 0.0f);
+    s = base_settings(); s.upscaler = RSX_UPSCALER_SPATIAL;
+    assert(rsx_metal_settings_resolve(&s, &no_bias, NULL) == 0 && s.lod_bias == 0.0f);
 
     // Resolving twice changes nothing more (idempotent).
     s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL; s.native_msaa = 1; s.frame_interp = 1;

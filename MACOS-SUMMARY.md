@@ -148,6 +148,8 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
    our depth / colour resolves read MSAA in place; test-only passes keep the
    depth sync state. Transfers 5.7 -> 1 per frame, fragment 10.7 ms/frame,
    `bench.sh 4k` 63.9 FPS.
+12. 2026-12-10 TODO 2.6: 10-bit output and texture LOD bias options (LOD
+   bias is macOS 26 only: `MTLSamplerDescriptor.lodBias`).
 
 ## Known facts worth not rediscovering
 

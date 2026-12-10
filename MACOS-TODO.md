@@ -49,6 +49,10 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   (auto-exposure readback), menus and pause screen after a race. Switches:
   `RSX_METAL_MSAA_DIRECT=0`; `RSX_METAL_MSAA_KEEP=0` (also restores the
   flush at present).
+- [ ] M9 (2.6) View > 10-bit Output on, restart: sky gradients and dark
+  fog should band less (look at the window, not a screenshot of the game
+  surface); colours unchanged. Texture LOD Bias needs macOS 26 (greyed out
+  on 15).
 - [ ] M4 (1.1-1.3) Settings resolver: no visible change. MSAA, anisotropic
   filtering and FXAA from the menu bar still take effect after restart.
 
@@ -220,7 +224,14 @@ pure parse/resolve helpers in `vendor/libs/video/rsx_metal_display_layout.h`.
   Files: `vendor/libs/video/rsx_fp_decompiler.c` (~402-476, ~1554),
   `vendor/libs/video/rsx_shader_msl.cpp`. Depends on 2.1. 0 to +5% (est.),
   M/M. Verify: shader unit tests, pixel diff, bench 4k.
-- [ ] 2.6 Quality: 10-bit drawable (`MTLPixelFormatBGR10A2Unorm`, now fixed
+- [x] 2.6 Done (2026-12-10): View menu "10-bit Output (Restart Required)"
+  (`GraphicsTenBit`, env `PS3_10BIT`; layer BGR10A2Unorm, blit follows the
+  drawable format) and "Texture LOD Bias" (Auto / -1.0 / -0.5 / 0 / +0.5,
+  live; `GraphicsLodBias`, env `PS3_LOD_BIAS`). LOD bias uses
+  `MTLSamplerDescriptor.lodBias`, which exists only on macOS 26: on 15 the
+  menu greys the values out and the resolver drops the bias with a note
+  (new cap `lod_bias`, unit-tested). 10-bit at 4K: 64.1 FPS (no cost).
+  Original plan: Quality: 10-bit drawable (`MTLPixelFormatBGR10A2Unorm`, now fixed
   `BGRA8Unorm` ~line 6094) with 8-bit fallback; mip/LOD bias option (sampler
   creation next to aniso ~4383; automatic negative bias when an upscaler is
   on). Files: `rsx_metal_backend.m`. Depends on 1.1. ~0 FPS, L/L.
