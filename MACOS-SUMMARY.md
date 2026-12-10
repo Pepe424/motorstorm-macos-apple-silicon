@@ -3,6 +3,25 @@
 Rules: `AGENTS.md`. Read this, then `MACOS-TODO.md` (the plan; every item there is
 mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
+## Handoff (state on 2026-12-10)
+
+- Branch `macos/dev` (repo and `vendor/ps3recomp`), pushed to `fork`, tree
+  clean. `build/game/MotorStormRecomp` = `build/pgo` = HEAD (all fixes
+  below). The user has not play-tested most of it yet: "Manual tests
+  pending (user)" in `MACOS-TODO.md` (M1-M13) is the list; move an item to
+  History here only after the user reports it passes.
+- Open work, in the user's order: B2 draw distance option (in progress,
+  notes in the TODO), B5 blocky particle edges (first attempt reverted,
+  notes in the TODO), B1 car sunk into the ground in the crash scene, 4b.1
+  real-time menus at Unlimited, then the rest of Track A/B
+  (`MACOS-TODO.md` "Execution order"). 3.4 (MetalFX Temporal) is deferred
+  by the user: research in `MACOS-PERF-BACKLOG.md`.
+- Benchmarks are only valid with the machine idle (load average < 12):
+  `uptime` first. The last session ended with load ~35-130 from other
+  processes, so the HUD/noise/VSync changes have no clean FPS number yet.
+- Test runs start minimized (`bench.sh`, `PS3RECOMP_METAL_BACKGROUND=min`):
+  keep it that way, the user works on the same Mac.
+
 ## Goal
 
 MotorStorm (PS3), statically recompiled to macOS on Apple Silicon (dev Mac:
@@ -154,8 +173,57 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
 13. 2026-12-10 TODO 3.1-3.3: MetalFX Spatial upscaler with the HUD drawn at
    output resolution (split after the game's composite draw). 4K output from
    1440p: ~72-76 FPS vs 63.9 native.
+14. 2026-12-10 Test runs minimized (`PS3RECOMP_METAL_BACKGROUND=min`, used
+   by `bench.sh`).
+15. 2026-12-10 B4: the game's 32x32 R8 noise tile (jitters the motion-blur
+   taps, addressed in guest pixels) is stored render-scale times finer, so
+   the dither stays per pixel instead of coarse grain. Waiting for M11.
+16. 2026-12-10 TODO 2.7 (a): HUD textures upscaled once (clamped
+   Catmull-Rom) and bound for the HUD draws after the split. Waiting for M12.
+17. 2026-12-10 B3: VSync option, also at the Unlimited cap (the user's
+   tearing). Waiting for M13.
+
+## Runtime switches and options (macOS)
+
+View menu items are saved in the `com.motorstorm.ps3recomp` defaults suite;
+the env var overrides the saved value. "Off" switches exist for A/B tests.
+
+| Menu / env | What | Default |
+|---|---|---|
+| Upscaler (restart), `PS3_UPSCALER=off\|spatial[:ratio]` | MetalFX Spatial, HUD at output res | off |
+| Sharper HUD Text, `PS3_HUD_SHARP` | upscaled HUD textures | on |
+| VSync (No Tearing), `PS3_VSYNC` | displaySync also at Unlimited | on |
+| 10-bit Output (restart), `PS3_10BIT` | BGR10A2 drawable | off |
+| Texture LOD Bias, `PS3_LOD_BIAS` | macOS 26 only | Auto |
+| `RSX_METAL_MSAA_KEEP=0` | MSAA copies not kept synced (2.1) | on |
+| `RSX_METAL_MSAA_DIRECT=0` | resolves read packed, not MSAA (2.9) | on |
+| `RSX_METAL_DEPTH_DUMMY=0` | no memoryless depth (2.2) | on |
+| `RSX_METAL_HOIST_SNAPSHOTS=0` | no cube snapshot hoist (2.4) | on |
+| `RSX_METAL_EARLY_ANYWHERE=1` | old early command-buffer cut (2.4) | off |
+| `RSX_METAL_FINE_NOISE=0` | coarse noise tile as before (B4) | on |
+| `PS3RECOMP_METAL_LABELS=1` | encoder labels for traces | off |
+| `PS3RECOMP_METAL_BACKGROUND=min` | window starts minimized | off (bench: on) |
+| `PS3RECOMP_METAL_DISABLE=a,b` | force-disable capabilities | none |
+
+Tests: `sh tools/test_macos_display_layout.sh` (settings resolver),
+`sh tools/test_metal_depth_ms_resolve.sh` (in-place MSAA resolves, GPU),
+`python3 tools/test_native_copy.py`, `python3 tools/test_ppu_vperm.py`.
+`tools/test_metal_bias.sh` does not compile (stale, see TODO 2.10 note).
+
 
 ## Known facts worth not rediscovering
+
+- Rendering (race frame): shadow map -> depth prepass -> main MRT pass ->
+  lighting pass -> 320x180 soft particles (own downsampled depth) -> bloom
+  chain (FP16) -> composite into the display surface (one opaque draw
+  sampling render targets) -> HUD draws (guest textures only). The 3D scene
+  is rendered transposed (portrait 720x1280 guest, 2x MSAA packed as
+  1440x1280) and rotated back by the composite (`tc0.zx`).
+- Camera: scene VS `clip = M(c64..c67) x (world - c68)`; object matrix
+  c256..c259; `vp_posoffset` is c513 (TODO 3.4 notes).
+- Analysis tools: `tools/perf/gpu_passes.py X.trace [--sequence]` (needs
+  `PS3RECOMP_METAL_LABELS=1`), `RSX_ENGINE_PASS_DUMP*` (per-pass images and
+  per-draw lines), `RSX_ENGINE_SHADER_DUMP=<dir>` (translated shaders).
 
 - In-race speed: `motorstorm_fixed_delta` rescales the game's 33.3 ms step to
   the real frame time (smoothed 1/8 per frame); the countdown uses
