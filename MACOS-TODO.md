@@ -76,6 +76,17 @@ Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.comma
   projection, or physics position (vehicle actually placed low: timing /
   `motorstorm_fixed_delta` at high FPS; compare at 60 FPS cap). Get a frame
   dump of a wreck at 60 and Unlimited first. Verify: user play-test (M-list).
+- [ ] B2 In progress. User wants a settings option for the grass / small
+  object distance. Found so far (pass dump 2026-12-10, race frame): scene
+  order = shadow map (pass 153, 340 draws) -> depth prepass into the
+  portrait scene depth (154, 221 draws) -> main MRT pass (155, 607 draws;
+  grass tufts and rocks are already there) -> lighting/second accumulation
+  (158, 175 blended draws with one 128x128 DXT1 texture: not grass). No
+  draw uses alpha test (foliage blends). Next: split pass 155 by pipeline
+  and texture to find the grass/stone draws, dump their vertex constants
+  per frame (fade/scale distance in the VS?), then find the CPU/SPU code
+  that decides which instances get drawn (the spawn radius) and expose a
+  multiplier as View > Detail Distance.
 - [ ] B2 Pop-in: grass, stones and small props appear close in front of the
   car (user report, 2026-12-10). The game's own draw distance / LOD; with
   4K output it is more visible. Belongs to 2.8 (find the LOD distance
