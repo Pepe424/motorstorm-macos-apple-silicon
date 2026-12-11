@@ -8,7 +8,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 - Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed PGO build
   with B2, B7, HUD text and B5 is installed as `build/game/MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
-- 3.4 (#48) milestone a: MetalFX Temporal (`PS3_UPSCALER=temporal`) with the game's own motion buffer; waiting for M19.
+- 3.4 (#48) milestone b WIP (runtime 93c62796, built in `build/try`, not installed): Temporal runs on the resolved scene colour before the composite (composite + HUD at output res), reactive mask from opaque/final diff. Next: clean 4K benchmarks (MSAA on), gpu_passes profile, wreck/quit/second race. New 2026-12-11: B8 4K FPS in dust (B5 costs 3-6 FPS; dusty 4K ~53 even without it), B9 mud at race start, 2.11, 2.12; M17 partial fail, M18 failed.
 - B5 (#21) fixed (particle chain at scene resolution), waiting for M17.
 - 4b.1 (#61) menus real-time at any FPS (five frame-locked steps scaled by
   the measured frame interval); menu pacing now off by default

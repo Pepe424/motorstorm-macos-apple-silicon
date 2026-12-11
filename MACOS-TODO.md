@@ -12,7 +12,7 @@ dumps where rendering changes.
 
 ## Next, in order
 
-B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
+B8 (4K FPS drop), B9 (mud at race start), B5 legs, 4b.1 menu speed, B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
 the rest of Phases 0-3, Phase 5 after a discussion with the user.
 
 ## Manual tests pending (user)
@@ -45,9 +45,11 @@ failure reopens or creates a bug.
 
 - [B1](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/17) Fix the vehicle sinking into the ground in wreck scenes
 - [B4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/20) Reduce coarse motion blur grain at high resolutions
-- [B5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/21) Fix blocky dust and particle edges against cars and terrain (fixed, waiting for M17)
+- [B5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/21) Fix blocky dust and particle edges against cars and terrain (improved; M17 partial fail: artifacts around rider legs)
 - [B6](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/22) Investigate apparent race speedup during boost
 - [B7](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/23) Fix loud, distorted race audio
+- [B8](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/68) Find the 45-55 FPS drop at 4K in crowded, dusty races
+- [B9](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/69) Fix vehicles and riders covered in mud at the race start
 
 ## Phase 0: hygiene and baseline (first thing)
 
@@ -64,6 +66,8 @@ failure reopens or creates a bug.
 - [2.3](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/39) Use memoryless MSAA where only resolved output is needed
 - [2.5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/41) Translate RSX half-precision shader math to native FP16
 - [2.8](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/44) Extend draw distance controls to stones and small props
+- [2.11](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/70) Add a 2x Detail Distance preset
+- [2.12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/71) Sharpen the boost gauge and remaining soft HUD elements at 4K
 
 ## Phase 3: MetalFX
 
@@ -83,7 +87,7 @@ failure reopens or creates a bug.
 
 ## Phase 4b: real-time menus at Unlimited (user priority: above Phase 5)
 
-- [4b.1](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/61) Keep menu and vehicle select timing real-time at Unlimited (done, waiting for M18)
+- [4b.1](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/61) Keep menu and vehicle select timing real-time at Unlimited (M18 failed: menus at 120 FPS still too fast)
 
 ## Phase 5: true HDR and frame generation (discuss with the user next)
 
