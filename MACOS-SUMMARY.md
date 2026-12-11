@@ -3,12 +3,19 @@
 Rules: `AGENTS.md`. Read this, then `MACOS-TODO.md` (the plan; every item there is
 mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
-## Handoff (state on 2026-12-10)
+## Handoff (state on 2026-12-11)
 
 - Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed PGO build
-  with B2, B7, HUD text and B5 is installed as `build/game/MotorStormRecomp`. See "Manual tests
+  `build/b8pgo` (runtime `83fe6b6f`: B2, B7, HUD text, B5, B8 fixes, #48 WIP) is installed as
+  `build/game/MotorStormRecomp`; previous build in `~/Developer/motorstorm-work/backups/pre-b8-MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
 - B8 (#68) 2026-12-11 (runtime 87954f2b, ef21701a, c9cbc343, 83fe6b6f; PGO build `build/b8pgo`, installed as `build/game` 2026-12-11): 4K dusty start 58-59 FPS vs 51-56 for `build/game`. Main cause: the guest reads a 64x64 RGBA16F target every frame; with the GPU ~2 frames behind at 4K both async copies were in flight, so every read did a ~17 ms submit_and_wait (now 3 copies). Also particle chain capped at 1080p-equivalent (-0.7 ms GPU) and depth resolves hoisted out of the 4K scene pass (-1.6 ms GPU, Codex patch). Benchmark note: frame dumps (`--every`) cause ~280 ms hitches at 4K; use `--every 600` and drop dump seconds.
+- 2026-12-11 user play-tests of the B8 build: dust edges fixed; mud and smoke still wrong (B11 #74); track-select menu still too fast (4b.1); FPS in real play not clearly higher (windowed A/B within noise: new 58.1/49.9, old 55.9/51.3). Closed B7 (#23) and M16 (#15) after the audio play-test.
+- Why 4K is heavy: the game renders its scene with its own 2x AA as a double-width 1440x1280 surface, so 4K native shades 4320x3840 (16.6 MP, 2x a 4K screen) even with the MSAA option off; heavy-dust frames need ~25 ms GPU on the M1 Max.
+- At 1080p/1440p the limit is the RSX render thread (FIFO decode + draw translation + Metal encode) at 100% (`sample`: 472/477), main PPU thread ~50%; per-core graphs never show 100% because macOS migrates the thread (4.11 #77). MetalFX gives no FPS there and Temporal lacks the LOD bias on macOS 15 (needs 26).
+- B10 (#72) reproduced live 16:06 on `build/b8pgo`: Rain God Mesa, 6th race in one process, vehicle bodies not drawn from the race start (shadows and dust drawn, FPS 83); next race some vehicles drawn, some not; a missing one never appears. Predates B8 (first seen on the pre-B8 build). Hypothesis: stale renderer cache keyed by guest address (vehicles reload at 0x18B00000 every race). Evidence `~/Developer/motorstorm-work/b10/`. Next: scripted multi-race run in one process with pass dumps.
+- B12 (#76) sky banding: steps 14-41 px, capture `~/Developer/motorstorm-work/b9/sky-full.png`. New TODO items today: 1.6 audio output setting (#73), 1.7 settings without restart (#75), 2.11 2x detail distance (#70, not in the menu yet).
+- Benchmarking: `wreck_capture.py --every 600` and drop the 2 dump seconds (a 4K frame dump stalls ~280 ms); GPU time per frame from xctrace (`tools/perf/perframe2.py`, `tools/perf/gaps.py`) is steadier than FPS; CPU blockers via `PS3_FTRACE` + `frame_blockers.py`.
 - 3.4 (#48) milestone b WIP (runtime 93c62796, built in `build/try`, not installed): Temporal runs on the resolved scene colour before the composite (composite + HUD at output res), reactive mask from opaque/final diff. Next: clean 4K benchmarks (MSAA on), gpu_passes profile, wreck/quit/second race. New 2026-12-11: B8 4K FPS in dust (B5 costs 3-6 FPS; dusty 4K ~53 even without it), B9 mud at race start, 2.11, 2.12; M17 partial fail, M18 failed.
 - B5 (#21) fixed (particle chain at scene resolution), waiting for M17.
 - 4b.1 (#61) menus real-time at any FPS (five frame-locked steps scaled by
