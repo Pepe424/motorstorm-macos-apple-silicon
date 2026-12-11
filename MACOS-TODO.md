@@ -12,7 +12,7 @@ dumps where rendering changes.
 
 ## Next, in order
 
-B8 (4K FPS drop), B9 (mud at race start), B5 legs, 4b.1 menu speed, B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
+B10 (invisible vehicles), B8 (4K FPS drop), B9 (mud at race start), B5 legs, 4b.1 menu speed, B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
 the rest of Phases 0-3, Phase 5 after a discussion with the user.
 
 ## Manual tests pending (user)
@@ -50,6 +50,7 @@ failure reopens or creates a bug.
 - [B7](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/23) Fix loud, distorted race audio
 - [B8](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/68) Find the 45-55 FPS drop at 4K in crowded, dusty races
 - [B9](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/69) Fix vehicles and riders covered in mud at the race start
+- [B10](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/72) Fix vehicles not drawn in a race (player and opponents invisible)
 
 ## Phase 0: hygiene and baseline (first thing)
 
