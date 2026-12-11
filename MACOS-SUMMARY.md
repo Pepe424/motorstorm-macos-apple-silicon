@@ -8,6 +8,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 - Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed PGO build
   with B2, B7, HUD text and B5 is installed as `build/game/MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
+- 3.4 (#48) milestone a: MetalFX Temporal (`PS3_UPSCALER=temporal`) with the game's own motion buffer; waiting for M19.
 - B5 (#21) fixed (particle chain at scene resolution), waiting for M17.
 - 4b.1 (#61) menus real-time at any FPS (five frame-locked steps scaled by
   the measured frame interval); menu pacing now off by default

@@ -38,6 +38,7 @@ failure reopens or creates a bug.
 - [M16](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/15) Manual test - Race audio loudness and distortion
 - [M17](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/65) Manual test - Dust and smoke edges around cars at 1080p and 4K
 - [M18](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/66) Manual test - Menu and vehicle-select animation speed at Unlimited
+- [M19](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/67) Manual test - MetalFX Temporal image quality while racing
 - [M4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/16) Manual test - Graphics settings persistence after restart
 
 ## Bugs
@@ -66,7 +67,7 @@ failure reopens or creates a bug.
 
 ## Phase 3: MetalFX
 
-- [3.4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/48) Add MetalFX Temporal with per-object motion vectors
+- [3.4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/48) Add MetalFX Temporal with per-object motion vectors (milestone a done: uses the game's motion buffer; next: reactive mask, no CPU wait, temporal before post FX)
 - [3.5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/49) Add optional MetalFX frame interpolation with HUD separation
 
 ## Phase 4: CPU toward 120 FPS

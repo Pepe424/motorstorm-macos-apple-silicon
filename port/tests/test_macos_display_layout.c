@@ -216,6 +216,13 @@ static void test_settings_resolver(void)
     rsx_metal_settings_resolve(&s, &no_metalfx, NULL);
     assert(s.upscaler == RSX_UPSCALER_OFF);
 
+    // A Mac with Spatial but without Temporal keeps the requested render ratio.
+    RsxMetalCaps spatial_only = all; spatial_only.metalfx_temporal = 0;
+    s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL; s.native_msaa = 1;
+    assert(rsx_metal_settings_resolve(&s, &spatial_only, NULL) ==
+           (RSX_ADJ_UPSCALER | RSX_ADJ_LOD_BIAS));
+    assert(s.upscaler == RSX_UPSCALER_SPATIAL && s.native_msaa && s.res_scale == 2.0f);
+
     // Temporal on: MSAA, FXAA and SMAA go off; Spatial keeps them.
     s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL; s.native_msaa = 1; s.fxaa = 1; s.smaa = 1;
     unsigned changed = rsx_metal_settings_resolve(&s, &all, NULL);
@@ -265,6 +272,12 @@ static void test_settings_resolver(void)
 
 int main(void)
 {
+    const RsxTemporalJitter jitter = rsx_metal_temporal_jitter(2);
+    assert(jitter.x == -0.25f && fabsf(jitter.y - 1.0f / 6.0f) < 1e-6f);
+    float offset[2] = {0.0f, 0.0f};
+    rsx_metal_temporal_clip_offset(jitter, 1440, 1280, offset);
+    assert(fabsf(offset[0] * 720 - jitter.y) < 1e-6f);
+    assert(fabsf(-offset[1] * 640 - jitter.x) < 1e-6f);
     test_resolution_presets();
     test_graphics_quality_options();
     test_aspect_fit_viewport();
