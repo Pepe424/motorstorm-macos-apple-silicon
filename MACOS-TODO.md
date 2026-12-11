@@ -12,7 +12,7 @@ dumps where rendering changes.
 
 ## Next, in order
 
-B10 (invisible vehicles), B8 (4K FPS drop), B9 (mud at race start), B11 (mud and smoke particles), B5 legs, 4b.1 menu speed, B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
+B10 (invisible vehicles), B8 (4K FPS drop), B9 (mud at race start), B11 (mud and smoke particles), B12 (sky banding), B5 legs, 4b.1 menu speed, B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.11, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
 the rest of Phases 0-3, Phase 5 after a discussion with the user.
 
 ## Manual tests pending (user)
@@ -50,6 +50,7 @@ failure reopens or creates a bug.
 - [B9](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/69) Fix vehicles and riders covered in mud at the race start
 - [B10](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/72) Fix vehicles not drawn in a race (player and opponents invisible)
 - [B11](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/74) Fix mud and smoke particles (dust is fixed)
+- [B12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/76) Fix colour banding (lines) in the sky
 
 ## Phase 0: hygiene and baseline (first thing)
 
@@ -79,6 +80,7 @@ failure reopens or creates a bug.
 ## Phase 4: CPU toward 120 FPS
 
 - [4.0](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/50) Refresh CPU benchmarks and thread profiles
+- [4.11](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/77) Render thread at 100% limits FPS in races: cut per-draw CPU cost
 - [4.9](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/51) Profile and optimize SPU jobs on the main thread's critical path
 - [4.10](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/52) Investigate Havok synchronization waits
 - [4.2](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/54) Tune thread priority and core placement for SPU and Havok
