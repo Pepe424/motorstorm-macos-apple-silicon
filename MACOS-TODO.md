@@ -35,7 +35,6 @@ failure reopens or creates a bug.
 - [M13](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/12) Manual test - Tearing and refresh rate with VSync at Unlimited
 - [M14](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/13) Manual test - Extended detail distance, preset persistence and feel
 - [M15](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/14) Manual test - Boost feel and race timing at 60 FPS and Unlimited
-- [M16](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/15) Manual test - Race audio loudness and distortion
 - [M17](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/65) Manual test - Dust and smoke edges around cars at 1080p and 4K
 - [M18](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/66) Manual test - Menu and vehicle-select animation speed at Unlimited
 - [M19](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/67) Manual test - MetalFX Temporal image quality while racing
@@ -47,7 +46,6 @@ failure reopens or creates a bug.
 - [B4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/20) Reduce coarse motion blur grain at high resolutions
 - [B5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/21) Fix blocky dust and particle edges against cars and terrain (improved; M17 partial fail: artifacts around rider legs)
 - [B6](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/22) Investigate apparent race speedup during boost
-- [B7](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/23) Fix loud, distorted race audio
 - [B8](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/68) Find the 45-55 FPS drop at 4K in crowded, dusty races
 - [B9](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/69) Fix vehicles and riders covered in mud at the race start
 - [B10](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/72) Fix vehicles not drawn in a race (player and opponents invisible)

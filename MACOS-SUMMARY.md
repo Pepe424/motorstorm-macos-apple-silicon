@@ -19,7 +19,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
   after 4b.1, as the full per-object-motion solution (user decision). Research is in `MACOS-PERF-BACKLOG.md`.
 - B6 (boost feels faster): measured, game time tracks real time in boost;
   waits for the user's M15 (details: issue #22).
-- B7 (audio distortion) fixed, waiting for the user's M16.
+- B7 (audio distortion) fixed; M16 passed 2026-12-11 (#23, #15 closed).
 - Check `uptime` before benchmarking (load average below 12). The B2 runs
   started at 3.95–11.97. Earlier HUD/noise/VSync changes lack isolated FPS
   measurements.
