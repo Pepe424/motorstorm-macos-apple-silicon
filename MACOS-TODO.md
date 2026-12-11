@@ -58,6 +58,7 @@ failure reopens or creates a bug.
 ## Phase 1: user-configurable settings
 
 - [1.5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/33) Expand graphics settings and anti-aliasing options
+- [1.6](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/73) Audio output setting (Auto/Stereo/5.1/7.1) and multichannel passthrough
 
 ## Phase 2: Apple GPU (TBDR) optimizations and quality
 
