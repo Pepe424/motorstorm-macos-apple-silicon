@@ -8,6 +8,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 - Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed PGO build
   with B2, B7, HUD text and B5 is installed as `build/game/MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
+- B8 (#68) 2026-12-11 (runtime 87954f2b, ef21701a, c9cbc343, 83fe6b6f; PGO build `build/b8pgo`, not installed): 4K dusty start 58-59 FPS vs 51-56 for `build/game`. Main cause: the guest reads a 64x64 RGBA16F target every frame; with the GPU ~2 frames behind at 4K both async copies were in flight, so every read did a ~17 ms submit_and_wait (now 3 copies). Also particle chain capped at 1080p-equivalent (-0.7 ms GPU) and depth resolves hoisted out of the 4K scene pass (-1.6 ms GPU, Codex patch). Benchmark note: frame dumps (`--every`) cause ~280 ms hitches at 4K; use `--every 600` and drop dump seconds.
 - 3.4 (#48) milestone b WIP (runtime 93c62796, built in `build/try`, not installed): Temporal runs on the resolved scene colour before the composite (composite + HUD at output res), reactive mask from opaque/final diff. Next: clean 4K benchmarks (MSAA on), gpu_passes profile, wreck/quit/second race. New 2026-12-11: B8 4K FPS in dust (B5 costs 3-6 FPS; dusty 4K ~53 even without it), B9 mud at race start, 2.11, 2.12; M17 partial fail, M18 failed.
 - B5 (#21) fixed (particle chain at scene resolution), waiting for M17.
 - 4b.1 (#61) menus real-time at any FPS (five frame-locked steps scaled by
