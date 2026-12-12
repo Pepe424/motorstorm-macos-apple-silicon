@@ -64,7 +64,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binaries | `build/game/MotorStormRecomp` = signed copy of `build/b8pgo` (2026-12-12, runtime `70a2906b`: B16 upstream fixes (all 7) + B12 sky dither + B10 surface eviction + B8 fixes + #48 WIP, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-b10-MotorStormRecomp`, `pre-b8-MotorStormRecomp`. |
+| Current binaries | `build/game/MotorStormRecomp` = signed copy of `build/b8pgo` (2026-12-12, runtime `8fb0b6ef`: B16 upstream fixes (all 7) + review fixes + B12 sky dither + B10 surface eviction + B8 fixes + #48 WIP, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-b10-MotorStormRecomp`, `pre-b8-MotorStormRecomp`. |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
