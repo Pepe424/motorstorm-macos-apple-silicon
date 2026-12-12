@@ -36764,10 +36764,10 @@ index 00000000..82b8e70f
 +#endif
 diff --git a/libs/video/tests/test_fp_cached_size.c b/libs/video/tests/test_fp_cached_size.c
 new file mode 100644
-index 00000000..38fcbd29
+index 00000000..2de2799f
 --- /dev/null
 +++ b/libs/video/tests/test_fp_cached_size.c
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,196 @@
 +/* Exercise the actual engine cache against fresh length decoding. */
 +#define main original_engine_tests_main
 +#include "test_rsx_draw_engine.c"
@@ -36782,11 +36782,12 @@ index 00000000..38fcbd29
 +    for(u32 i=0;i<4;++i){u32 word;memcpy(&word,vp+4*i,4);m(0xB80+4*i,word);}
 +    m(0x1EA0,0);m(0x1D60,64);
 +}
-+static u32 decoded_size(void)
++static u32 decoded_size(const u8* expected_code)
 +{
 +    u32 size=0;const u8* code=NULL;
++    /* e54679b3 (carried by bed7a7db) memoizes program resolution per draw. */
 +    CHECK(eng_guest_programs(NULL,NULL,&code,&size),"guest program resolves");
-+    CHECK(code && size==rsx_fp_program_size(code,ENG_FP_MAX_BYTES),
++    CHECK(code==expected_code && size==rsx_fp_program_size(code,ENG_FP_MAX_BYTES),
 +          "validated cache length equals fresh decoder");
 +    return size;
 +}
@@ -36805,15 +36806,15 @@ index 00000000..38fcbd29
 +    rsx_test_fp_mov_r0_col0(code,RSX_TEST_FP_SWZ_IDENT);
 +    m(0x8E4,TEX_OFFSET|2);
 +    draw_triangle();draw_triangle();
-+    CHECK(decoded_size()==16,"short program");
++    CHECK(decoded_size(code)==16,"short program");
 +    CHECK(!enabled || g.fp_size_hits>0,"enabled path actually reused a validated length");
 +    const u32 short_pipe=stub.bound_pipeline;
 +
 +    /* Reuse the address with a longer instruction stream and a later END. */
 +    rsx_test_fp_put_word(code,rsx_fp_read_word(code)&~1u);
 +    rsx_test_fp_mov_r0_col0(code+16,RSX_TEST_FP_SWZ(3,2,1,0));
-+    CHECK(decoded_size()==32,"old END invalidates cached length");
 +    draw_triangle();
++    CHECK(decoded_size(code)==32,"old END invalidates cached length");
 +    CHECK(stub.bound_pipeline!=short_pipe,"changed instructions create the appropriate pipeline");
 +    draw_triangle();
 +
@@ -36825,8 +36826,8 @@ index 00000000..38fcbd29
 +    const u32 constant_pipe=stub.bound_pipeline;
 +    const u64 hits=g.fp_size_hits;
 +    rsx_test_fp_put_word(code+16,0x40000000);
-+    CHECK(decoded_size()==32,"constant payload does not change instruction length");
 +    draw_triangle();
++    CHECK(decoded_size(code)==32,"constant payload does not change instruction length");
 +    CHECK(stub.bound_pipeline==constant_pipe && g.fp_constants.count==1 &&
 +          g.fp_constants.values[0][0]==0x40000000,"pipeline reuse refreshes the live constant");
 +    CHECK(!enabled || g.fp_size_hits>hits,"changed constant still permits a byte-validated size hit");
@@ -36839,8 +36840,8 @@ index 00000000..38fcbd29
 +    rsx_draw_engine_set_guest_memory(NULL,NULL);
 +
 +    rsx_test_fp_mov_r0_col0(code,RSX_TEST_FP_SWZ_IDENT);
-+    CHECK(decoded_size()==16,"shortening and removing a constant invalidates the length");
 +    draw_triangle();
++    CHECK(decoded_size(code)==16,"shortening and removing a constant invalidates the length");
 +    CHECK(stub.bound_pipeline==short_pipe,"restored program returns to original pipeline");
 +
 +    for(u32 i=1;i<=65;++i){
@@ -36848,8 +36849,8 @@ index 00000000..38fcbd29
 +        m(0x8E4,(TEX_OFFSET+i*256)|2);draw_triangle();
 +    }
 +    m(0x8E4,TEX_OFFSET|2);
-+    CHECK(decoded_size()==16,"evicted address decodes correctly");
 +    draw_triangle();
++    CHECK(decoded_size(code)==16,"evicted address decodes correctly");
 +    CHECK(stub.bound_pipeline==short_pipe,"eviction does not alter rendered pipeline");
 +    CHECK(enabled || !g.fp_size_hits,"disabled mode remains the original decoder");
 +    CHECK(relocate ? g.fp_relocate_hits>0 : !g.fp_relocate_hits,
@@ -39237,10 +39238,10 @@ index 00000000..06f0ec52
 +}
 diff --git a/libs/video/tests/test_surface_seed.c b/libs/video/tests/test_surface_seed.c
 new file mode 100644
-index 00000000..d475eaf4
+index 00000000..14a8fa04
 --- /dev/null
 +++ b/libs/video/tests/test_surface_seed.c
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,147 @@
 +/* Exercise the production seed converter and its actual dispatcher callsite. */
 +#define main original_engine_tests_main
 +#include "test_rsx_draw_engine.c"
@@ -39366,12 +39367,14 @@ index 00000000..d475eaf4
 +    expected_color=color;expected_pitch=color==9?11:32;
 +    seed_fixture(7,3,color==9?1:4,expected_pitch);
 +    gpu_calls=captured=0;gpu_fail=fail;
-+    u32 slot=eng_surface_get(1,seed_offset,7,3,RSX_BE_FMT_R8G8B8A8,expected_pitch,color,1);
++    /* aebb4039 (ported in 5b297bb6) encodes the X and Y sample counts. */
++    const u32 aa_grid=1u | (1u << 8);
++    u32 slot=eng_surface_get(1,seed_offset,7,3,RSX_BE_FMT_R8G8B8A8,expected_pitch,color,1,aa_grid);
 +    assert(slot!=ENG_INVALID);
 +    const int attempted=enabled && available && color==9;
 +    assert(gpu_calls==attempted && captured==!(attempted && !fail));
 +    assert(seed_request==seed_span);
-+    assert(eng_surface_get(1,seed_offset,7,3,RSX_BE_FMT_R8G8B8A8,expected_pitch,color,1)==slot);
++    assert(eng_surface_get(1,seed_offset,7,3,RSX_BE_FMT_R8G8B8A8,expected_pitch,color,1,aa_grid)==slot);
 +    assert(gpu_calls==attempted && captured==!(attempted && !fail));
 +    engine_down();assert(!g.surface_gpu_seed);
 +}
