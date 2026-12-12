@@ -6354,7 +6354,7 @@ index c4e4d849..6f98a217 100644
      u32 depth_format;
      u32 raster_type;     /* 1 = pitch (linear), 2 = swizzle                */
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index f8a97a62..ef6cea04 100644
+index f8a97a62..1afd81bd 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -1,3 +1,6 @@
@@ -6364,7 +6364,7 @@ index f8a97a62..ef6cea04 100644
  /*
   * ps3recomp - platform-neutral RSX draw engine (see rsx_draw_engine.h)
   *
-@@ -15,15 +18,24 @@
+@@ -15,15 +18,28 @@
  #include "rsx_fp_decompiler.h"
  #include "rsx_primitives.h"
  #include "rsx_restart_cuts.h"
@@ -6378,7 +6378,11 @@ index f8a97a62..ef6cea04 100644
  #include <string.h>
  #include <time.h>
 -#include "ps3emu/log_first.h"
++#ifdef _WIN32
++#include <direct.h>
++#else
 +#include <sys/stat.h>
++#endif
 +#if defined(__APPLE__)
 +#include <TargetConditionals.h>
 +#endif
@@ -6391,7 +6395,7 @@ index f8a97a62..ef6cea04 100644
  
  /* Guest memory and the RSX offset resolvers, declared the way every backend
   * that reads guest data declares them (rsx_vertex_fetch.h). */
-@@ -40,13 +52,13 @@ extern u32 ppu_vm_size;
+@@ -40,13 +56,13 @@ extern u32 ppu_vm_size;
  
  /* ------------------------------------------------------------------------- */
  
@@ -6409,7 +6413,7 @@ index f8a97a62..ef6cea04 100644
  #define ENG_MAX_BATCHES    256
  #define ENG_VERT_STRIDE    (RSX_DSP_NUM_VERTEX_ATTR * 16u)
  #define ENG_INVALID        0xFFFFFFFFu
-@@ -58,10 +70,12 @@ extern u32 ppu_vm_size;
+@@ -58,10 +74,12 @@ extern u32 ppu_vm_size;
   * target rather than destroying a live one. */
  #define ENG_MAX_SURFACE_DIM 8192u
  
@@ -6425,7 +6429,7 @@ index f8a97a62..ef6cea04 100644
  
  #define M_ALPHA_TEST_ENABLE   0x0304
  #define M_ALPHA_FUNC          0x0308
-@@ -69,9 +83,7 @@ extern u32 ppu_vm_size;
+@@ -69,9 +87,7 @@ extern u32 ppu_vm_size;
  #define M_BLEND_ENABLE        0x0310
  #define M_BLEND_SFACTOR       0x0314
  #define M_BLEND_DFACTOR       0x0318
@@ -6435,7 +6439,7 @@ index f8a97a62..ef6cea04 100644
  #define M_COLOR_MASK          0x0324
  #define M_STENCIL_TEST_ENABLE 0x0328
  #define M_STENCIL_MASK        0x032C
-@@ -95,19 +107,6 @@ extern u32 ppu_vm_size;
+@@ -95,19 +111,6 @@ extern u32 ppu_vm_size;
  #define M_DEPTH_WRITE         0x0A70
  #define M_DEPTH_TEST_ENABLE   0x0A74
  #define M_ZSTENCIL_CLEAR      0x1D8C
@@ -6455,7 +6459,7 @@ index f8a97a62..ef6cea04 100644
  
  /* ---- module state -------------------------------------------------------- */
  
-@@ -115,22 +114,31 @@ typedef struct {
+@@ -115,22 +118,31 @@ typedef struct {
      u32 location, offset;
      u32 w, h;
      u32 pitch;              /* guest bytes per row, from SET_SURFACE_PITCH */
@@ -6491,7 +6495,7 @@ index f8a97a62..ef6cea04 100644
      int cleared;
      int had_write;
      int snapshot_valid;
-@@ -138,17 +146,10 @@ typedef struct {
+@@ -138,17 +150,10 @@ typedef struct {
      int guest_dirty;       /* written since guest memory last got a copy     */
      u32 zfmt, pitch;       /* SURFACE_FORMAT depth field and zeta pitch then */
      u32 used_w, used_h;    /* the clip that write went through              */
@@ -6513,7 +6517,7 @@ index f8a97a62..ef6cea04 100644
  } eng_zdepth;
  
  typedef struct {
-@@ -160,9 +161,7 @@ typedef struct {
+@@ -160,9 +165,7 @@ typedef struct {
      u32 last_hash_frame;
      u64 last_use_serial;
      u32 depth;                  /* slices of a 3D texture, else 1 */
@@ -6524,7 +6528,7 @@ index f8a97a62..ef6cea04 100644
  } eng_texture;
  
  typedef struct {
-@@ -175,15 +174,13 @@ typedef struct {
+@@ -175,15 +178,13 @@ typedef struct {
  
  typedef struct { u32 first, count; } eng_batch;
  
@@ -6546,7 +6550,7 @@ index f8a97a62..ef6cea04 100644
  
  typedef struct {
      u32 location, offset, pitch, width, height;
-@@ -197,8 +194,6 @@ static struct {
+@@ -197,8 +198,6 @@ static struct {
      u32 width, height;
  
      rsx_dispatch rsx;
@@ -6555,7 +6559,7 @@ index f8a97a62..ef6cea04 100644
  
      eng_surface surfaces[ENG_MAX_SURFACES];
      u32 n_surfaces;
-@@ -208,9 +203,6 @@ static struct {
+@@ -208,9 +207,6 @@ static struct {
      u32 n_textures;
      eng_pipeline pipelines[ENG_MAX_PIPELINES];
      u32 n_pipelines;
@@ -6565,7 +6569,7 @@ index f8a97a62..ef6cea04 100644
      eng_display_buffer display_buffers[8];
  
      u32 frames;
-@@ -220,24 +212,49 @@ static struct {
+@@ -220,24 +216,49 @@ static struct {
      u32 last_present_surface;
      u32 last_flip_buffer;
      u64 write_serial;       /* orders colour and depth writes to one address */
@@ -6621,7 +6625,7 @@ index f8a97a62..ef6cea04 100644
  
  /* The decompilers' HLSL. The VP decompiler builds bodies up to 192 KB. */
  static char s_vs_hlsl[256 * 1024];
-@@ -255,6 +272,10 @@ static struct {
+@@ -255,6 +276,10 @@ static struct {
      u32 n_refs, cap_refs, n_source_refs;
      int refs_remapped;
      rsx_vertex_remap ref_remap;
@@ -6632,7 +6636,7 @@ index f8a97a62..ef6cea04 100644
  
      u32* cuts;
      u32 n_cuts, cap_cuts;
-@@ -262,6 +283,11 @@ static struct {
+@@ -262,6 +287,11 @@ static struct {
      u8* verts;
      u64 verts_cap;
      u32 n_verts;
@@ -6644,7 +6648,7 @@ index f8a97a62..ef6cea04 100644
  
      /* Canonical ATTR0..15 float4 snapshots for register-based vertices.
       * Bounded separately from compact GPU staging; never fetch stale arrays. */
-@@ -306,96 +332,6 @@ static const u8* eng_guest_ptr(void* user, u32 location, u32 offset,
+@@ -306,96 +336,6 @@ static const u8* eng_guest_ptr(void* user, u32 location, u32 offset,
      return vm_base + ea;
  }
  
@@ -6741,7 +6745,7 @@ index f8a97a62..ef6cea04 100644
  static u64 eng_fnv1a(const void* data, u32 n, u64 hash)
  {
      const u8* p = (const u8*)data;
-@@ -403,45 +339,8 @@ static u64 eng_fnv1a(const void* data, u32 n, u64 hash)
+@@ -403,45 +343,8 @@ static u64 eng_fnv1a(const void* data, u32 n, u64 hash)
      return hash;
  }
  
@@ -6787,7 +6791,7 @@ index f8a97a62..ef6cea04 100644
  void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,
                                           rsx_be_render_state* rs)
  {
-@@ -485,17 +384,6 @@ void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,
+@@ -485,17 +388,6 @@ void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,
      rs->bs_zfail     = rsx_dsp_reg(rsx, M_BACK_STENCIL_OP_ZFAIL);
      rs->bs_zpass     = rsx_dsp_reg(rsx, M_BACK_STENCIL_OP_ZPASS);
      rs->depth_bounds_test = rsx_dsp_reg(rsx, M_DEPTH_BOUNDS_ENABLE) & 1;
@@ -6805,7 +6809,7 @@ index f8a97a62..ef6cea04 100644
  }
  
  u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
-@@ -538,7 +426,6 @@ u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
+@@ -538,7 +430,6 @@ u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
      ENG_HASH_FIELD(bs_zfail);
      ENG_HASH_FIELD(bs_zpass);
      ENG_HASH_FIELD(depth_bounds_test);
@@ -6813,7 +6817,7 @@ index f8a97a62..ef6cea04 100644
  #undef ENG_HASH_FIELD
      return hash;
  }
-@@ -712,7 +599,9 @@ static rsx_be_format eng_surface_format(u32 color_format)
+@@ -712,7 +603,9 @@ static rsx_be_format eng_surface_format(u32 color_format)
   * to. Returns the staging pointer, or NULL when the bytes are unreadable or
   * the format is not one the decoder handles. */
  static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
@@ -6824,7 +6828,7 @@ index f8a97a62..ef6cea04 100644
  {
      *out_row_bytes = 0;
      if (fmt != RSX_BE_FMT_R8G8B8A8) return NULL;
-@@ -725,11 +614,54 @@ static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
+@@ -725,11 +618,54 @@ static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
       * table says the page is really mapped. */
      if (location != RSX_LOCATION_MAIN ||
          (!s_guest_reader && !cellGcmResolveIO(offset))) return NULL;
@@ -6881,7 +6885,7 @@ index f8a97a62..ef6cea04 100644
      if (!src) return NULL;
      const u32 bytes = tl.dst_row_bytes * tl.rows;
      if (g.tex_staging_cap < bytes) {
-@@ -744,16 +676,13 @@ static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
+@@ -744,16 +680,13 @@ static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
      return g.tex_staging;
  }
  
@@ -6905,7 +6909,7 @@ index f8a97a62..ef6cea04 100644
  #define ENG_EVICT_MIN_AGE 2u
  static u32 eng_oldest_slot(const char* what, const u32* last_use, size_t stride, u32 n, u32 keep)
  {
-@@ -764,102 +693,13 @@ static u32 eng_oldest_slot(const char* what, const u32* last_use, size_t stride,
+@@ -764,100 +697,30 @@ static u32 eng_oldest_slot(const char* what, const u32* last_use, size_t stride,
          if (best == ENG_INVALID || use < best_use) { best = i; best_use = use; }
      }
      static u32 evict_logs = 0, full_logs = 0;
@@ -7002,14 +7006,28 @@ index f8a97a62..ef6cea04 100644
 -        if (r->kind == kind && r->location == location && r->offset == offset &&
 -            r->ofmt == ofmt && r->ow == ow && r->oh == oh &&
 -            r->nfmt == nfmt && r->nw == nw && r->nh == nh) { r->n++; return; }
--    }
++/* Everything overlapping [begin, end) counts as used this frame: a sampled
++ * texture's whole span (cube faces and mip levels included) and CPU/transfer
++ * reads, so neither a draw's own sources nor repeatedly read data age out. */
++static void eng_touch_range(u32 location, u64 begin, u64 end)
++{
++    for (u32 i = 0; i < g.n_surfaces; i++) {
++        eng_surface* s = &g.surfaces[i];
++        if (s->handle && s->location == location && (u64)s->offset < end &&
++            (u64)s->offset + (u64)(s->pitch ? s->pitch : s->w * 4u) * s->h > begin)
++            s->last_use = g.frames;
++    }
++    for (u32 i = 0; i < g.n_zdepths; i++) {
++        eng_zdepth* z = &g.zdepths[i];
++        if (z->handle && z->location == location && (u64)z->offset < end &&
++            (u64)z->offset + (u64)(z->pitch ? z->pitch : z->w * 4u) * z->h > begin)
++            z->last_use = g.frames;
+     }
 -    /* Table full: the totals above still count it. */
--}
--
+ }
+ 
  /* The colour target for this (location, offset), created or reallocated when
-  * the size or format moved. Returns a slot index, or ENG_INVALID.
-  * rsx_live_draw.c's surface_get (2605-2690).
-@@ -869,14 +709,10 @@ static void eng_churn_note(u32 kind, u32 location, u32 offset, u32 ofmt, u32 ow,
+@@ -869,14 +732,10 @@ static void eng_churn_note(u32 kind, u32 location, u32 offset, u32 ofmt, u32 ow,
   * there. God of War: Ascension renders its scene into a 1280x720 target, then
   * runs a 640x360 pass at the same address and pitch and copies the full
   * 1280x720 out for its SPU anti-aliasing; recreating the target at 640x360
@@ -7027,7 +7045,7 @@ index f8a97a62..ef6cea04 100644
  {
      if (!want_w) want_w = g.width;
      if (!want_h) want_h = g.height;
-@@ -887,8 +723,7 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
+@@ -887,8 +746,7 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
              const eng_surface* s = &g.surfaces[i];
              if (s->fmt == want_fmt &&
                  ((s->w == want_w && s->h == want_h) ||
@@ -7037,7 +7055,7 @@ index f8a97a62..ef6cea04 100644
                  g.surfaces[i].last_use = g.frames;
                  return i;
              }
-@@ -900,54 +735,79 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
+@@ -900,54 +758,96 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
       * decoded a guest pointer as clip dimensions. */
      if (want_w > ENG_MAX_SURFACE_DIM || want_h > ENG_MAX_SURFACE_DIM) {
          static u32 logs = 0;
@@ -7046,6 +7064,7 @@ index f8a97a62..ef6cea04 100644
              fprintf(stderr, "[rsx engine] rejected implausible surface 0x%X %ux%u;"
                              " keeping the %s target\n", offset, want_w, want_h,
                      slot < ENG_MAX_SURFACES ? "existing" : "absent");
++        if (slot < ENG_MAX_SURFACES) g.surfaces[slot].last_use = g.frames;
          return slot < ENG_MAX_SURFACES ? slot : ENG_INVALID;
      }
 -    int evicted = 0;
@@ -7098,10 +7117,14 @@ index f8a97a62..ef6cea04 100644
 +    surface_clock = eng_surface_begin();
 +    if (!handle) handle = g.be->color_target_create(g.be->user, want_fmt,
                                                   want_w, want_h, seed, seed_row);
-+    eng_phase_end(surface_clock, 18);
-     if (!handle)
+-    if (!handle)
 -        return (!evicted && slot < g.n_surfaces && g.surfaces[slot].handle) ? slot : ENG_INVALID;
-+        return (!reused && slot < g.n_surfaces && g.surfaces[slot].handle) ? slot : ENG_INVALID;
++    eng_phase_end(surface_clock, 18);
++    if (!handle) {
++        if (reused || slot >= g.n_surfaces || !g.surfaces[slot].handle) return ENG_INVALID;
++        g.surfaces[slot].last_use = g.frames;
++        return slot;
++    }
  
      eng_surface* s = &g.surfaces[slot];
 -    if (s_churn_on) {
@@ -7110,7 +7133,19 @@ index f8a97a62..ef6cea04 100644
 -        eng_churn_note(0, location, offset, same ? (u32)s->fmt : ENG_CHURN_NONE,
 -                       same ? s->w : 0, same ? s->h : 0, (u32)want_fmt, want_w, want_h,
 -                       slot < g.n_surfaces && s->handle != 0);
--    }
++    if (reused && s->cpu_marked) {
++        /* The old address no longer has a surface to sync CPU loads from. */
++        const u32 ea = cellGcmResolveLocated(s->location == RSX_LOCATION_LOCAL, s->offset);
++        if (ea) {
++            const u64 end = (u64)ea + (u64)s->pitch * s->h;
++            ps3_gpu_sync_mark(ea, s->pitch * s->h, 0);
++            for (u32 i = 0; i < g.n_surfaces; ++i) {   /* re-mark on their next write */
++                eng_surface* o = &g.surfaces[i];
++                const u32 oea = o->handle ? cellGcmResolveLocated(o->location == RSX_LOCATION_LOCAL, o->offset) : 0;
++                if (oea && (u64)oea < end && (u64)oea + (u64)o->pitch * o->h > ea) o->cpu_marked = 0;
++            }
++        }
+     }
      if (s->feedback) { g.be->texture_release(g.be->user, s->feedback); s->feedback = 0; }
 -    s->feedback_pass = 0;
 +    if (s->crop) { g.be->texture_release(g.be->user, s->crop); s->crop = 0; }
@@ -7140,7 +7175,7 @@ index f8a97a62..ef6cea04 100644
      return slot;
  }
  
-@@ -965,11 +825,17 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
+@@ -965,11 +865,17 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
       * A, and the MRT selectors add B, C and D on top of it. */
      const u32 sel = (sf.color_target == CELL_GCM_SURFACE_TARGET_1) ? 1u : 0u;
      const rsx_be_format fmt = eng_surface_format(sf.color_format);
@@ -7160,7 +7195,7 @@ index f8a97a62..ef6cea04 100644
      slots[0] = first;
      u32 n = 1;
  
-@@ -984,9 +850,14 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
+@@ -984,9 +890,14 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
          const u32 slot = eng_surface_get(sf.color_location[i + 1],
                                           sf.color_offset[i + 1],
                                           g.surfaces[first].w, g.surfaces[first].h, fmt,
@@ -7176,7 +7211,7 @@ index f8a97a62..ef6cea04 100644
          /* A set naming one buffer twice would attach the same target twice,
           * which no host API allows. */
          int seen = 0;
-@@ -1011,6 +882,13 @@ static u32 eng_transfer_bpp(rsx_be_format fmt)
+@@ -1011,6 +922,13 @@ static u32 eng_transfer_bpp(rsx_be_format fmt)
      }
  }
  
@@ -7190,7 +7225,7 @@ index f8a97a62..ef6cea04 100644
  /* The surface holding guest bytes [offset, offset + pitch * h), with the byte
   * position of `offset` inside its row (*xb) and its row (*y). Only a surface
   * laid out with the transfer's own pitch qualifies: another pitch puts the
-@@ -1025,7 +903,7 @@ static u32 eng_surface_at(u32 location, u32 offset, u32 pitch, u32* xb, u32* y)
+@@ -1025,7 +943,7 @@ static u32 eng_surface_at(u32 location, u32 offset, u32 pitch, u32* xb, u32* y)
      for (u32 i = 0; i < g.n_surfaces; i++) {
          const eng_surface* s = &g.surfaces[i];
          if (!s->handle || s->location != location || offset < s->offset) continue;
@@ -7199,7 +7234,15 @@ index f8a97a62..ef6cea04 100644
          if (!bpp || s->pitch != pitch) continue;
          const u32 d = offset - s->offset;
          if (d / pitch >= s->h || d % pitch >= s->w * bpp) continue;
-@@ -1093,41 +971,83 @@ static void eng_row_convert(u8* dst, const u8* src, u32 w, int rgba, int to_gues
+@@ -1034,6 +952,7 @@ static u32 eng_surface_at(u32 location, u32 offset, u32 pitch, u32* xb, u32* y)
+         *xb = d % pitch;
+         *y = d / pitch;
+     }
++    if (best != ENG_INVALID) g.surfaces[best].last_use = g.frames;
+     return best;
+ }
+ 
+@@ -1093,41 +1012,84 @@ static void eng_row_convert(u8* dst, const u8* src, u32 w, int rgba, int to_gues
      }
  }
  
@@ -7235,6 +7278,7 @@ index f8a97a62..ef6cea04 100644
 -                    location, offset, w, h);
 -        return;
 -    }
++    g.surfaces[slot].last_use = g.frames;
      const eng_surface* s = &g.surfaces[slot];
 -    const u32 bpp = eng_transfer_bpp(s->fmt);
 -    /* The transfer counts 32-bit pixels, so w * 4 bytes per row; an FP16
@@ -7311,7 +7355,7 @@ index f8a97a62..ef6cea04 100644
              /* R,G,B,A halves, each stored big-endian: the layout
               * rsx_texture_decode reads W16_Z16_Y16_X16_FLOAT from. */
              for (u32 c = 0; c < n * 4u; c++) {
-@@ -1136,9 +1056,40 @@ void rsx_draw_engine_guest_read(u32 location, u32 offset, u32 pitch, u32 w, u32
+@@ -1136,9 +1098,40 @@ void rsx_draw_engine_guest_read(u32 location, u32 offset, u32 pitch, u32 w, u32
          } else if (!rgba) {
              eng_row_convert(src, src, n, 0, 1);   /* in place: one pixel per load/store */
          }
@@ -7335,7 +7379,7 @@ index f8a97a62..ef6cea04 100644
 +        if (logged++ < 4u)
 +            fprintf(stderr, "[rsx B8 read] %08X %u pixels x %u rows, guest pitch %u\n",
 +                    offset, bytes, h, pitch);
-     }
++    }
 +    return 1;
 +}
 +
@@ -7349,12 +7393,12 @@ index f8a97a62..ef6cea04 100644
 +            fprintf(stderr, "[rsx engine] guest_read %u:0x%08X %ux%u: no surface\n",
 +                    location, offset, w, h);
 +        return;
-+    }
+     }
 +    eng_guest_read_slot(slot, location, offset, pitch, w * 4u, h, xb, y);
  }
  
  void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32 h)
-@@ -1147,7 +1098,8 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
+@@ -1147,7 +1140,8 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
      u32 x = 0, y = 0;
      const u32 slot = eng_surface_at(location, offset, pitch, &x, &y);
      /* color_target_write takes R,G,B,A bytes: an A8R8G8B8 surface only. */
@@ -7364,7 +7408,7 @@ index f8a97a62..ef6cea04 100644
          if (eng_coherence_log())
              fprintf(stderr, "[rsx engine] guest_wrote %u:0x%08X %ux%u: no A8R8G8B8 surface\n",
                      location, offset, w, h);
-@@ -1161,7 +1113,7 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
+@@ -1161,7 +1155,7 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
      if (!rows) return;
      const int rgba = rsx_texture_argb_is_rgba();
      for (u32 r = 0; r < h; r++) {
@@ -7373,7 +7417,7 @@ index f8a97a62..ef6cea04 100644
          if (!src) return;
          eng_row_convert(rows + (size_t)r * w * 4u, src, w, rgba, 0);
      }
-@@ -1170,7 +1122,11 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
+@@ -1170,7 +1164,11 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
                          " %u non-zero pixels\n", location, offset, w, h, s->offset, x, y,
                  eng_nonzero_pixels(rows, w * h, 4u));
      g.be->color_target_write(g.be->user, s->handle, x, y, w, h, rows, w * 4u);
@@ -7386,7 +7430,7 @@ index f8a97a62..ef6cea04 100644
  }
  
  static u32 eng_current_surface(void)
-@@ -1184,14 +1140,6 @@ static u32 eng_current_surface(void)
+@@ -1184,14 +1182,6 @@ static u32 eng_current_surface(void)
  /* One depth target per guest zeta address. Sharing a single resource across a
   * title's shadow, scene and post passes cross-contaminates later depth tests;
   * upstream's ef3271b records that as "the black player-character mass". */
@@ -7401,7 +7445,7 @@ index f8a97a62..ef6cea04 100644
  static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
  {
      /* The attachment must cover the whole canvas: an early pass declaring a
-@@ -1206,49 +1154,41 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
+@@ -1206,49 +1196,44 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
      for (u32 i = 0; i < g.n_zdepths; i++) {
          eng_zdepth* z = &g.zdepths[i];
          if (z->location == location && z->offset == offset) {
@@ -7440,9 +7484,13 @@ index f8a97a62..ef6cea04 100644
      }
  
      const u32 handle = g.be->depth_target_create(g.be->user, want_w, want_h);
-     if (!handle)
+-    if (!handle)
 -        return (!evicted && slot < g.n_zdepths && g.zdepths[slot].handle) ? slot : ENG_INVALID;
-+        return (!reused && slot < g.n_zdepths && g.zdepths[slot].handle) ? slot : ENG_INVALID;
++    if (!handle) {
++        if (reused || slot >= g.n_zdepths || !g.zdepths[slot].handle) return ENG_INVALID;
++        g.zdepths[slot].last_use = g.frames;
++        return slot;
++    }
  
      eng_zdepth* z = &g.zdepths[slot];
 -    if (s_churn_on) {
@@ -7465,7 +7513,7 @@ index f8a97a62..ef6cea04 100644
      z->w = want_w; z->h = want_h;
      z->handle = handle;
      z->snapshot = 0;
-@@ -1258,100 +1198,35 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
+@@ -1258,100 +1243,35 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
      z->depth_serial = 0;
      z->guest_dirty = 0;
      z->last_use = g.frames;
@@ -7583,7 +7631,7 @@ index f8a97a62..ef6cea04 100644
  /* ---- textures ------------------------------------------------------------ */
  
  static rsx_be_format eng_texfmt(rsx_texfmt f)
-@@ -1412,37 +1287,16 @@ static void eng_deswizzle_3d_slice(u8* dst, const u8* src, u32 w, u32 h, u32 d,
+@@ -1412,37 +1332,16 @@ static void eng_deswizzle_3d_slice(u8* dst, const u8* src, u32 w, u32 h, u32 d,
                     src + (size_t)rsx_swizzle_offset_3d(x, y, z, lw, lh, ld) * bpp, bpp);
  }
  
@@ -7626,7 +7674,7 @@ index f8a97a62..ef6cea04 100644
      u64 hash = 1469598103934665603ull;
      u32 i = 0;
      for (; i + 8 <= span; i += 8) {
-@@ -1467,7 +1321,6 @@ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
+@@ -1467,7 +1366,6 @@ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
  static u64 eng_texture_sparse_hash(u32 location, u32 offset, u32 span,
                                     int* readable)
  {
@@ -7634,7 +7682,7 @@ index f8a97a62..ef6cea04 100644
      const u8* src = span ? eng_guest_ptr(NULL, location, offset, span) : NULL;
      if (!src) { *readable = 0; return 0; }
      u64 hash = 1469598103934665603ull;
-@@ -1507,46 +1360,61 @@ static int eng_staging_reserve(u32 bytes)
+@@ -1507,46 +1405,61 @@ static int eng_staging_reserve(u32 bytes)
  }
  
  /* Decode a guest texture out of guest memory and hand every face and level to
@@ -7715,7 +7763,7 @@ index f8a97a62..ef6cea04 100644
                  } else if (tl->swizzled) {
                      u8* lin = g.tex_staging + tl->dst_row_bytes * tl->rows;
                      eng_deswizzle_3d_slice(lin, level_src, lv[m].w, lv[m].h, d, z, tl->bytes_per_texel);
-@@ -1559,22 +1427,23 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1559,22 +1472,23 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                                         tl, rsx_texture_argb_is_rgba());
                  }
                  g.be->texture_upload_3d(g.be->user, handle, z, m, lv[m].w, lv[m].h,
@@ -7743,7 +7791,7 @@ index f8a97a62..ef6cea04 100644
      if (!handle) return 0;
  
      for (u32 f = 0; f < faces; f++) {
-@@ -1582,7 +1451,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1582,7 +1496,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
          for (u32 m = 0; m < nlv; m++) {
              const rsx_tex_layout* tl = &lv[m].tl;
              if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows)) {
@@ -7752,7 +7800,7 @@ index f8a97a62..ef6cea04 100644
                  return 0;
              }
              rsx_texture_decode(g.tex_staging, tl->dst_row_bytes,
-@@ -1602,6 +1471,32 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1602,6 +1516,32 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
   * cache full evicts the least recently used entry rather than returning
   * nothing: returning white "made the recovered orphanage render as flat
   * green/black geometry" (rsx_live_draw.c:2326-2334). */
@@ -7785,7 +7833,7 @@ index f8a97a62..ef6cea04 100644
  static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                              u32 levels, u32 pitch, int cube, u32 remap, u32 depth)
  {
-@@ -1611,32 +1506,16 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1611,32 +1551,16 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                                 : eng_texture_span(fmt, w, h, levels, pitch, cube);
      if (!span) return 0;
  
@@ -7828,7 +7876,7 @@ index f8a97a62..ef6cea04 100644
          if (e->handle && e->last_hash_frame != g.frames) {
              /* Every cached texture used to be hashed in full every frame;
               * in a big scene that is hundreds of MB a second for the few
-@@ -1647,14 +1526,7 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1647,14 +1571,7 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
              u64 hash = e->content_hash;
              const u64 sparse = eng_texture_sparse_hash(location, offset, span,
                                                         &readable);
@@ -7844,7 +7892,7 @@ index f8a97a62..ef6cea04 100644
                               eng_texture_full_rehash(span, e->last_full_frame))) {
                  hash = eng_texture_content_hash(location, offset, span, &readable);
                  e->last_full_frame = g.frames;
-@@ -1662,20 +1534,13 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1662,20 +1579,13 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
              if (readable) e->sparse_hash = sparse;
              e->last_hash_frame = g.frames;
              if (readable && hash != e->content_hash) {
@@ -7868,7 +7916,7 @@ index f8a97a62..ef6cea04 100644
              }
          }
          e->last_use_serial = ++g.texture_use_serial;
-@@ -1698,7 +1563,8 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1698,7 +1608,8 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
      memset(&e, 0, sizeof(e));
      e.location = location; e.offset = offset; e.format = fmt;
      e.width = w; e.height = h; e.pitch = pitch;
@@ -7878,7 +7926,7 @@ index f8a97a62..ef6cea04 100644
      e.last_hash_frame = g.frames;
      e.last_full_frame = g.frames - (index & (ENG_TEXHASH_FULL_EVERY - 1u));
      e.last_use_serial = ++g.texture_use_serial;
-@@ -1706,9 +1572,9 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1706,9 +1617,9 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
        e.content_hash = eng_texture_content_hash(location, offset, span, &readable);
        e.sparse_hash = eng_texture_sparse_hash(location, offset, span, &readable); }
      e.handle = eng_texture_upload(location, offset, fmt, w, h, levels, pitch,
@@ -7890,7 +7938,7 @@ index f8a97a62..ef6cea04 100644
      return e.handle;
  }
  
-@@ -1723,16 +1589,16 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1723,16 +1634,16 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
   * guest memory like any other, so every format the decoder knows reads them
   * the way RSX would. A surface is stored at most once per write to it. */
  
@@ -7911,7 +7959,7 @@ index f8a97a62..ef6cea04 100644
          }
      }
  }
-@@ -1755,15 +1621,17 @@ static int eng_format_reinterprets_rgba8(u32 base_fmt)
+@@ -1755,15 +1666,17 @@ static int eng_format_reinterprets_rgba8(u32 base_fmt)
      }
  }
  
@@ -7933,7 +7981,7 @@ index f8a97a62..ef6cea04 100644
      s->guest_dirty = 0;
      eng_textures_touch(s->location, s->offset, s->pitch * s->h);
      return 1;
-@@ -1772,38 +1640,6 @@ static int eng_surface_to_guest(u32 slot)
+@@ -1772,38 +1685,6 @@ static int eng_surface_to_guest(u32 slot)
  static float* s_depth_rows;
  static u32 s_depth_cap;
  
@@ -7972,7 +8020,7 @@ index f8a97a62..ef6cea04 100644
  /* Store a depth target into guest memory as its zeta format lays it out:
   * Z16 as one big-endian 16-bit value, Z24S8 as a big-endian word with the
   * depth in the top 24 bits. The stencil byte is written as 0: the host depth
-@@ -1827,22 +1663,25 @@ static int eng_zdepth_to_guest(u32 slot)
+@@ -1827,22 +1708,25 @@ static int eng_zdepth_to_guest(u32 slot)
      if (g.be->depth_readback(g.be->user, z->handle, 0, 0, w, h, s_depth_rows,
                               w * (u32)sizeof(float)) != 0)
          return 0;
@@ -8013,7 +8061,7 @@ index f8a97a62..ef6cea04 100644
      }
      z->guest_dirty = 0;
      eng_textures_touch(z->location, z->offset, z->pitch * h);
-@@ -1857,6 +1696,7 @@ static int eng_zdepth_to_guest(u32 slot)
+@@ -1857,6 +1741,7 @@ static int eng_zdepth_to_guest(u32 slot)
  static void eng_zdepth_wrote(u32 slot, const rsx_dsp_surface* sf)
  {
      eng_zdepth* z = &g.zdepths[slot];
@@ -8021,7 +8069,7 @@ index f8a97a62..ef6cea04 100644
      z->depth_serial = ++g.write_serial;
      z->guest_dirty = 1;
      z->zfmt = sf->depth_format;
-@@ -1865,12 +1705,167 @@ static void eng_zdepth_wrote(u32 slot, const rsx_dsp_surface* sf)
+@@ -1865,12 +1750,167 @@ static void eng_zdepth_wrote(u32 slot, const rsx_dsp_surface* sf)
      z->used_h = sf->clip_h ? sf->clip_h : g.height;
  }
  
@@ -8189,7 +8237,7 @@ index f8a97a62..ef6cea04 100644
      }
  }
  
-@@ -1878,29 +1873,8 @@ static void eng_surfaces_wrote(const u32* targets, u32 n_targets)
+@@ -1878,29 +1918,8 @@ static void eng_surfaces_wrote(const u32* targets, u32 n_targets)
   * the four combinations of a nearest/linear minification with a
   * nearest/linear mip filter) and mag [26:24]; SET_TEXTURE_CONTROL0 carries
   * max LOD at [18:7] and min LOD at [30:19], both 4.8 fixed point. RSX's LOD
@@ -8221,7 +8269,7 @@ index f8a97a62..ef6cea04 100644
  static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
                                 rsx_be_sampler_desc* out)
  {
-@@ -1913,63 +1887,16 @@ static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
+@@ -1913,63 +1932,16 @@ static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
      out->wrap_s = (u8)(wrap & 0xFu);
      out->wrap_t = (u8)((wrap >> 8) & 0xFu);
      out->wrap_r = (u8)((wrap >> 16) & 0xFu);
@@ -8289,7 +8337,7 @@ index f8a97a62..ef6cea04 100644
  /* ---- pipelines ----------------------------------------------------------- */
  
  static u32 eng_vtex_mask(void)
-@@ -1987,19 +1914,18 @@ static u32 eng_vtex_mask(void)
+@@ -1987,19 +1959,18 @@ static u32 eng_vtex_mask(void)
   * dim. No host sampling mode is unnormalised for these, so the fragment
   * program divides the coordinates instead, and the divisor makes the sizes
   * pipeline identity (rsx_live_draw.c keys them the same way). */
@@ -8312,7 +8360,7 @@ index f8a97a62..ef6cea04 100644
      }
      return mask;
  }
-@@ -2014,7 +1940,7 @@ static u32 eng_volume_mask(void)
+@@ -2014,7 +1985,7 @@ static u32 eng_volume_mask(void)
      u32 mask = 0;
      for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
          rsx_dsp_texture t;
@@ -8321,7 +8369,7 @@ index f8a97a62..ef6cea04 100644
          if (t.enabled && !t.cubemap && t.dimension == 3 && t.depth > 1 && t.width && t.height)
              mask |= 1u << u;
      }
-@@ -2026,7 +1952,7 @@ static u32 eng_cube_mask(void)
+@@ -2026,7 +1997,7 @@ static u32 eng_cube_mask(void)
      u32 mask = 0;
      for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
          rsx_dsp_texture t;
@@ -8330,7 +8378,7 @@ index f8a97a62..ef6cea04 100644
          /* A cube face is square by construction, so a non-square image
           * cannot be one; the fragment program is compiled against this mask
           * and a texturecube slot filled with a 2D texture is a validation
-@@ -2041,8 +1967,53 @@ static u32 eng_cube_mask(void)
+@@ -2041,8 +2012,53 @@ static u32 eng_cube_mask(void)
   * layout and by the pipeline, because they must not disagree: the built-in
   * program declares all sixteen inputs, so narrowing the layout for it would
   * leave the pipeline's vertex descriptor short of what the shader reads. */
@@ -8384,7 +8432,7 @@ index f8a97a62..ef6cea04 100644
  {
      const u8* vp_uc = NULL;
      u32 vp_instrs = 0;
-@@ -2062,11 +2033,12 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
+@@ -2062,11 +2078,12 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
          u32 fp_loc = 0;
          const u32 fp_off = rsx_dsp_fragment_program(&g.rsx, &fp_loc);
          fp_uc = eng_guest_ptr(NULL, fp_loc, fp_off, 16);
@@ -8402,7 +8450,7 @@ index f8a97a62..ef6cea04 100644
          if (!fp_uc) fp_size = 0;
      }
  
-@@ -2077,6 +2049,40 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
+@@ -2077,6 +2094,40 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
      return vp_instrs && fp_size;
  }
  
@@ -8443,7 +8491,7 @@ index f8a97a62..ef6cea04 100644
  /* The layout the active vertex program actually reads. An uncertain analysis
   * falls back to all sixteen registers (rsx_live_draw.c:3625-3643). */
  static void eng_vertex_layout(rsx_vertex_layout_plan* layout)
-@@ -2085,10 +2091,14 @@ static void eng_vertex_layout(rsx_vertex_layout_plan* layout)
+@@ -2085,10 +2136,14 @@ static void eng_vertex_layout(rsx_vertex_layout_plan* layout)
      const u8* uc = NULL;
      u32 instrs = 0;
      if (eng_guest_programs(&uc, &instrs, NULL, NULL)) {
@@ -8462,7 +8510,7 @@ index f8a97a62..ef6cea04 100644
      }
      rsx_vertex_layout_plan_init(layout, mask);
  }
-@@ -2121,15 +2131,12 @@ static const char* const kEngFixedVS =
+@@ -2121,15 +2176,12 @@ static const char* const kEngFixedVS =
  "    float4 t0:TEXCOORD0; float4 t1:TEXCOORD1; float4 t2:TEXCOORD2; float4 t3:TEXCOORD3;\n"
  "    float4 t4:TEXCOORD4; float4 t5:TEXCOORD5; float4 t6:TEXCOORD6; float4 t7:TEXCOORD7;\n"
  "    float4 t8:TEXCOORD8; float4 t9:TEXCOORD9;\n"
@@ -8478,7 +8526,7 @@ index f8a97a62..ef6cea04 100644
  "VSOutput main(VSInput input) {\n"
  "    float4 _p = float4(dot(vp_c[0], input.a0), dot(vp_c[1], input.a0),\n"
  "                       dot(vp_c[2], input.a0), dot(vp_c[3], input.a0));\n"
-@@ -2142,9 +2149,6 @@ RSX_VP_HLSL_PSIZE_FUNC
+@@ -2142,9 +2194,6 @@ RSX_VP_HLSL_PSIZE_FUNC
  "    Out.t0 = input.a8; Out.t1 = (float4)0; Out.t2 = (float4)0; Out.t3 = (float4)0;\n"
  "    Out.t4 = (float4)0; Out.t5 = (float4)0; Out.t6 = (float4)0; Out.t7 = (float4)0;\n"
  "    Out.t8 = (float4)0; Out.t9 = (float4)0;\n"
@@ -8488,7 +8536,7 @@ index f8a97a62..ef6cea04 100644
  "    return Out;\n"
  "}\n";
  
-@@ -2227,31 +2231,6 @@ static int eng_debug_fp(u64 fp_hash, u32 pipeline)
+@@ -2227,31 +2276,6 @@ static int eng_debug_fp(u64 fp_hash, u32 pipeline)
      return 0;
  }
  
@@ -8520,7 +8568,7 @@ index f8a97a62..ef6cea04 100644
  /* A guest fragment program's name for the debug knobs: its structural hash
   * (inline constants excluded) seeded with the FNV offset basis, the value
   * RSX_FP_DEBUG matches in the decompiler. Unlike a backend pipeline handle it
-@@ -2263,154 +2242,90 @@ static u64 eng_fp_debug_hash(const u8* fp_uc, u32 fp_size)
+@@ -2263,154 +2287,90 @@ static u64 eng_fp_debug_hash(const u8* fp_uc, u32 fp_size)
          ? rsx_fp_structural_hash(fp_uc, fp_size, 1469598103934665603ull) : 0;
  }
  
@@ -8753,7 +8801,7 @@ index f8a97a62..ef6cea04 100644
  {
      *out_fixed = 1;
      *out_tex_used = 0;
-@@ -2420,38 +2335,38 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2420,38 +2380,38 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
      u32 vp_instrs = 0, fp_size = 0;
      /* No resident program pair means the built-in one; see kEngFixedVS. */
      const int fixed = !eng_guest_programs(&vp_uc, &vp_instrs, &fp_uc, &fp_size);
@@ -8805,7 +8853,7 @@ index f8a97a62..ef6cea04 100644
      for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
          if (!(gamma_units & (1u << u))) gamma_masks[u] = 0;
      /* Texture sign expansion: SET_TEXTURE_ADDRESS's UNSIGNED_REMAP_BIASED
-@@ -2459,46 +2374,58 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2459,46 +2419,58 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
       * gamma: only units the program samples count. */
      u8 expand_masks[RSX_DSP_NUM_TEXTURES] = {0};
      if (!fixed) for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u) {
@@ -8881,7 +8929,7 @@ index f8a97a62..ef6cea04 100644
          if (!key) return 0;
          const u32 fp_ctrl_key = fp_ctrl & 0x4Eu; /* colour width and fragment depth export */
          key = eng_fnv1a(&fp_ctrl_key, sizeof fp_ctrl_key, key);
-@@ -2512,11 +2439,8 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2512,11 +2484,8 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
              key = eng_fnv1a(shadow, sizeof shadow, key);
          }
          key = eng_fnv1a(&vtex_mask, sizeof vtex_mask, key);
@@ -8893,7 +8941,7 @@ index f8a97a62..ef6cea04 100644
      }
      key = eng_fnv1a(&layout->mask, sizeof layout->mask, key);
      key = eng_fnv1a(&layout->stride, sizeof layout->stride, key);
-@@ -2526,47 +2450,41 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2526,47 +2495,41 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
      key = eng_fnv1a(&rt_count, sizeof rt_count, key);
      key = rsx_draw_engine_hash_render_state(rs, key);
  
@@ -8914,7 +8962,7 @@ index f8a97a62..ef6cea04 100644
          }
 +    if (g.n_pipelines >= ENG_MAX_PIPELINES) {
 +        static int logged;
-+        if (!logged++) fprintf(stderr, "[rsx engine] pipeline cache full (%u): later draws skipped\n", ENG_MAX_PIPELINES);
++        if (!logged && (logged = 1)) fprintf(stderr, "[rsx engine] pipeline cache full (%u): later draws skipped\n", ENG_MAX_PIPELINES);
 +        return 0;
      }
 -    if (g.n_pipelines >= ENG_MAX_PIPELINES) return 0;
@@ -8958,7 +9006,7 @@ index f8a97a62..ef6cea04 100644
              fi = -1;
          if (fi > 0 && srgb_output &&
              rsx_fp_apply_srgb_output(s_ps_hlsl, sizeof s_ps_hlsl) < 0)
-@@ -2575,16 +2493,6 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2575,16 +2538,6 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
              rsx_fp_apply_alpha_test_buffered(s_ps_hlsl, sizeof s_ps_hlsl,
                                               rs->alpha_func) < 0)
              fi = -1;
@@ -8975,7 +9023,7 @@ index f8a97a62..ef6cea04 100644
      }
      if (vi > 0 && fi > 0)
          handle = g.be->pipeline_create(g.be->user, s_vs_hlsl, s_ps_hlsl, rs,
-@@ -2621,7 +2529,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2621,7 +2574,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
              }
          }
      }
@@ -8984,7 +9032,7 @@ index f8a97a62..ef6cea04 100644
          fprintf(stderr, "[rsx engine] pipeline %016llx: %s vp %d, fp %d,"
                          " %u constants, fp %016llx -> %s\n",
                  (unsigned long long)key, fixed ? "built-in" : "guest",
-@@ -2633,10 +2541,9 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2633,10 +2586,9 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
      g.pipelines[g.n_pipelines].handle = handle;
      g.pipelines[g.n_pipelines].fixed = (u8)fixed;
      g.pipelines[g.n_pipelines].tex_used =
@@ -8996,7 +9044,7 @@ index f8a97a62..ef6cea04 100644
      g.n_pipelines++;
      *out_fixed = fixed;
      return handle;
-@@ -2649,6 +2556,11 @@ static void dc_reset(void)
+@@ -2649,6 +2601,11 @@ static void dc_reset(void)
      dc.n_arr = dc.n_idx = dc.n_packets = 0;
      dc.n_refs = dc.n_source_refs = dc.n_verts = dc.n_cuts = 0;
      dc.refs_remapped = 0;
@@ -9008,7 +9056,7 @@ index f8a97a62..ef6cea04 100644
      dc.fetch_ok = 1;
      dc.inl = NULL;
      dc.inl_bytes = 0;
-@@ -2671,64 +2583,6 @@ static int dc_push_ref(u32 vertex_id, u32 base_index)
+@@ -2671,64 +2628,6 @@ static int dc_push_ref(u32 vertex_id, u32 base_index)
      return 1;
  }
  
@@ -9073,7 +9121,7 @@ index f8a97a62..ef6cea04 100644
  static int dc_reserve_verts(u64 bytes)
  {
      if (bytes <= dc.verts_cap) return 1;
-@@ -2757,8 +2611,55 @@ static int dc_reserve_indices(u32 count)
+@@ -2757,8 +2656,55 @@ static int dc_reserve_indices(u32 count)
   * than fetching a phantom vertex wherever the restart sentinel appears, then
   * collapse repeated references and fetch each unique vertex once.
   * rsx_live_draw.c's fetch_batches_hoisted (4165-4292). */
@@ -9129,7 +9177,7 @@ index f8a97a62..ef6cea04 100644
      if (dc.n_immediate) {
          dc.n_source_refs = dc.n_immediate;
          if (!dc_reserve_verts((u64)dc.n_immediate * layout->stride)) {
-@@ -2770,81 +2671,126 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
+@@ -2770,81 +2716,126 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
                  memcpy(dc.verts + (u64)v * layout->stride + slot * 16u,
                         dc.immediate[v][layout->attrs[slot]], 16u);
          dc.n_verts = dc.n_immediate;
@@ -9315,7 +9363,7 @@ index f8a97a62..ef6cea04 100644
  }
  
  /* ---- sink ---------------------------------------------------------------- */
-@@ -2936,10 +2882,140 @@ static void sink_draw_index(void* user, const rsx_dispatch* r, u32 first, u32 co
+@@ -2936,10 +2927,140 @@ static void sink_draw_index(void* user, const rsx_dispatch* r, u32 first, u32 co
  /* A direct copy is valid only for the entire matching physical sample
   * layout. Reinterpreted, swizzled, mipmapped and subrectangle aliases need a
   * different conversion and must not silently sample stale guest bytes. */
@@ -9456,7 +9504,7 @@ index f8a97a62..ef6cea04 100644
      const u32 base = t->format & 0x9fu;
      u32 bpp = 0, color = 0;
      switch (s->fmt) {
-@@ -2965,66 +3041,219 @@ static u32 eng_color_feedback_failure(u32 unit, const eng_surface* s,
+@@ -2965,66 +3086,219 @@ static u32 eng_color_feedback_failure(u32 unit, const eng_surface* s,
      static u32 logs;
      rsx_dsp_surface sf;
      rsx_dsp_get_surface(&g.rsx, &sf);
@@ -9497,10 +9545,7 @@ index f8a97a62..ef6cea04 100644
 +    return 0;
 +}
 +static u32 eng_color_crop(eng_surface* s, const rsx_dsp_texture* t)
- {
--    static int on = -1;
--    if (on < 0) { const char* e = getenv("PS3RECOMP_ENG_FEEDBACK_PER_PASS"); on = e && *e && atoi(e) != 0; }
--    return on;
++{
 +    if (!s_gpu_color_crop) return 0;
 +    if (!g.be->color_region_snapshot ||
 +        !g.be->surface_view || !s->color_serial || s->raster_type != 1 ||
@@ -9556,7 +9601,10 @@ index f8a97a62..ef6cea04 100644
 +}
 +
 +static u32 eng_cube_alias_failure(const rsx_dsp_texture* t)
-+{
+ {
+-    static int on = -1;
+-    if (on < 0) { const char* e = getenv("PS3RECOMP_ENG_FEEDBACK_PER_PASS"); on = e && *e && atoi(e) != 0; }
+-    return on;
 +    static u32 logs;
 +    if (logs++ < 8)
 +        fprintf(stderr,"[rsx cube] unresolved surface layout at %08X %ux%u fmt%02X levels%u pitch%u\n",
@@ -9725,7 +9773,7 @@ index f8a97a62..ef6cea04 100644
  }
  
  static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
-@@ -3034,73 +3263,101 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3034,73 +3308,101 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
  {
      u32 mask = 0;
      u32 feedback[RSX_BE_MAX_COLOR_TARGETS] = {0};
@@ -9871,7 +9919,7 @@ index f8a97a62..ef6cea04 100644
          if (own && zsrc < 0 && g.be->color_snapshot) {
              eng_surface* s = &g.surfaces[surface_at];
              rsx_dsp_surface sf;
-@@ -3110,39 +3367,65 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3110,39 +3412,65 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
              u32 k = 0;
              while (k < n_targets && target_slots[k] != (u32)surface_at) k++;
              if (k == n_targets) return eng_color_feedback_failure(u, s, &t);
@@ -9944,7 +9992,7 @@ index f8a97a62..ef6cea04 100644
                  : 0;
              textures[u] = view ? view : g.surfaces[sampled].handle;
              continue;
-@@ -3152,7 +3435,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3152,7 +3480,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
                  if (g.zdepths[i].location == t.location &&
                      g.zdepths[i].offset == t.offset && current_zslot != i) {
                      g.zdepths[i].last_use = g.frames;
@@ -9953,7 +10001,7 @@ index f8a97a62..ef6cea04 100644
                      if (snap) textures[u] = snap;
                      break;
                  }
-@@ -3160,12 +3443,48 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3160,12 +3488,48 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
          }
          textures[u] = eng_texture_slot(t.location, t.offset, t.format,
                                         t.width, t.height, t.mipmaps, t.pitch,
@@ -10003,7 +10051,7 @@ index f8a97a62..ef6cea04 100644
  static u32 sink_bind_vertex_textures(
      u32 vtex_mask, u32 textures[RSX_BE_MAX_VERTEX_TEXTURES],
      rsx_be_sampler_desc samplers[RSX_BE_MAX_VERTEX_TEXTURES])
-@@ -3176,7 +3495,6 @@ static u32 sink_bind_vertex_textures(
+@@ -3176,7 +3540,6 @@ static u32 sink_bind_vertex_textures(
          rsx_dsp_vertex_texture vt;
          rsx_dsp_get_vertex_texture(&g.rsx, u, &vt);
          eng_decode_sampler(vt.filter, vt.wrap, vt.control0, &samplers[u]);
@@ -10011,7 +10059,7 @@ index f8a97a62..ef6cea04 100644
          /* A vertex unit has no crossbar, so its remap is the identity. */
          textures[u] = eng_texture_slot(vt.location, vt.offset, vt.format,
                                         vt.width, vt.height, vt.mipmaps,
-@@ -3216,6 +3534,9 @@ static struct {
+@@ -3216,6 +3579,9 @@ static struct {
      u32 after_s;
      u32 max_passes;
      time_t start;
@@ -10021,7 +10069,7 @@ index f8a97a62..ef6cea04 100644
      FILE* index;
      FILE* draws_log;        /* RSX_ENGINE_PASS_DUMP_DRAWS: one line a draw */
      u32 pass;
-@@ -3251,8 +3572,25 @@ static int pd_capturing(void)
+@@ -3251,9 +3617,37 @@ static int pd_capturing(void)
          const char* x = getenv("RSX_ENGINE_PASS_DUMP_MAX");
          s_pd.max_passes = x ? (u32)strtoul(x, NULL, 0) : 64u;
          s_pd.start = time(NULL);
@@ -10029,25 +10077,38 @@ index f8a97a62..ef6cea04 100644
 +        s_pd.trigger_frame = ~0u;
          s_pd.state = (s_pd.dir && *s_pd.dir) ? 1 : 3;
      }
+-    if (s_pd.state == 1 && s_pd.after_s &&
 +    /* With a trigger file: capture into <dir>/capN each time the file
 +     * appears (checked once a frame), deleting it to re-arm. */
 +    if (s_pd.state == 1 && s_pd.trigger && s_pd.trigger_frame != g.frames) {
 +        s_pd.trigger_frame = g.frames;
 +        if (remove(s_pd.trigger) == 0) {
 +            const char* base = getenv("RSX_ENGINE_PASS_DUMP");
-+            snprintf(s_pd.dir_buf, sizeof s_pd.dir_buf, "%s/cap%u", base, s_pd.captures++);
-+            mkdir(s_pd.dir_buf, 0755);
-+            s_pd.dir = s_pd.dir_buf;
-+            s_pd.pass = 0;
-+            if (pd_open_index())
-+                fprintf(s_pd.index, "triggered at frame %u\n", g.frames);
++            int made = 0;   /* a fresh capN: never overwrite an earlier capture */
++            for (; !made && s_pd.captures < 10000u; s_pd.captures++) {
++                snprintf(s_pd.dir_buf, sizeof s_pd.dir_buf, "%s/cap%u", base, s_pd.captures);
++#ifdef _WIN32
++                made = _mkdir(s_pd.dir_buf) == 0;
++#else
++                made = mkdir(s_pd.dir_buf, 0755) == 0;
++#endif
++            }
++            if (made) {
++                s_pd.dir = s_pd.dir_buf;
++                s_pd.pass = 0;
++                if (pd_open_index())
++                    fprintf(s_pd.index, "triggered at frame %u\n", g.frames);
++                else
++                    s_pd.state = 1;   /* stay armed for the next trigger */
++            }
 +        }
 +        return s_pd.state == 2;
 +    }
-     if (s_pd.state == 1 && s_pd.after_s &&
++    if (s_pd.state == 1 && s_pd.after_s && !s_pd.trigger &&
          difftime(time(NULL), s_pd.start) >= (double)s_pd.after_s && pd_open_index())
          fprintf(s_pd.index, "from a draw of frame %u, %u s in\n", g.frames, s_pd.after_s);
-@@ -3391,24 +3729,12 @@ static void pd_close_pass(void)
+     return s_pd.state == 2;
+@@ -3391,24 +3785,12 @@ static void pd_close_pass(void)
          fclose(s_pd.index);
          s_pd.index = NULL;
          if (s_pd.draws_log) { fclose(s_pd.draws_log); s_pd.draws_log = NULL; }
@@ -10073,7 +10134,7 @@ index f8a97a62..ef6cea04 100644
  /* A draw (or, with rs NULL, a clear) into this target set: close the pass
   * when the set changed, and describe the first draw of a new one. */
  static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
-@@ -3441,22 +3767,26 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3441,22 +3823,26 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
                  " dt %u dw %u at %u |", s_pd.pass, s_pd.draws, pipeline, rs->color_mask,
                  rs->blend_enable, rs->sf_rgb, rs->df_rgb, rs->depth_test, rs->depth_write,
                  rs->alpha_test_enable);
@@ -10109,7 +10170,7 @@ index f8a97a62..ef6cea04 100644
      }
      if (s_pd.draws++) return;
  
-@@ -3475,7 +3805,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3475,7 +3861,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
      for (u32 u = 0; u < RSX_BE_MAX_TEXTURES && at < sizeof s_pd.first; u++) {
          if (!(tex_mask & (1u << u))) continue;
          rsx_dsp_texture t;
@@ -10118,7 +10179,7 @@ index f8a97a62..ef6cea04 100644
          /* S<n> a colour surface, Z<n> a depth target, each with the serial
           * of its last write: the newer one is what the binding sampled. */
          char src[48] = "G";
-@@ -3496,7 +3826,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3496,7 +3882,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
          at += (size_t)snprintf(s_pd.first + at, sizeof s_pd.first - at,
              " t%u %u:0x%08X f%02X %ux%u p%u%s r%04X zf%u %s", u, t.location, t.offset,
              t.format & 0xFFu, t.width, t.height, t.pitch, t.cubemap ? " cube" : "",
@@ -10127,7 +10188,7 @@ index f8a97a62..ef6cea04 100644
      }
  }
  
-@@ -3506,7 +3836,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3506,7 +3892,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
  static void pd_present(u32 presented)
  {
      if (s_pd.state == 0) pd_capturing();
@@ -10136,7 +10197,7 @@ index f8a97a62..ef6cea04 100644
          if (pd_open_index())
              fprintf(s_pd.index, "frame %u (after a frame of %u guest draws)\n",
                      g.frames + 1, g.guest_draws);
-@@ -3524,107 +3854,136 @@ static void pd_present(u32 presented)
+@@ -3524,107 +3910,136 @@ static void pd_present(u32 presented)
      }
  }
  
@@ -10336,7 +10397,7 @@ index f8a97a62..ef6cea04 100644
 +    memset(calls, 0, 19u * sizeof *calls);
 +    *draws = *packed = *fallback = *vertices = 0;
 +    *pack_bytes = *const_bytes = *index_bytes = 0;
- #endif
++#endif
 +}
 +
 +int ms_rsx_phase_account_enabled(void)
@@ -10345,7 +10406,7 @@ index f8a97a62..ef6cea04 100644
 +    return 1;
 +#else
 +    return 0;
-+#endif
+ #endif
 +}
 +
 +/* Diagnostic: draws sink_end drops before they reach a pass, by source line
@@ -10366,7 +10427,7 @@ index f8a97a62..ef6cea04 100644
  
      const u32 prim = g.rsx.current_primitive;
      /* Everything that becomes triangles -- lists, strips, fans, quads, quad
-@@ -3639,53 +3998,51 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3639,53 +4054,61 @@ static void sink_end(void* user, const rsx_dispatch* r)
      int scratch = 0;
      const int rebuild = eng_topology_rebuild(prim, 0, &scratch) != 0;
      if (!rebuild) {
@@ -10428,6 +10489,16 @@ index f8a97a62..ef6cea04 100644
      rsx_be_render_state rs;
      rsx_draw_engine_decode_render_state(&g.rsx, &rs);
  
++    /* Before any target is allocated: a full table must not evict this
++     * draw's own sources (B10 review). */
++    for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
++        rsx_dsp_texture t;
++        rsx_dsp_get_texture(&g.rsx, u, &t);
++        if (!t.enabled || !t.width || !t.height) continue;
++        const u32 span = eng_texture_span(t.format, t.width, t.height, t.mipmaps, t.pitch,
++                                          t.cubemap && t.width == t.height);
++        eng_touch_range(t.location, t.offset, (u64)t.offset + (span ? span : 1u));
++    }
 +    u32 targets[RSX_BE_MAX_COLOR_TARGETS];
 +    const u32 n_targets = eng_current_target_set(targets);
 +    if (!n_targets) ENG_SINK_DROP;
@@ -10443,7 +10514,7 @@ index f8a97a62..ef6cea04 100644
  
      /* A guest program pair that will not translate has no fallback: the draw
       * is dropped, as the reference engine drops it. Substituting the built-in
-@@ -3694,13 +4051,21 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3694,13 +4117,21 @@ static void sink_end(void* user, const rsx_dispatch* r)
      int pipeline_is_fixed = 1;
      u32 tex_used = 0;
      u64 fp_hash = 0;
@@ -10470,7 +10541,7 @@ index f8a97a62..ef6cea04 100644
  
      /* Textures before any pipeline or target binding: a cache refresh can
       * replace a resource, and the backend is free to submit while doing it. */
-@@ -3712,27 +4077,49 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3712,27 +4143,49 @@ static void sink_end(void* user, const rsx_dispatch* r)
      memset(samplers, 0, sizeof samplers);
      memset(vtextures, 0, sizeof vtextures);
      memset(vsamplers, 0, sizeof vsamplers);
@@ -10532,7 +10603,7 @@ index f8a97a62..ef6cea04 100644
  
      /* The transform constant block, then the viewport epilogue the vertex
       * program's tail multiplies by: RSX window coordinates mapped into the
-@@ -3752,22 +4139,26 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3752,22 +4205,26 @@ static void sink_end(void* user, const rsx_dispatch* r)
          xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
          xf[6] = vp.translate[2];
      }
@@ -10568,7 +10639,7 @@ index f8a97a62..ef6cea04 100644
          g.fp_cb = n;
          g.fp_cb_cap = fp_bytes;
      }
-@@ -3776,17 +4167,15 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3776,17 +4233,15 @@ static void sink_end(void* user, const rsx_dispatch* r)
          memcpy(g.fp_cb, g.fp_constants.values, g.fp_constants.count * 16u);
      { float* alpha = (float*)(g.fp_cb + nslots * 16u);
        alpha[0] = rsx_fp_alpha_ref(rs.alpha_ref_raw, rs.alpha_ref_format);
@@ -10592,7 +10663,7 @@ index f8a97a62..ef6cea04 100644
      /* The depth attachment is cleared the first time it is bound, so a title
       * that never clears its shadow zeta still tests against something. */
      const u32 depth_handle = (zslot != ENG_INVALID) ? g.zdepths[zslot].handle : 0;
-@@ -3798,20 +4187,65 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3798,20 +4253,65 @@ static void sink_end(void* user, const rsx_dispatch* r)
          g.zdepths[zslot].had_write = 0;
      }
  
@@ -10662,7 +10733,7 @@ index f8a97a62..ef6cea04 100644
      }
      /* Dynamic, and deliberately outside the pipeline key. */
      g.be->set_stencil_ref(g.be->user,
-@@ -3826,47 +4260,34 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3826,47 +4326,34 @@ static void sink_end(void* user, const rsx_dispatch* r)
          memcpy(&fmax, &hi, sizeof fmax);
          g.be->set_depth_bounds(g.be->user, fmin, fmax);
      }
@@ -10733,7 +10804,7 @@ index f8a97a62..ef6cea04 100644
      /* Counted only when the draw ran the guest's OWN programs, which is what
       * the test hook means: a draw through the built-in pair is a draw, not
       * evidence that the decompile-translate-compile path worked. */
-@@ -3886,7 +4307,6 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3886,17 +4373,15 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
      u32 targets[RSX_BE_MAX_COLOR_TARGETS];
      const u32 n_targets = eng_current_target_set(targets);
      if (!n_targets) return;
@@ -10741,8 +10812,13 @@ index f8a97a62..ef6cea04 100644
      if (pd_capturing()) {
          rsx_dsp_surface zs;
          rsx_dsp_get_surface(&g.rsx, &zs);
-@@ -3895,8 +4315,6 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
-                 NULL, 0, 0);
+-        pd_note(targets, n_targets,
+-                eng_zdepth_get(zs.zeta_location, zs.zeta_offset, zs.clip_w, zs.clip_h),
+-                NULL, 0, 0);
++        u32 zslot = ENG_INVALID;   /* lookup only: capture must not allocate or evict */
++        for (u32 i = 0; i < g.n_zdepths; i++)
++            if (g.zdepths[i].location == zs.zeta_location && g.zdepths[i].offset == zs.zeta_offset) { zslot = i; break; }
++        pd_note(targets, n_targets, zslot, NULL, 0, 0);
      }
  
 -    rsx_dsp_surface sf;
@@ -10750,7 +10826,7 @@ index f8a97a62..ef6cea04 100644
      if (mask & (RSX_CLEAR_COLOR_R | RSX_CLEAR_COLOR_G |
                  RSX_CLEAR_COLOR_B | RSX_CLEAR_COLOR_A)) {
          const u32 c = rsx_dsp_clear_color(&g.rsx);
-@@ -3908,40 +4326,17 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3908,40 +4393,17 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
          };
          /* Every target the set names, not only A: a deferred pass clears its
           * whole G-buffer in one CLEAR_SURFACE, and B, C and D would otherwise
@@ -10797,7 +10873,7 @@ index f8a97a62..ef6cea04 100644
          u32 flags = 0;
          if (mask & RSX_CLEAR_DEPTH)   flags |= RSX_BE_CLEAR_DEPTH;
          if (mask & RSX_CLEAR_STENCIL) flags |= RSX_BE_CLEAR_STENCIL;
-@@ -3950,36 +4345,18 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3950,36 +4412,18 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
           * field 1). Read as Z24S8, a Z16 surface's 0xFFFF -- its far plane --
           * would clear it to 255/16777215, nearly the near plane, and every
           * LESS or LEQUAL draw into it would then fail. The nv40 reset
@@ -10839,7 +10915,7 @@ index f8a97a62..ef6cea04 100644
              g.zdepths[zslot].snapshot_valid = 0;
              eng_zdepth_wrote(zslot, &sf);
          }
-@@ -4002,23 +4379,31 @@ static u32 eng_present_surface(u32 buffer_id)
+@@ -4002,23 +4446,31 @@ static u32 eng_present_surface(u32 buffer_id)
      return eng_current_surface();
  }
  
@@ -10885,7 +10961,7 @@ index f8a97a62..ef6cea04 100644
      const u32 target = eng_present_surface(buffer_id);
      if (target == ENG_INVALID) return;
      g.surfaces[target].last_use = g.frames;
-@@ -4034,42 +4419,102 @@ static void eng_present(u32 buffer_id)
+@@ -4034,42 +4486,102 @@ static void eng_present(u32 buffer_id)
      pd_present(target);
      g.last_present_surface = target;
      g.be->present(g.be->user, g.surfaces[target].handle);
@@ -10961,7 +11037,7 @@ index f8a97a62..ef6cea04 100644
 +            (unsigned long long)g.vp_meta_hits,(unsigned long long)g.vp_meta_misses,
 +            sizeof g.vp_meta,g.n_pipelines,g.n_textures);
 +    static int sink_drop_log = -1;
-+    if (sink_drop_log < 0) sink_drop_log = getenv("RSX_ENGINE_SINK_DROPS") != NULL;
++    if (sink_drop_log < 0) { const char* e = getenv("RSX_ENGINE_SINK_DROPS"); sink_drop_log = e && atoi(e); }
 +    if (sink_drop_log && !(g.frames%60u)) {
 +        char buf[512]; int o = 0;
 +        for (u32 i = 0; i < 256u && o < (int)sizeof buf - 24; i++)
@@ -11014,7 +11090,7 @@ index f8a97a62..ef6cea04 100644
  }
  
  /* ---- public API ---------------------------------------------------------- */
-@@ -4105,16 +4550,39 @@ int rsx_draw_engine_enabled(void)
+@@ -4105,16 +4617,39 @@ int rsx_draw_engine_enabled(void)
  
  int rsx_draw_engine_init(u32 width, u32 height)
  {
@@ -11059,7 +11135,7 @@ index f8a97a62..ef6cea04 100644
      g.vp_cb = (u8*)calloc(1, ENG_VP_CB_BYTES);
      if (!g.vp_cb) return -1;
      if (g.be->init && g.be->init(g.be->user, g.width, g.height) != 0) {
-@@ -4132,7 +4600,6 @@ int rsx_draw_engine_init(u32 width, u32 height)
+@@ -4132,7 +4667,6 @@ int rsx_draw_engine_init(u32 width, u32 height)
      sink.immediate_vertex = sink_immediate_vertex;
      sink.flip             = sink_flip;
      rsx_dispatch_init(&g.rsx, &sink);
@@ -11067,7 +11143,7 @@ index f8a97a62..ef6cea04 100644
      g.ready = 1;
      /* Display buffers the title registered before the backend came up. */
      cellGcm_replay_display_buffers_to_engine();
-@@ -4144,8 +4611,6 @@ int rsx_draw_engine_init(u32 width, u32 height)
+@@ -4144,8 +4678,6 @@ int rsx_draw_engine_init(u32 width, u32 height)
  void rsx_draw_engine_shutdown(void)
  {
      if (!g.be) return;
@@ -11076,7 +11152,7 @@ index f8a97a62..ef6cea04 100644
      if (g.ready && g.be->submit_and_wait)
          g.be->submit_and_wait(g.be->user, RSX_BE_FLUSH_SHUTDOWN);
      for (u32 i = 0; i < g.n_textures; i++)
-@@ -4154,22 +4619,29 @@ void rsx_draw_engine_shutdown(void)
+@@ -4154,22 +4686,29 @@ void rsx_draw_engine_shutdown(void)
          if (g.pipelines[i].handle) g.be->pipeline_release(g.be->user, g.pipelines[i].handle);
      for (u32 i = 0; i < g.n_surfaces; i++) {
          if (g.surfaces[i].feedback) g.be->texture_release(g.be->user, g.surfaces[i].feedback);
@@ -11109,7 +11185,7 @@ index f8a97a62..ef6cea04 100644
      g.be = be;
  }
  
-@@ -4183,7 +4655,6 @@ void rsx_draw_engine_method(u32 method, u32 arg)
+@@ -4183,7 +4722,6 @@ void rsx_draw_engine_method(u32 method, u32 arg)
       * (0xE9xx, 0xEBxx) encode the subchannel bits as part of the address;
       * preserve them with the wider mask. */
      u32 m = (method >= 0xE000u) ? (method & 0xFFFCu) : (method & 0x1FFCu);
@@ -11117,7 +11193,7 @@ index f8a97a62..ef6cea04 100644
      rsx_dispatch_method(&g.rsx, m, arg);
  }
  
-@@ -4213,29 +4684,19 @@ void rsx_draw_engine_present(void)
+@@ -4213,29 +4751,19 @@ void rsx_draw_engine_present(void)
       * a runner that both consumes 0xE944 and calls here would otherwise
       * re-present a double-buffered title's OTHER scanout. Presenting twice is
       * harmless either way -- the engine never clears the surface, so a second
