@@ -63,7 +63,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binaries | `build/game/MotorStormRecomp` = signed copy of `build/b8pgo` (2026-12-12, runtime `5b297bb6`: B16 upstream fixes + B12 sky dither + B10 surface eviction + B8 fixes + #48 WIP, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-b10-MotorStormRecomp`, `pre-b8-MotorStormRecomp`. |
+| Current binaries | `build/game/MotorStormRecomp` = signed copy of `build/b8pgo` (2026-12-12, runtime `70a2906b`: B16 upstream fixes (all 7) + B12 sky dither + B10 surface eviction + B8 fixes + #48 WIP, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-b10-MotorStormRecomp`, `pre-b8-MotorStormRecomp`. |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -138,6 +138,7 @@ The previous build is backed up in
 | 1440p, 60 cap, no PGO, combined runtime | 59.5 (min 55.9) | cap |
 | 4K max, Unlimited, PGO | 56.4 | GPU 96-97% busy |
 | 720p, Unlimited, `bench.sh cpu` (2026-12-09 evening build) | 78.4 (79.2 / 77.6) | CPU: main thread |
+| 720p, Unlimited, `bench.sh cpu` (2026-12-12, runtime 70a2906b) | 86.0 (86.4 / 85.6); pre-B10 84.1; 5b297bb6 75.6 | CPU: render thread |
 | 4K max, Unlimited, `bench.sh 4k` (after 2.9/2.10) | 63.9 (63.7 / 64.0) | GPU 94-99% busy |
 | 4K output, MetalFX Spatial 67% (`PS3_UPSCALER=spatial:0.67`) | 75.8 / 71.3 | GPU 97-98% busy |
 
