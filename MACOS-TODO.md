@@ -12,7 +12,7 @@ dumps where rendering changes.
 
 ## Next, in order
 
-B10 (invisible vehicles), B8 (4K FPS drop), B9 (mud at race start), B11 (mud and smoke particles), B12 (sky banding), B5 legs, 4b.1 menu speed, B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.11, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
+B16 (lost upstream engine fixes), B15 (track map feedback draws dropped), B13 (engine unit test), B14, then user checks of B10/B9/B12 (fixed, awaiting play-test), B11 (needs a user screenshot), 4b.1 (needs: which element is fast), B8 (4K FPS drop), B5 legs, B1 (needs a user screenshot), 3.4, then Phase 4 (4.0, 4.11, 4.9, 4.8, 4.2, 4.7, 4.10, 4.6), then
 the rest of Phases 0-3, Phase 5 after a discussion with the user.
 
 ## Manual tests pending (user)
@@ -48,9 +48,13 @@ failure reopens or creates a bug.
 - [B6](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/22) Investigate apparent race speedup during boost
 - [B8](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/68) Find the 45-55 FPS drop at 4K in crowded, dusty races
 - [B9](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/69) Fix vehicles and riders covered in mud at the race start
-- [B10](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/72) Fix vehicles not drawn in a race (player and opponents invisible)
+- [B10](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/72) Fix vehicles not drawn in a race (fixed: surface eviction restored; awaiting play-test)
 - [B11](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/74) Fix mud and smoke particles (dust is fixed)
-- [B12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/76) Fix colour banding (lines) in the sky
+- [B12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/76) Fix colour banding (lines) in the sky (sky dither added, awaiting user check)
+- [B13](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/78) Engine unit test compiles again (`tools/test_rsx_draw_engine.sh`); 31 older checks fail, see B16
+- [B14](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/79) Surface/zeta eviction follow-ups (display buffers pinned; Vulkan snapshot handle open)
+- [B15](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/80) Draws into the 4096x4096 B8 track map are dropped (self-sampling feedback off; opt-in path costs 3x FPS)
+- [B16](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/81) Upstream draw-engine fixes missing from our rsx_draw_engine.c (scissor, polygon offset, tiling, AA reuse/WPOS)
 
 ## Phase 0: hygiene and baseline (first thing)
 
