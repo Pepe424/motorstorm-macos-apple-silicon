@@ -93,12 +93,22 @@ static inline __attribute__((always_inline)) uint32_t ms_obb_canon_zero(float f)
     return (u & 0x7fffffffu) ? u : 0u;
 }
 
+/* Keep lane predicates as vectors so checks at the same checkpoint can
+ * share a reduction. Unsigned subtraction rejects values below the floor
+ * by wrapping, and the zero test admits +0 only. */
+static inline __attribute__((always_inline)) uint32x4_t ms_obb_range_mask(uint32x4_t v)
+{
+    const uint32x4_t magnitude = vandq_u32(v, vdupq_n_u32(0x7fffffffu));
+    const uint32x4_t offset = vsubq_u32(magnitude, vdupq_n_u32(0x30800000u));
+    return vorrq_u32(vceqzq_u32(v), vcltq_u32(offset, vdupq_n_u32(0x1e000000u)));
+}
+
 static inline __attribute__((always_inline)) int ms_obb_in_range_xyz_nonzero(uint32x4_t v)
 {
     /* Strictly in [2^-30, 2^30) on lanes 0..2 (nonzero so frest never hits 0). */
     uint32x4_t a = vandq_u32(v, vdupq_n_u32(0x7fffffffu));
-    uint32x4_t ok = vandq_u32(vcgeq_u32(a, vdupq_n_u32(0x30800000u)),
-                              vcltq_u32(a, vdupq_n_u32(0x4e800000u)));
+    const uint32x4_t offset = vsubq_u32(a, vdupq_n_u32(0x30800000u));
+    uint32x4_t ok = vcltq_u32(offset, vdupq_n_u32(0x1e000000u));
     ok = vsetq_lane_u32(0xffffffffu, ok, 3);
     return vminvq_u32(ok) != 0;
 }
@@ -151,11 +161,11 @@ static inline uint32_t ms_e12e10_a87c_fast_skip(
     const uint32x4_t box_vel = ms_obb_ls_load(ls, r82_base + 0x60u);
     const uint32_t dt_u32 = ms_obb_ls_word(ls, r81_base + 1780u);
 
-    if (__builtin_expect(
-            !ms_geometry_in_range(m0) || !ms_geometry_in_range(m1) ||
-            !ms_geometry_in_range(m2) || !ms_geometry_in_range(m3) ||
-            !ms_geometry_in_range(box_ext) || !ms_geometry_in_range(box_vel) ||
-            !ms_obb_in_range_u32(dt_u32), 0))
+    const uint32x4_t matrix01 = vandq_u32(ms_obb_range_mask(m0), ms_obb_range_mask(m1));
+    const uint32x4_t matrix23 = vandq_u32(ms_obb_range_mask(m2), ms_obb_range_mask(m3));
+    const uint32x4_t box = vandq_u32(ms_obb_range_mask(box_ext), ms_obb_range_mask(box_vel));
+    if (__builtin_expect(!vminvq_u32(vandq_u32(vandq_u32(matrix01, matrix23), box)) ||
+                         !ms_obb_in_range_u32(dt_u32), 0))
         return 0;
 
     const uint32x4_t neg_ext = veorq_u32(box_ext, vdupq_n_u32(0x80000000u));
@@ -183,7 +193,7 @@ static inline uint32_t ms_e12e10_a87c_fast_skip(
         const uint32x4_t pos_w1 = vsetq_lane_u32(0x3F800000u, pos_raw, 3);
         const uint32x4_t vel_w0_chk = vsetq_lane_u32(0u, vel_raw, 3);
         if (__builtin_expect(
-                !ms_geometry_in_range(pos_w1) || !ms_geometry_in_range(vel_w0_chk), 0))
+                !vminvq_u32(vandq_u32(ms_obb_range_mask(pos_w1), ms_obb_range_mask(vel_w0_chk))), 0))
             break;
 
         /* origin_l = (m2 * pos.z + m0 * pos.x) + (m3 * 1.0 + m1 * pos.y) */
@@ -199,7 +209,7 @@ static inline uint32_t ms_e12e10_a87c_fast_skip(
         /* vel_adj = ((vel - box_vel) + eps) with w = 0 */
         const uint32x4_t v_sub = ms_geometry_zero(ms_obb_fsub(vel_w0_chk, box_vel));
         const uint32x4_t v_adj = vsetq_lane_u32(0u, ms_geometry_zero(ms_geometry_add(v_sub, eps_v)), 3);
-        if (__builtin_expect(!ms_geometry_in_range(v_adj), 0))
+        if (__builtin_expect(!vminvq_u32(ms_obb_range_mask(v_adj)), 0))
             break;
 
         /* dir_l = (m2 * v.z + m0 * v.x) + (m3 * 0.0 + m1 * v.y) */
@@ -211,7 +221,7 @@ static inline uint32_t ms_e12e10_a87c_fast_skip(
         const uint32x4_t d_20 = ms_geometry_madd(m2, v_z, d_m0);
         const uint32x4_t d_31 = ms_geometry_madd(m3, vdupq_n_u32(0u), d_m1);
         const uint32x4_t dir_l = ms_geometry_zero(ms_geometry_add(d_20, d_31));
-        if (__builtin_expect(!ms_geometry_in_range(origin_l) || !ms_geometry_in_range(dir_l), 0))
+        if (__builtin_expect(!vminvq_u32(vandq_u32(ms_obb_range_mask(origin_l), ms_obb_range_mask(dir_l))), 0))
             break;
 
         const uint32x4_t d_min = ms_geometry_zero(ms_obb_fsub(neg_ext, origin_l));
@@ -255,13 +265,13 @@ static inline uint32_t ms_e12e10_a87c_fast_skip(
         const u128 dn_u128 = spu__nv_u128(dn_safe);
         const u128 r_est = ms_thread_fi(dn_u128, spu_frest(dn_u128));
         const uint32x4_t r_est_v = vld1q_u32(r_est._u32);
-        if (__builtin_expect(!ms_geometry_in_range(r_est_v), 0))
+        if (__builtin_expect(!vminvq_u32(ms_obb_range_mask(r_est_v)), 0))
             break;
 
         const uint32x4_t r_corr = ms_obb_fnms(dn_safe, r_est_v, one_ulp);
         const uint32x4_t inv_dir = ms_geometry_zero(ms_geometry_madd(r_corr, r_est_v, r_est_v));
-        if (__builtin_expect(!ms_geometry_in_range(inv_dir) ||
-                             !ms_geometry_in_range(d_min) || !ms_geometry_in_range(d_max), 0))
+        const uint32x4_t slab = vandq_u32(ms_obb_range_mask(d_min), ms_obb_range_mask(d_max));
+        if (__builtin_expect(!vminvq_u32(vandq_u32(ms_obb_range_mask(inv_dir), slab)), 0))
             break;
 
         const uint32x4_t t_a = ms_geometry_zero(ms_geometry_mul(d_min, inv_dir));
@@ -288,7 +298,7 @@ static inline uint32_t ms_e12e10_a87c_fast_skip(
 
         /* Ray-length check (lines 98-119) */
         const uint32x4_t sc = ms_geometry_zero(ms_geometry_mul(dir_l, dt_v));
-        if (__builtin_expect(!ms_geometry_in_range(sc), 0))
+        if (__builtin_expect(!vminvq_u32(ms_obb_range_mask(sc)), 0))
             break;
         const uint32x4_t sc_sq = ms_geometry_mul(sc, sc);
         const float sc1 = ms_obb_u2f(vgetq_lane_u32(sc, 1));

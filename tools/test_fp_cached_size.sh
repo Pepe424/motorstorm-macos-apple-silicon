@@ -9,6 +9,7 @@ cat > "$test_dir/guest_read_sync_stub.c" <<'C'
 #include "ps3emu/guest_read_sync.h"
 void ps3_gpu_sync_mark(uint32_t address, uint32_t bytes, int dirty) { (void)address; (void)bytes; (void)dirty; }
 int ps3_gpu_sync_line_dirty(uint32_t address) { (void)address; return 0; }
+uint64_t ps3_gpu_sync_dirty_word(uint32_t address) { (void)address; return 0; }
 C
 # The test includes rsx_draw_engine.c to exercise private helpers.
 V=libs/video

@@ -59,6 +59,69 @@ static void run(spu_context* ctx, unsigned c, unsigned budget)
     }
 }
 
+#ifdef MOTORSTORM_SPU_PIPELINE_TEST
+#include "spu_particle_obb.h"
+
+static void check_particle_guards(spu_context* ctx)
+{
+    static const uint32_t edges[] = {
+        0, 0x80000000u, 1, 0x007fffffu, 0x30800000u, 0x307fffffu,
+        0x4e7fffffu, 0x4e800000u, 0xb0800000u, 0xce7fffffu,
+        0xce800000u, 0x7f800000u, 0xffc00001u
+    };
+    for (unsigned i = 0; i < 65536; ++i) {
+        uint32_t words[4];
+        int xyz_nonzero = 1;
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            words[lane] = i < 13 ? edges[(i + lane) % 13] : random32();
+            if (lane < 3)
+                xyz_nonzero &= words[lane] != 0 && ms_obb_in_range_u32(words[lane]);
+        }
+        const uint32x4_t v = vld1q_u32(words);
+        uint32_t mask[4];
+        vst1q_u32(mask, ms_obb_range_mask(v));
+        for (unsigned lane = 0; lane < 4; ++lane)
+            assert((mask[lane] != 0) == ms_obb_in_range_u32(words[lane]));
+        assert(ms_obb_in_range_xyz_nonzero(v) == xyz_nonzero);
+    }
+
+    memset(ctx->ls, 0, SPU_LS_SIZE);
+    ctx->pc = 0xa87c;
+    ctx->policy_mode = 1;
+    g_spu_hop_fast = 1;
+    g_spu_trampoline_fn = NULL;
+    const u128 zero = spu_splat_u32(0);
+    const u128 one = spu_splat_u32(0x3f800000u);
+    const u128 m0 = spu_make_preferred_u32(0x3f800000u);
+    const u128 m1 = {._u32 = {0, 0x3f800000u, 0, 0}};
+    const u128 m2 = {._u32 = {0, 0, 0x3f800000u, 0}};
+    const u128 shuffle = {._u32 = {0x10111213u, 0x14151617u, 0x18191a1bu, 0x00010203u}};
+    const uint64_t host = fpcr();
+    set_fpcr((host & ~0x9f02ull) | 0xc00000ull);
+    spu_ls_write32(ctx, 0x104, 0x1000);
+    spu_ls_write32(ctx, 0x100 + 1780, 0x41a00000u);  /* dt = 20 */
+    spu_ls_write128(ctx, 0x250, one);                 /* unit box */
+    spu_ls_write32(ctx, 0x1000 + 100, 1);             /* first particle active */
+    spu_ls_write128(ctx, 0x1000, spu_splat_u32(0x41200000u)); /* at (10,10,10) */
+    spu_ls_write128(ctx, 0x1030, one);                /* moving away from the box */
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        if (scenario == 1) spu_ls_write128(ctx, 0x1000, spu_splat_u32(0xc1200000u));
+        if (scenario == 2) spu_ls_write32(ctx, 0x1000, 0x80000000u);
+        if (scenario == 3) spu_ls_write32(ctx, 0x1000 + 100, 0);
+        const uint32_t skipped = ms_e12e10_a87c_fast_skip(ctx, zero,
+            spu_splat_u32(0x100), spu_splat_u32(0x200),
+            spu_splat_u32(4), spu_splat_u32(100), zero, spu_splat_u32(2),
+            spu_splat_u32(0x3f800001u), zero, m1, m2, m0,
+            spu_splat_u32(0x0c0d0e0fu), spu_splat_u32(0x08090a0bu),
+            spu_splat_u32(0x04050607u), spu_splat_u32(0x00010203u), shuffle,
+            spu_splat_u32(0x3f000000u), one);
+        assert(skipped == (scenario == 0 || scenario == 3 ? 2u : 0u));
+    }
+    set_fpcr(host);
+    puts("PASS A87C range masks and active miss, hit, unsupported and inactive paths");
+}
+#endif
+
 int main(void)
 {
     const unsigned count = sizeof(cases)/sizeof(*cases);
@@ -66,6 +129,10 @@ int main(void)
     uint8_t *initial = malloc(SPU_LS_SIZE), *memory = malloc(SPU_LS_SIZE), *expected = malloc(SPU_LS_SIZE);
     assert(input && a && b && initial && memory && expected);
     g_spu_ls_probe = g_spu_smc_watch = 0;
+#ifdef MOTORSTORM_SPU_PIPELINE_TEST
+    input->ls = memory;
+    check_particle_guards(input);
+#endif
     const uint64_t host = fpcr();
     uint64_t checks = 0;
     for (unsigned trial = 0; trial < 24; trial++) {
