@@ -7,6 +7,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "ps3emu/ps3_ftrace.h"
 #include "ps3emu/passive_waits.h"
 
@@ -38,6 +41,30 @@ uint32_t lane_behind[6];
 uint32_t chain_pauses, chain_idle, chain_matched, chain_seen;
 uint64_t chain_wait_us;
 std::chrono::steady_clock::time_point chain_flush{};
+
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+void trace_queue(uint32_t base, uint32_t target) {
+    const uint64_t now = ps3_ft_window_now();
+    if (!now || target > UINT16_MAX) return;
+    static thread_local uint64_t last;
+    static thread_local uint32_t last_base, last_target;
+    if (base == last_base && target == last_target && now - last < 50000) return;
+    last = now;
+    last_base = base;
+    last_target = target;
+
+    const uint16_t cursor = vm_read16(uint64_t(base) + 0x12);
+    uint16_t minimum = cursor;
+    unsigned lagging = cursor < target ? 1u << 6 : 0;
+    for (unsigned lane = 0; lane < 6; ++lane) {
+        const uint16_t ticket = vm_read16(uint64_t(base) + 0x14 + 2 * lane);
+        if (ticket < minimum) minimum = ticket;
+        if (ticket < target) lagging |= 1u << lane;
+    }
+    ps3_ft_span(PS3_FT_WWS_QUEUE, base, (target << 16) | cursor,
+                (uint32_t(minimum) << 16) | lagging, now, now);
+}
+#endif
 
 const char* chain_image_name(uint32_t image) {
     static const char* names[] = {
@@ -167,6 +194,10 @@ extern "C" void motorstorm_job_wait_init() {
 
 extern "C" void motorstorm_job_wait_pause(uint32_t object, uint32_t base,
                                            uint32_t target) {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    // Sample the original spin path without enabling the optional PPU sleep.
+    if (chain && base <= UINT32_MAX - 0x20u) trace_queue(base, target);
+#endif
     if (!enabled || base > UINT32_MAX - 0x20u || object > UINT32_MAX - 8u) return;
     const uint64_t trace_start = PS3_FT_ON() ? ps3_ft_now() : 0;
     const uint64_t passive_start = ps3_metric_begin();

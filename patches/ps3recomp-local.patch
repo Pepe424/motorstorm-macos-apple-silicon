@@ -115,7 +115,7 @@ index f0a6fcb3..a562c4c3 100644
              # The depth-bounds test, which Metal does not have, emulated in
              # the fragment program; the same way.
 diff --git a/include/ps3emu/ps3_ftrace.h b/include/ps3emu/ps3_ftrace.h
-index b975293d..e0e21bfe 100644
+index b975293d..79c736ca 100644
 --- a/include/ps3emu/ps3_ftrace.h
 +++ b/include/ps3emu/ps3_ftrace.h
 @@ -22,6 +22,9 @@
@@ -128,7 +128,7 @@ index b975293d..e0e21bfe 100644
   */
  #ifndef PS3EMU_PS3_FTRACE_H
  #define PS3EMU_PS3_FTRACE_H
-@@ -41,6 +44,26 @@ extern "C" {
+@@ -41,6 +44,38 @@ extern "C" {
  #endif
  
  enum ps3_ft_kind {
@@ -144,6 +144,18 @@ index b975293d..e0e21bfe 100644
 +    PS3_FT_PPU_FLIP_CPU = 40, /* cumulative caller-thread CPU ns at SetFlip,
 +                               * who=guest PPU tid; a/b=low/high */
 +    PS3_FT_VBLANK_CALLBACK = 42, /* one returned vblank callback; a=argument */
++    PS3_FT_WWS_QUEUE = 43, /* who=queue EA, a=target:cursor (16 bits each),
++                            * b=minimum:lagging-counter mask (bit 6 is cursor) */
++    PS3_FT_WWS_JOB = 44,   /* who=SPURS EA|lane, a=queue EA,
++                            * b=ticket (low 16), overlay (next 15), returned (bit 31) */
++    PS3_FT_SPURS_ADMIT = 45, /* who=SPURS EA|lane, a=workload data EA, b=wid (low 4),
++                              * eligible lanes (next 6), max contention (next 8),
++                              * ready count (next 8), signal pending (bit 26);
++                              * span from assignment to worker taking the slot */
++    PS3_FT_SPURS_PARK = 46, /* who=SPURS EA|lane, a=assigned on wake */
++    PS3_FT_SPURS_COORD_PARK = 47, /* who=SPURS EA, a/b=wake sequence before/after wait */
++    PS3_FT_SPURS_OCCUPIED = 48, /* who=SPURS EA|lane, a=workload data EA, b=wid;
++                                 * worker taking slot through release */
 +    PS3_FT_HAVOK_CPU = 21, /* cumulative worker CPU ns (low/high a/b), who=PPU tid */
 +    PS3_FT_POLICY_CPU = 22, /* policy call CPU ns in a, image in b, who=SPU; wall interval */
 +    PS3_FT_INTERP = 15,     /* who=image, a=entry PC, b=SPU id; wall interval */
@@ -155,7 +167,7 @@ index b975293d..e0e21bfe 100644
      PS3_FT_SYSCALL     = 1,  /* who = PPU tid, a = syscall number, b = guest lr        */
      PS3_FT_USLEEP      = 2,  /* who = PPU tid, a = usleep calls merged, b = guest lr   */
      PS3_FT_SPU_WAIT    = 3,  /* who = SPU id,  a = channel,      b = LS pc             */
-@@ -76,12 +99,14 @@ typedef struct { uint64_t t0, t1; uint32_t a, b, who, kind; } ps3_ft_rec;
+@@ -76,12 +111,14 @@ typedef struct { uint64_t t0, t1; uint32_t a, b, who, kind; } ps3_ft_rec;
  enum { PS3_FT_TIDS = 256 };
  
  typedef struct {
@@ -171,7 +183,7 @@ index b975293d..e0e21bfe 100644
      struct { uint64_t t0, t1; uint32_t lr, n; } us[PS3_FT_TIDS];   /* usleep run being merged */
      char names[PS3_FT_TIDS][28];
  } ps3_ft_state;
-@@ -101,6 +126,18 @@ static inline uint64_t ps3_ft_now(void)
+@@ -101,6 +138,18 @@ static inline uint64_t ps3_ft_now(void)
  #endif
  }
  
@@ -190,7 +202,7 @@ index b975293d..e0e21bfe 100644
  static inline void ps3_ft_dump(void)
  {
      ps3_ft_state* s = &g_ps3_ft;
-@@ -165,8 +202,17 @@ static inline int ps3_ft_init(void)
+@@ -165,8 +214,17 @@ static inline int ps3_ft_init(void)
                  s->start = s->base + (uint64_t)(start * 1e9);
                  s->end = s->start + (uint64_t)(secs * 1e9);
                  atexit(ps3_ft_dump_atexit);
@@ -210,7 +222,7 @@ index b975293d..e0e21bfe 100644
              }
          }
      }
-@@ -177,20 +223,57 @@ static inline int ps3_ft_init(void)
+@@ -177,20 +235,80 @@ static inline int ps3_ft_init(void)
  /* The hook guard: one load when off. */
  static inline int ps3_ft_on(void)
  {
@@ -222,6 +234,29 @@ index b975293d..e0e21bfe 100644
  }
  #define PS3_FT_ON() ps3_ft_on()
  
++/* Use on diagnostic hooks that can run with a scheduler mutex held.
++ * The existing frame/trace hooks handle dumping outside this hook. */
++static inline uint64_t ps3_ft_window_now(void)
++{
++    if (__atomic_load_n(&g_ps3_ft.on, __ATOMIC_ACQUIRE) != 2) return 0;
++    const uint64_t now = ps3_ft_now();
++    return now >= g_ps3_ft.start && now <= g_ps3_ft.end ? now : 0;
++}
++
++#if defined(__APPLE__)
++static inline int ps3_ft_wws_enabled(void)
++{
++    static int cached;
++    int value = __atomic_load_n(&cached, __ATOMIC_RELAXED);
++    if (!value) {
++        const char* option = getenv("MOTORSTORM_JOB_CHAIN");
++        value = option && option[0] == '1' && option[1] == '\0' ? 2 : 1;
++        __atomic_store_n(&cached, value, __ATOMIC_RELAXED);
++    }
++    return value == 2;
++}
++#endif
++
 +/* The render owner polls once per present, never per draw/CPU hook. This arms
 + * a fresh window after a HUD has actually been observed. The ack gives the
 + * controller exact CLOCK_MONOTONIC boundaries, independent of boot duration. */
@@ -270,7 +305,7 @@ index b975293d..e0e21bfe 100644
      if (t1 < s->start) return;
      if (t0 > s->end) { ps3_ft_dump(); return; }
      const uint32_t i = __atomic_fetch_add(&s->n, 1, __ATOMIC_RELAXED);
-@@ -216,9 +299,17 @@ static inline void ps3_ft_usleep(uint32_t tid, uint32_t lr, uint64_t t0, uint64_
+@@ -216,9 +334,17 @@ static inline void ps3_ft_usleep(uint32_t tid, uint32_t lr, uint64_t t0, uint64_
  }
  
  /* A PPU thread's name, for the report's labels. */
@@ -2772,15 +2807,21 @@ index be88d447..9e6d049e 100644
  #ifdef __cplusplus
  }
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 1d3c7272..fc0b5c11 100644
+index 1d3c7272..fa0105f6 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
-@@ -11,18 +11,17 @@
+@@ -11,18 +11,23 @@
  
  #include "cellSpurs.h"
  #include "../../runtime/platform/win32_compat.h"
 +#include "../../runtime/platform/apple_game_qos.h"
 +#include "ps3emu/passive_threads.h"
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#if !TARGET_OS_IPHONE
++#include "ps3emu/ps3_ftrace.h"
++#endif
++#endif
  #include "../../runtime/ps3_log.h"
  #include "spu_workload.h"   /* SPU image -> lifted-entry dispatch (runtime/spu) */
 -#include "spu_coherency.h"  /* spu_coh_watch: the request-line store wake */
@@ -2797,7 +2838,7 @@ index 1d3c7272..fc0b5c11 100644
  
  /* Bridge the real (BE) taskset EA + selected taskId from CreateTask to the image-22
   * SPU dispatch (spu_workload.c), so spurs_pm_build_context can build the leaf's
-@@ -43,7 +42,6 @@ uint32_t g_ydkj_real_spurs_ea   = 0;   /* real CellSpurs instance EA (for the ta
+@@ -43,7 +48,6 @@ uint32_t g_ydkj_real_spurs_ea   = 0;   /* real CellSpurs instance EA (for the ta
  #include <pthread.h>
  #include <time.h>
  #endif
@@ -2805,7 +2846,7 @@ index 1d3c7272..fc0b5c11 100644
  
  /* ---------------------------------------------------------------------------
   * Internal workload tracking
-@@ -72,10 +70,8 @@ typedef struct {
+@@ -72,10 +76,8 @@ typedef struct {
      u64         argA;
  } SpursTask;
  
@@ -2818,7 +2859,7 @@ index 1d3c7272..fc0b5c11 100644
  static SpursTask     s_tasks[CELL_SPURS_MAX_TASK];
  static u32           s_next_task_id = 0;
  
-@@ -136,18 +132,13 @@ static EventFlagSync* ef_sync_find(uint32_t ea)
+@@ -136,18 +138,13 @@ static EventFlagSync* ef_sync_find(uint32_t ea)
      return NULL;
  }
  
@@ -2838,7 +2879,7 @@ index 1d3c7272..fc0b5c11 100644
  #ifdef _WIN32
              InitializeCriticalSection(&s_ef_sync[i].cs);
              InitializeConditionVariable(&s_ef_sync[i].cv);
-@@ -282,22 +273,20 @@ extern int  spu_coh_is_reserved(uint32_t);
+@@ -282,22 +279,20 @@ extern int  spu_coh_is_reserved(uint32_t);
  extern void spu_coh_notify_write(uint32_t);
  static inline u16 ef_r16(uint32_t a) { const uint8_t* p = vm_base + a; return (u16)((p[0] << 8) | p[1]); }
  static inline void ef_w16(uint32_t a, u16 v) { uint8_t* p = vm_base + a; p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
@@ -2868,7 +2909,7 @@ index 1d3c7272..fc0b5c11 100644
      u16 events        = ef_r16(ea + EF_EVENTS);
      u16 used          = (u16)(ef_r16(ea + EF_SPU_USED_SLOTS) &
                                ~ef_r16(ea + EF_SPU_PENDING_RECV));
-@@ -389,7 +378,7 @@ static void spurs_ef_set_locked(uint32_t ea, u16 bits)
+@@ -389,7 +384,7 @@ static void spurs_ef_set_locked(uint32_t ea, u16 bits)
                  spu_taskset_latch_wake(taskset_ea);
              }
              static int _n = 0;
@@ -2877,7 +2918,7 @@ index 1d3c7272..fc0b5c11 100644
                  fprintf(stderr, "[cellSpurs] EventFlagSet 0x%08X woke %d parked "
                                  "task(s) on taskset 0x%08X (no wait slot)\n",
                          ea, woke, taskset_ea);
-@@ -422,10 +411,9 @@ void spurs_ef_set_from_spu(uint32_t flag_ea, uint16_t bits)
+@@ -422,10 +417,9 @@ void spurs_ef_set_from_spu(uint32_t flag_ea, uint16_t bits)
   *   +0x20 wklCurrentContention[16]      +0xA0 wklEvent1[16]
   *   +0x40 wklMinContention[16]          +0xB0 wklEnabled (be u32, bit 31-wid)
   *   +0x50 wklMaxContention[16]          +0xBD sysSrvMsgUpdateWorkload (u8)
@@ -2889,7 +2930,7 @@ index 1d3c7272..fc0b5c11 100644
   * Our own bookkeeping lives in a host side-table keyed by instance EA.
   * A host "kernel" thread per instance polls readyCount/signal and runs the
   * workload's policy module (spurs_policy.c) — the virtual SPU.
-@@ -437,8 +425,6 @@ enum {
+@@ -437,8 +431,6 @@ enum {
      SPURS_WKL_MINCONT  = 0x40,
      SPURS_WKL_MAXCONT  = 0x50,
      SPURS_WKL_FLAG     = 0x60,
@@ -2898,7 +2939,7 @@ index 1d3c7272..fc0b5c11 100644
      SPURS_WKL_SIGNAL1  = 0x70,
      SPURS_NSPUS        = 0x76,
      SPURS_WKL_STATE1   = 0x80,
-@@ -446,20 +432,11 @@ enum {
+@@ -446,20 +438,11 @@ enum {
      SPURS_SYSSRV_MSG   = 0xBD,
      SPURS_WKL_INFO1    = 0xB00,
      SPURS_WKL_INFO_SZ  = 0x20,
@@ -2922,9 +2963,15 @@ index 1d3c7272..fc0b5c11 100644
  };
  
  #define MAX_SPURS_INST 4
-@@ -472,143 +449,85 @@ struct SpursPmSlot {
+@@ -471,144 +454,136 @@ struct SpursPmSlot {
+     int image_id, busy;
      const uint8_t* pm;
      u64 data;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    uint64_t trace_assigned;
++    uint32_t trace_admission;
++    enum { SPURS_HANDOFF_IDLE, SPURS_HANDOFF_WORK, SPURS_HANDOFF_STOP } handoff;
++#endif
      HANDLE thread;
 -    /* PS3RECOMP_SPURS_WORKER_WAKE=1: this worker's own wake, so a dispatch
 -     * wakes only the slot it filled (spurs_worker_cv). */
@@ -2933,6 +2980,9 @@ index 1d3c7272..fc0b5c11 100644
 +    CONDITION_VARIABLE work_ready;
 +#else
 +    pthread_cond_t work_ready;
++#endif
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    pthread_mutex_t handoff_lock;
 +#endif
  };
  static struct SpursInst {
@@ -3006,8 +3056,12 @@ index 1d3c7272..fc0b5c11 100644
 -        WakeAllConditionVariable(&si->wake);
 +        pthread_mutex_init(&s_inst[i].lock, NULL);
 +        pthread_cond_init(&s_inst[i].wake, NULL);
-+        for (int s = 0; s < 6; s++)
++        for (int s = 0; s < 6; s++) {
 +            pthread_cond_init(&s_inst[i].slots[s].work_ready, NULL);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++            pthread_mutex_init(&s_inst[i].slots[s].handoff_lock, NULL);
++#endif
++        }
      }
  }
 -static void spurs_commit_hook(uint32_t line)
@@ -3052,29 +3106,12 @@ index 1d3c7272..fc0b5c11 100644
 +    pthread_once(&s_inst_sync_once, spurs_inst_sync_init_all);
  }
 -static SRWLOCK s_workload_registry_lock = SRWLOCK_INIT;
-+static inline void spurs_inst_lock(struct SpursInst* si) { pthread_mutex_lock(&si->lock); }
-+static inline void spurs_inst_unlock(struct SpursInst* si) { pthread_mutex_unlock(&si->lock); }
-+static inline void spurs_slot_wait(struct SpursInst* si, struct SpursPmSlot* slot) {
-+    pthread_cond_wait(si->targeted_wake ? &slot->work_ready : &si->wake, &si->lock);
-+}
-+static inline void spurs_coord_wait_1ms(struct SpursInst* si) {
-+    struct timespec ts;
-+    clock_gettime(CLOCK_REALTIME, &ts);
-+    ts.tv_nsec += 1000000L;
-+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-+    pthread_cond_timedwait(&si->wake, &si->lock, &ts);
-+}
-+static inline void spurs_slot_signal(struct SpursPmSlot* slot) { pthread_cond_signal(&slot->work_ready); }
-+static inline void spurs_slot_broadcast(struct SpursPmSlot* slot) { pthread_cond_broadcast(&slot->work_ready); }
-+static inline void spurs_wake_signal(struct SpursInst* si) { pthread_cond_signal(&si->wake); }
-+static inline void spurs_wake_broadcast(struct SpursInst* si) { pthread_cond_broadcast(&si->wake); }
-+#endif
- 
- static s32 spurs_scheduler_start(struct SpursInst* si);
- static s32 spurs_scheduler_stop(struct SpursInst* si, u32 ea);
- static void spurs_scheduler_retire(u32 ea);
- static void spurs_scheduler_forget(u32 wid);
- 
+-
+-static s32 spurs_scheduler_start(struct SpursInst* si);
+-static s32 spurs_scheduler_stop(struct SpursInst* si, u32 ea);
+-static void spurs_scheduler_retire(u32 ea);
+-static void spurs_scheduler_forget(u32 wid);
+-
 -/* Where a workload's instance fields are. A CellSpurs2 keeps the second 16
 - * workloads in fields of their own: readyCount in the idle-SPU bytes at 0x10,
 - * state at 0xC0, the signal bits in the be u16 at 0x78, info at 0x1000. Its
@@ -3085,44 +3122,95 @@ index 1d3c7272..fc0b5c11 100644
 -static u32 wkl_ready_off(u32 wid)
 -{
 -    return wid < 16 ? SPURS_WKL_READY1 + wid : SPURS_WKL_IDLE2 + (wid - 16);
--}
++static inline void spurs_inst_lock(struct SpursInst* si) { pthread_mutex_lock(&si->lock); }
++static inline void spurs_inst_unlock(struct SpursInst* si) { pthread_mutex_unlock(&si->lock); }
++static inline void spurs_slot_wait(struct SpursInst* si, struct SpursPmSlot* slot) {
++    pthread_cond_wait(si->targeted_wake ? &slot->work_ready : &si->wake, &si->lock);
+ }
 -static u32 wkl_state_off(u32 wid)
 -{
 -    return wid < 16 ? SPURS_WKL_STATE1 + wid : SPURS_WKL_STATE2 + (wid - 16);
--}
++static inline void spurs_coord_wait_1ms(struct SpursInst* si) {
++    struct timespec ts;
++    clock_gettime(CLOCK_REALTIME, &ts);
++    ts.tv_nsec += 1000000L;
++    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
++    pthread_cond_timedwait(&si->wake, &si->lock, &ts);
+ }
 -static u32 wkl_info_off(u32 wid)
--{
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++/* The coordinator publishes a whole admission pass before handing off slots.
++ * The worker can take its assignment without reacquiring the instance lock,
++ * which the coordinator and completing workers also need. Latch work and
++ * shutdown under the CV mutex so either can arrive before the worker parks. */
++static void spurs_slot_signal(struct SpursPmSlot* slot)
+ {
 -    return wid < 16 ? SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ
 -                    : SPURS_WKL_INFO2 + (wid - 16) * SPURS_WKL_INFO_SZ;
--}
++    pthread_mutex_lock(&slot->handoff_lock);
++    slot->handoff = SPURS_HANDOFF_WORK;
++    pthread_cond_signal(&slot->work_ready);
++    pthread_mutex_unlock(&slot->handoff_lock);
+ }
 -static u32 wkl_signal_off(u32 wid) { return wid < 16 ? SPURS_WKL_SIGNAL1 : SPURS_WKL_SIGNAL2; }
 -static u16 wkl_signal_bit(u32 wid) { return (u16)(0x8000u >> (wid & 15)); }
 -/* Current (SPURS_WKL_CURCONT) or maximum (SPURS_WKL_MAXCONT) contention. */
 -static u8 wkl_count_get(u32 ea, u32 field, u32 wid, int is2)
--{
++
++static void spurs_slot_broadcast(struct SpursPmSlot* slot)
+ {
 -    u8 b = vm_base[ea + field + (wid & 15)];
 -    if (!is2) return b;
 -    return wid < 16 ? (u8)(b & 0x0F) : (u8)(b >> 4);
--}
++    pthread_mutex_lock(&slot->handoff_lock);
++    slot->handoff = SPURS_HANDOFF_STOP;
++    pthread_cond_signal(&slot->work_ready);
++    pthread_mutex_unlock(&slot->handoff_lock);
+ }
 -static void wkl_count_set(u32 ea, u32 field, u32 wid, int is2, u32 v)
--{
++
++static int spurs_slot_take(struct SpursPmSlot* slot, int trace, u32 trace_lane)
+ {
 -    u8* b = &vm_base[ea + field + (wid & 15)];
 -    if (!is2) *b = (u8)v;
 -    else if (wid < 16) *b = (u8)((*b & 0xF0) | (v & 0x0F));
 -    else *b = (u8)((*b & 0x0F) | ((v & 0x0F) << 4));
--}
--
++    pthread_mutex_lock(&slot->handoff_lock);
++    while (slot->handoff == SPURS_HANDOFF_IDLE) {
++        const uint64_t parked = trace ? ps3_ft_window_now() : 0;
++        pthread_cond_wait(&slot->work_ready, &slot->handoff_lock);
++        if (parked)
++            ps3_ft_span(PS3_FT_SPURS_PARK, trace_lane, slot->handoff == SPURS_HANDOFF_WORK,
++                        0, parked, ps3_ft_now());
++    }
++    const int assigned = slot->handoff == SPURS_HANDOFF_WORK;
++    if (assigned) slot->handoff = SPURS_HANDOFF_IDLE;
++    pthread_mutex_unlock(&slot->handoff_lock);
++    return assigned;
+ }
++#else
++static inline void spurs_slot_signal(struct SpursPmSlot* slot) { pthread_cond_signal(&slot->work_ready); }
++static inline void spurs_slot_broadcast(struct SpursPmSlot* slot) { pthread_cond_broadcast(&slot->work_ready); }
++#endif
++static inline void spurs_wake_signal(struct SpursInst* si) { pthread_cond_signal(&si->wake); }
++static inline void spurs_wake_broadcast(struct SpursInst* si) { pthread_cond_broadcast(&si->wake); }
++#endif
+ 
 -/* Pseudo ids of a SPURS instance's SPU threads: instance index and SPU number under a tag byte. */
 -#define SPURS_SPU_TID_BASE 0x70000000u
 -#define SPURS_SPU_TID(inst, spu) (SPURS_SPU_TID_BASE | ((u32)(inst) << 4) | (u32)(spu))
--
++static s32 spurs_scheduler_start(struct SpursInst* si);
++static s32 spurs_scheduler_stop(struct SpursInst* si, u32 ea);
++static void spurs_scheduler_retire(u32 ea);
++static void spurs_scheduler_forget(u32 wid);
+ 
  static struct SpursInst* spurs_inst_find(u32 ea)
  {
 +    spurs_inst_sync_ensure();
      for (int i = 0; i < MAX_SPURS_INST; i++)
          if (__atomic_load_n(&s_inst[i].ea, __ATOMIC_ACQUIRE) == ea) return &s_inst[i];
      return NULL;
-@@ -620,9 +539,9 @@ static s32 spurs_api_lock(u32 ea, struct SpursInst** out)
+@@ -620,9 +595,9 @@ static s32 spurs_api_lock(u32 ea, struct SpursInst** out)
  {
      struct SpursInst* si = spurs_inst_find(ea);
      if (!si) return CELL_SPURS_CORE_ERROR_STAT;
@@ -3134,7 +3222,7 @@ index 1d3c7272..fc0b5c11 100644
          return CELL_SPURS_CORE_ERROR_BUSY;
      }
      AcquireSRWLockExclusive(&s_workload_registry_lock);
-@@ -631,18 +550,20 @@ static s32 spurs_api_lock(u32 ea, struct SpursInst** out)
+@@ -631,18 +606,20 @@ static s32 spurs_api_lock(u32 ea, struct SpursInst** out)
  }
  static void spurs_api_unlock(struct SpursInst* si)
  {
@@ -3160,7 +3248,7 @@ index 1d3c7272..fc0b5c11 100644
      AcquireSRWLockExclusive(&s_inst_directory_lock);
      struct SpursInst* si = spurs_inst_find(spurs_ea);
      if (!si) {
-@@ -651,41 +572,51 @@ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix,
+@@ -651,41 +628,51 @@ static s32 spurs_initialize_common(u32 spurs_ea, u32 nspus, const char* prefix,
      }
      if (!si) { ReleaseSRWLockExclusive(&s_inst_directory_lock); return CELL_SPURS_CORE_ERROR_NOMEM; }
  
@@ -3225,7 +3313,7 @@ index 1d3c7272..fc0b5c11 100644
      return CELL_OK;
  }
  
-@@ -695,7 +626,7 @@ s32 cellSpursInitialize(CellSpurs* spurs, s32 nSpus, s32 spuPriority,
+@@ -695,7 +682,7 @@ s32 cellSpursInitialize(CellSpurs* spurs, s32 nSpus, s32 spuPriority,
      (void)spuPriority; (void)ppuPriority; (void)exitIfNoWork;
      if (!spurs)
          return CELL_SPURS_CORE_ERROR_NULL_POINTER;
@@ -3234,7 +3322,7 @@ index 1d3c7272..fc0b5c11 100644
  }
  
  s32 cellSpursInitializeWithAttribute(CellSpurs* spurs,
-@@ -705,23 +636,7 @@ s32 cellSpursInitializeWithAttribute(CellSpurs* spurs,
+@@ -705,23 +692,7 @@ s32 cellSpursInitializeWithAttribute(CellSpurs* spurs,
          return CELL_SPURS_CORE_ERROR_NULL_POINTER;
      u32 spurs_ea = (u32)(uintptr_t)spurs;
      attr = GUEST_PTR(attr, const CellSpursAttribute*);
@@ -3259,7 +3347,7 @@ index 1d3c7272..fc0b5c11 100644
  }
  
  static void spurs_cancel_attached_queues(u32 spurs_ea);  /* defined with the queue table */
-@@ -739,10 +654,10 @@ s32 cellSpursFinalize(CellSpurs* spurs)
+@@ -739,10 +710,10 @@ s32 cellSpursFinalize(CellSpurs* spurs)
      spurs_policy_release_instance(ea);
      spurs_scheduler_retire(ea);
      spurs_cancel_attached_queues(ea);
@@ -3272,7 +3360,7 @@ index 1d3c7272..fc0b5c11 100644
      return CELL_OK;
  }
  
-@@ -815,18 +730,6 @@ s32 cellSpursAttributeEnableSpuPrintfIfAvailable(CellSpursAttribute* attr)
+@@ -815,18 +786,6 @@ s32 cellSpursAttributeEnableSpuPrintfIfAvailable(CellSpursAttribute* attr)
      return CELL_OK;
  }
  
@@ -3291,7 +3379,7 @@ index 1d3c7272..fc0b5c11 100644
  s32 cellSpursGetNumSpuThread(const CellSpurs* spurs, u32* nThreads)
  {
      if (!spurs || !nThreads)
-@@ -843,19 +746,11 @@ s32 cellSpursGetNumSpuThread(const CellSpurs* spurs, u32* nThreads)
+@@ -843,19 +802,11 @@ s32 cellSpursGetNumSpuThread(const CellSpurs* spurs, u32* nThreads)
      return CELL_OK;
  }
  
@@ -3312,7 +3400,7 @@ index 1d3c7272..fc0b5c11 100644
      struct SpursInst* si;
      s32 rc = spurs_api_lock((u32)(uintptr_t)spurs, &si);
      if (rc) return rc;
-@@ -863,9 +758,8 @@ s32 cellSpursSetMaxContention(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -863,9 +814,8 @@ s32 cellSpursSetMaxContention(CellSpurs* spurs, CellSpursWorkloadId wid,
          spurs_api_unlock(si); return CELL_SPURS_CORE_ERROR_SRCH;
      }
  
@@ -3323,7 +3411,7 @@ index 1d3c7272..fc0b5c11 100644
      spurs_api_unlock(si);
      return CELL_OK;
  }
-@@ -875,7 +769,7 @@ s32 cellSpursSetPriorities(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -875,7 +825,7 @@ s32 cellSpursSetPriorities(CellSpurs* spurs, CellSpursWorkloadId wid,
  {
      if (!spurs || !priorities) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
      const u8* priorities_h = GUEST_PTR(priorities, const u8*);
@@ -3332,7 +3420,7 @@ index 1d3c7272..fc0b5c11 100644
      struct SpursInst* si;
      s32 rc = spurs_api_lock((u32)(uintptr_t)spurs, &si);
      if (rc) return rc;
-@@ -885,7 +779,7 @@ s32 cellSpursSetPriorities(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -885,7 +835,7 @@ s32 cellSpursSetPriorities(CellSpurs* spurs, CellSpursWorkloadId wid,
  
      memcpy(s_workloads[wid].priority, priorities_h, CELL_SPURS_MAX_SPU);
      for (u32 sn = 0; sn < CELL_SPURS_MAX_SPU; sn++)
@@ -3341,7 +3429,7 @@ index 1d3c7272..fc0b5c11 100644
      spurs_api_unlock(si);
      return CELL_OK;
  }
-@@ -1066,10 +960,6 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
+@@ -1066,10 +1016,6 @@ static s32 spurs_create_taskset(CellSpurs* spurs, CellSpursTaskset* taskset,
      g_ydkj_real_taskset_ea = taskset_ea;
  
      g_ydkj_real_spurs_ea = spurs_ea;   /* capture for the taskset-policy handoff (LS[0x1C0]) */
@@ -3352,7 +3440,7 @@ index 1d3c7272..fc0b5c11 100644
      printf("[cellSpurs] CreateTaskset() ea=0x%08X spurs=0x%08X (real BE layout)\n", taskset_ea, spurs_ea);
      return CELL_OK;
  }
-@@ -1092,63 +982,7 @@ s32 cellSpursCreateTasksetWithAttribute(CellSpurs* spurs,
+@@ -1092,63 +1038,7 @@ s32 cellSpursCreateTasksetWithAttribute(CellSpurs* spurs,
      const CellSpursTasksetAttribute* attr_h = GUEST_PTR(attr, const CellSpursTasksetAttribute*);
      u32 size = attr_h->tasksetSize;
      if (size != 0x1900u && size != 0x2900u) return (s32)0x80410902u;
@@ -3417,7 +3505,7 @@ index 1d3c7272..fc0b5c11 100644
  }
  
  s32 cellSpursDestroyTaskset(CellSpursTaskset* taskset)
-@@ -1258,10 +1092,9 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
+@@ -1258,10 +1148,9 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
       * ponytail: s_tasks[] is shared by every taskset and now only records the
       * last task per slot id -- enough for JoinTask2's lookup; key it by
       * (taskset, id) if a title joins tasks in two tasksets at once. */
@@ -3431,7 +3519,7 @@ index 1d3c7272..fc0b5c11 100644
      if (free_slot < CELL_SPURS_MAX_TASK) {
          u32 i = free_slot;
          {
-@@ -1289,20 +1122,20 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
+@@ -1289,20 +1178,20 @@ s32 cellSpursCreateTask(CellSpursTaskset* taskset, CellSpursTaskId* taskId,
              /* Register the task in the REAL BE taskset: writes task_info[slot]
               * (args/elf/context/ls_pattern) + sets enabled+ready bits so the PM's
               * SELECT_TASK picks it. Slot index i = the SPURS taskId (bitset bit). */
@@ -3460,7 +3548,7 @@ index 1d3c7272..fc0b5c11 100644
  
              /* One-shot: dump the memory the task argument points at, to find the
               * pointer that reads back 0 (the task GETs from EA 0 -> some field of
-@@ -1452,46 +1285,20 @@ s32 _cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr, u32 revision
+@@ -1452,46 +1341,20 @@ s32 _cellSpursTaskAttributeInitialize(CellSpursTaskAttribute* attr, u32 revision
       * task under, and the tasks then park in WAIT_SIGNAL forever doing 0 ms of
       * work apiece, which is the symptom this title shows. Off by default: the
       * R8-form above is right for YDKJ and Jackbox and they are unaffected. */
@@ -3511,7 +3599,7 @@ index 1d3c7272..fc0b5c11 100644
             attr->lsPattern_ea, attr->argument_ea);
      return CELL_OK;
  }
-@@ -1510,7 +1317,7 @@ s32 cellSpursCreateTaskWithAttribute(CellSpursTaskset* taskset,
+@@ -1510,7 +1373,7 @@ s32 cellSpursCreateTaskWithAttribute(CellSpursTaskset* taskset,
       * (a no-context task may not block -- SPU task-lib waits then fail with
       * ERROR_STAT). Learn the real field offsets from the bytes. */
      { uint32_t aea = (uint32_t)(uintptr_t)attr;
@@ -3520,7 +3608,7 @@ index 1d3c7272..fc0b5c11 100644
          fprintf(stderr, "[cellSpurs] CreateTaskWithAttr attr=0x%08X raw:", aea);
          for (int o = 0; o < 0x40; o += 4) fprintf(stderr, " %08X", vm_read32(aea + o));
          fprintf(stderr, "\n"); } }
-@@ -1526,69 +1333,17 @@ s32 cellSpursCreateTaskWithAttribute(CellSpursTaskset* taskset,
+@@ -1526,69 +1389,17 @@ s32 cellSpursCreateTaskWithAttribute(CellSpursTaskset* taskset,
                                 attr_h->lsPattern_ea, attr_h->argument_ea);
  }
  
@@ -3593,7 +3681,7 @@ index 1d3c7272..fc0b5c11 100644
      attr->tasksetSize = CSTS_STRUCT_END;
      printf("[cellSpurs] _TasksetAttributeInitialize(rev=%u)\n", revision);
      return CELL_OK;
-@@ -1623,7 +1378,8 @@ s32 cellSpursSendSignal(CellSpursTaskset* taskset, CellSpursTaskId taskId)
+@@ -1623,7 +1434,8 @@ s32 cellSpursSendSignal(CellSpursTaskset* taskset, CellSpursTaskId taskId)
       * waiter (spu_taskset_wait_signal) keys on the guest EA + taskId. */
      uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
  
@@ -3603,7 +3691,7 @@ index 1d3c7272..fc0b5c11 100644
  
      /* Deliver the signal for real: set the task's bit in the guest taskset's
       * SIGNALLED bitset and wake its blocked host thread. (Was a documented
-@@ -1679,7 +1435,6 @@ s32 cellSpursAddWorkload(CellSpurs* spurs, CellSpursWorkloadId* wid,
+@@ -1679,7 +1491,6 @@ s32 cellSpursAddWorkload(CellSpurs* spurs, CellSpursWorkloadId* wid,
  {
      if (!spurs || !wid)
          return CELL_SPURS_CORE_ERROR_NULL_POINTER;
@@ -3611,7 +3699,7 @@ index 1d3c7272..fc0b5c11 100644
      /* spurs/wid/priority are guest EAs; pm stays a guest EA (it's the SPU
       * program address consumed later by the workload dispatch). */
      uint32_t spurs_ea = (uint32_t)(uintptr_t)spurs;
-@@ -1689,16 +1444,15 @@ s32 cellSpursAddWorkload(CellSpurs* spurs, CellSpursWorkloadId* wid,
+@@ -1689,16 +1500,15 @@ s32 cellSpursAddWorkload(CellSpurs* spurs, CellSpursWorkloadId* wid,
      const u8* priority_h = GUEST_PTR(priority, const u8*);
  
  
@@ -3634,7 +3722,7 @@ index 1d3c7272..fc0b5c11 100644
              ef_line_end(spurs_ea);
              s_workloads[i].in_use = 1;
              s_workloads[i].pm = pm;
-@@ -1717,17 +1471,16 @@ s32 cellSpursAddWorkload(CellSpurs* spurs, CellSpursWorkloadId* wid,
+@@ -1717,17 +1527,16 @@ s32 cellSpursAddWorkload(CellSpurs* spurs, CellSpursWorkloadId* wid,
              /* Publish the workload in the REAL BE instance so the game's
               * inlined kernel protocol (readyCount stores, signal bits, state
               * reads) and the policy module's own instance DMAs see it. */
@@ -3656,7 +3744,7 @@ index 1d3c7272..fc0b5c11 100644
              vm_write32(spurs_ea + SPURS_WKL_ENABLED,
                         vm_read32(spurs_ea + SPURS_WKL_ENABLED) | (0x80000000u >> i));
              *(vm_base + spurs_ea + SPURS_SYSSRV_MSG) = 0xFF;
-@@ -1865,47 +1618,13 @@ s32 cellSpursAddWorkloadWithAttribute(CellSpurs* spurs,
+@@ -1865,47 +1674,13 @@ s32 cellSpursAddWorkloadWithAttribute(CellSpurs* spurs,
                                 minc, maxc);
  }
  
@@ -3706,7 +3794,7 @@ index 1d3c7272..fc0b5c11 100644
  {
      if (!attr_ea) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
      vm_write32((u32)attr_ea + WKATTR_REVISION,   revision);
-@@ -1917,39 +1636,27 @@ s32 _cellSpursWorkloadAttributeInitialize(u64 attr_ea, u32 revision, u32 sdkVers
+@@ -1917,39 +1692,27 @@ s32 _cellSpursWorkloadAttributeInitialize(u64 attr_ea, u32 revision, u32 sdkVers
          *(vm_base + (u32)attr_ea + WKATTR_PRIORITY + i) =
              prio_ea ? *(vm_base + (u32)prio_ea + i) : 0;
      vm_write32((u32)attr_ea + WKATTR_MIN_CONT, minContention);
@@ -3758,7 +3846,7 @@ index 1d3c7272..fc0b5c11 100644
  }
  
  s32 cellSpursWorkloadAttributeSetName(u64 attr_ea, u64 nameClass_ea, u64 nameInstance_ea)
-@@ -1967,7 +1674,7 @@ s32 cellSpursWorkloadAttributeSetName(u64 attr_ea, u64 nameClass_ea, u64 nameIns
+@@ -1967,7 +1730,7 @@ s32 cellSpursWorkloadAttributeSetName(u64 attr_ea, u64 nameClass_ea, u64 nameIns
  s32 cellSpursRemoveWorkload(CellSpurs* spurs, CellSpursWorkloadId wid)
  {
      if (!spurs) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
@@ -3767,7 +3855,7 @@ index 1d3c7272..fc0b5c11 100644
      struct SpursInst* si;
      s32 rc = spurs_api_lock((u32)(uintptr_t)spurs, &si);
      if (rc) return rc;
-@@ -1976,10 +1683,10 @@ s32 cellSpursRemoveWorkload(CellSpurs* spurs, CellSpursWorkloadId wid)
+@@ -1976,10 +1739,10 @@ s32 cellSpursRemoveWorkload(CellSpurs* spurs, CellSpursWorkloadId wid)
      }
  
      if (si->active[wid] || spurs_policy_release_workload(si->ea, wid)) {
@@ -3780,7 +3868,7 @@ index 1d3c7272..fc0b5c11 100644
      vm_write32(si->ea + SPURS_WKL_ENABLED,
                 vm_read32(si->ea + SPURS_WKL_ENABLED) & ~(0x80000000u >> wid));
      spurs_scheduler_forget(wid);
-@@ -2021,25 +1728,15 @@ s32 cellSpursWorkloadAttributeInitialize(CellSpursWorkloadAttribute* attr,
+@@ -2021,25 +1784,15 @@ s32 cellSpursWorkloadAttributeInitialize(CellSpursWorkloadAttribute* attr,
   * wklSignal1 bit into the instance — mostly with INLINED atomics (LBP never
   * calls an API for it beyond cellSpursReadyCountStore). The kernel thread
   * polls those real BE fields, consumes one ready unit (decrement / clear the
@@ -3809,7 +3897,7 @@ index 1d3c7272..fc0b5c11 100644
  
  static WklPm* spurs_resolve_pm(u32 wid)
  {
-@@ -2053,276 +1750,344 @@ static WklPm* spurs_resolve_pm(u32 wid)
+@@ -2053,276 +1806,405 @@ static WklPm* spurs_resolve_pm(u32 wid)
      if (r->fn)
          printf("[cellSpurs] wid=%u PM resolved (fp=0x%016llX image=%d)\n",
                 wid, (unsigned long long)fp, r->image_id);
@@ -4001,24 +4089,53 @@ index 1d3c7272..fc0b5c11 100644
      struct SpursPmSlot* slot = (struct SpursPmSlot*)p;
 -    ps3_thread_name("spurs pm");
      struct SpursInst* si = slot->instance;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    const int trace_wws = ps3_ft_wws_enabled();
++    const u32 trace_lane = si->ea | slot->spu_num;
++    const int independent_handoff = si->targeted_wake;
++#else
++    const int independent_handoff = 0;
++#endif
  #ifdef _WIN32
      { ULONG g = 256 * 1024; SetThreadStackGuarantee(&g); }
  #endif
 -    ps3_tprof_thread('S', (uint32_t)slot->spu_num);
 -    AcquireSRWLockExclusive(&si->lock);
-+    spurs_inst_lock(si);
++    if (!independent_handoff) spurs_inst_lock(si);
      for (;;) {
 -        while (!slot->busy && !si->stopping) {
 -            SleepConditionVariableSRW(spurs_worker_cv(si, slot), &si->lock, INFINITE, 0);
 -            if (!slot->busy && !si->stopping)
 -                __atomic_fetch_add(&s_spurs_idle_worker_wakes, 1ull, __ATOMIC_RELAXED);
--        }
-+        while (!slot->busy && !si->stopping)
-+            spurs_slot_wait(si, slot);
-         if (si->stopping && !slot->busy) break;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++        if (independent_handoff) {
++            if (!spurs_slot_take(slot, trace_wws, trace_lane)) break;
++        } else
++#endif
++        {
++            while (!slot->busy && !si->stopping) {
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++                const uint64_t parked = trace_wws ? ps3_ft_window_now() : 0;
++#endif
++                spurs_slot_wait(si, slot);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++                if (parked)
++                    ps3_ft_span(PS3_FT_SPURS_PARK, trace_lane, slot->busy, 0,
++                                parked, ps3_ft_now());
++#endif
++            }
++            if (si->stopping && !slot->busy) break;
+         }
+-        if (si->stopping && !slot->busy) break;
 -        t_spurs_scheduler_write = 0;   /* the module's own writes are requests */
 -        ReleaseSRWLockExclusive(&si->lock);
-+        spurs_inst_unlock(si);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++        const uint64_t started = trace_wws ? ps3_ft_window_now() : 0;
++        if (started && slot->trace_assigned)
++            ps3_ft_span(PS3_FT_SPURS_ADMIT, trace_lane, (u32)slot->data,
++                        slot->trace_admission, slot->trace_assigned, started);
++#endif
++        if (!independent_handoff) spurs_inst_unlock(si);
          spu_run_policy_module(slot->fn, slot->image_id, slot->pm, slot->pm_size,
                                slot->data, slot->wid, slot->ea, slot->spu_num);
          extern SPU_THREAD_LOCAL volatile unsigned g_spurs_pm_polls;
@@ -4039,12 +4156,18 @@ index 1d3c7272..fc0b5c11 100644
 -        slot->busy = 0;
 -        WakeAllConditionVariable(&si->wake);   /* the coordinator: contention changed */
 +        else if (si->idle[wid] < 4) si->idle[wid]++;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++        if (started)
++            ps3_ft_span(PS3_FT_SPURS_OCCUPIED, trace_lane, (u32)slot->data, wid,
++                        started, ps3_ft_now());
++#endif
 +        __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE);
 +        si->wake_seq++;
 +        if (si->targeted_wake) spurs_wake_signal(si);
 +        else spurs_wake_broadcast(si);
++        if (independent_handoff) spurs_inst_unlock(si);
 +    }
-+    spurs_inst_unlock(si);
++    if (!independent_handoff) spurs_inst_unlock(si);
 +    return 0;
 +}
 +
@@ -4101,6 +4224,9 @@ index 1d3c7272..fc0b5c11 100644
      int disabled = getenv("PS3_NO_SPURS_PM") != NULL;
 -    unsigned kick_run = 0;
 -    AcquireSRWLockExclusive(&si->lock);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    const int trace_wws = ps3_ft_wws_enabled();
++#endif
 +    spurs_inst_lock(si);
 +    u32 seen_seq = si->wake_seq;
      while (!si->stopping) {
@@ -4117,10 +4243,18 @@ index 1d3c7272..fc0b5c11 100644
 -            SleepConditionVariableSRW(&si->wake, &si->lock, 1, 0);
 -            /* This full pass reads the line after any commit that woke it. */
 -            (void)__atomic_exchange_n(&si->kick, 0, __ATOMIC_ACQ_REL);
--        }
--        if (!kick_pass) kick_run = 0;
-+        if (si->wake_seq == seen_seq)
++        if (si->wake_seq == seen_seq) {
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++            const uint64_t parked = trace_wws ? ps3_ft_window_now() : 0;
++#endif
 +            spurs_coord_wait_1ms(si);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++            if (parked)
++                ps3_ft_span(PS3_FT_SPURS_COORD_PARK, si->ea, seen_seq, si->wake_seq,
++                            parked, ps3_ft_now());
++#endif
+         }
+-        if (!kick_pass) kick_run = 0;
          if (si->stopping) break;
 -        if (disabled) continue;
 +        if (disabled) { seen_seq = si->wake_seq; continue; }
@@ -4203,7 +4337,7 @@ index 1d3c7272..fc0b5c11 100644
 +                    best_prio = prio;
 +                    best_pm = pm;
 +                }
-             }
++            }
 +            if (best_wid < 0) continue;
 +            const u32 wid = (u32)best_wid;
 +            si->cursor = (wid + 1u) & 15u;
@@ -4223,6 +4357,20 @@ index 1d3c7272..fc0b5c11 100644
 +            slot->pm_size = s_workloads[wid].sizePm;
 +            slot->data = vm_read64(ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ + 8);
 +            slot->wid = wid; slot->ea = ea;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++            if (trace_wws) {
++                slot->trace_assigned = ps3_ft_window_now();
++                if (slot->trace_assigned) {
++                    u32 eligible = 0;
++                    const u32 info = ea + SPURS_WKL_INFO1 + wid * SPURS_WKL_INFO_SZ;
++                    for (u32 lane = 0; lane < si->nspus; lane++)
++                        if (vm_read8(info + 0x18 + lane)) eligible |= 1u << lane;
++                    slot->trace_admission = wid | (eligible << 4) |
++                        ((u32)vm_read8(ea + SPURS_WKL_MAXCONT + wid) << 10) |
++                        (ready << 18) | ((u32)((signal & (0x8000u >> wid)) != 0) << 26);
++                }
+             }
++#endif
 +            __atomic_store_n(&slot->busy, 1, __ATOMIC_RELEASE);
 +            woken_mask |= (1u << sn);
          }
@@ -4331,7 +4479,7 @@ index 1d3c7272..fc0b5c11 100644
      return CELL_OK;
  }
  
-@@ -2334,7 +2099,7 @@ static void spurs_scheduler_forget(u32 wid)
+@@ -2334,7 +2216,7 @@ static void spurs_scheduler_forget(u32 wid)
  static void spurs_scheduler_retire(u32 ea)
  {
      AcquireSRWLockExclusive(&s_workload_registry_lock);
@@ -4340,7 +4488,7 @@ index 1d3c7272..fc0b5c11 100644
          if (s_workloads[wid].in_use && s_workloads[wid].spurs_ea == ea) {
              memset(&s_workloads[wid], 0, sizeof(s_workloads[wid]));
              spurs_scheduler_forget(wid);
-@@ -2346,7 +2111,7 @@ s32 cellSpursReadyCountStore(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -2346,7 +2228,7 @@ s32 cellSpursReadyCountStore(CellSpurs* spurs, CellSpursWorkloadId wid,
                               u32 value)
  {
      if (!spurs) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
@@ -4349,7 +4497,7 @@ index 1d3c7272..fc0b5c11 100644
      struct SpursInst* si;
      s32 rc = spurs_api_lock((u32)(uintptr_t)spurs, &si);
      if (rc) return rc;
-@@ -2356,7 +2121,7 @@ s32 cellSpursReadyCountStore(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -2356,7 +2238,7 @@ s32 cellSpursReadyCountStore(CellSpurs* spurs, CellSpursWorkloadId wid,
  
      s_workloads[wid].readyCount = value;
      /* The real store: the instance byte the kernel (poll thread) watches. */
@@ -4358,7 +4506,7 @@ index 1d3c7272..fc0b5c11 100644
      {   static int _n = 0;
          if (_n < 32)
              printf("[cellSpurs] ReadyCountStore(wid=%u, value=%u)\n", wid, value);
-@@ -2372,20 +2137,20 @@ static s32 spurs_ready_exchange(CellSpurs* spurs, CellSpursWorkloadId wid,
+@@ -2372,20 +2254,20 @@ static s32 spurs_ready_exchange(CellSpurs* spurs, CellSpursWorkloadId wid,
                                   u32* old, u32 compare, u32 value, int conditional)
  {
      if (!spurs || !old) return CELL_SPURS_CORE_ERROR_NULL_POINTER;
@@ -4384,7 +4532,7 @@ index 1d3c7272..fc0b5c11 100644
      vm_write32((u32)(uintptr_t)old, previous);
      spurs_api_unlock(si);
      return CELL_OK;
-@@ -2479,8 +2244,8 @@ s32 cellSpursEventFlagSet(CellSpursEventFlag* eventFlag, u16 bits)
+@@ -2479,8 +2361,8 @@ s32 cellSpursEventFlagSet(CellSpursEventFlag* eventFlag, u16 bits)
      if (!sync)
          return CELL_SPURS_TASK_ERROR_STAT;
  
@@ -4395,7 +4543,7 @@ index 1d3c7272..fc0b5c11 100644
                  "events=0x%04X used=0x%04X pend=0x%04X mode=0x%04X\n",
                  _n, ea, (unsigned)bits,
                  vm_read16(ea + EF_EVENTS), vm_read16(ea + EF_SPU_USED_SLOTS),
-@@ -2591,14 +2356,14 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
+@@ -2591,14 +2473,14 @@ s32 cellSpursEventFlagWait(CellSpursEventFlag* eventFlag, u16* bits,
      vm_write16(bits_ea, current);
      u16 received = (mode == CELL_SPURS_EVENT_FLAG_AND) ? pattern
                                                         : (u16)(current & pattern);
@@ -4412,7 +4560,7 @@ index 1d3c7272..fc0b5c11 100644
          ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~received));
          ef_line_end(ea);
      }
-@@ -2642,7 +2407,7 @@ s32 cellSpursEventFlagTryWait(CellSpursEventFlag* eventFlag, u16* bits,
+@@ -2642,7 +2524,7 @@ s32 cellSpursEventFlagTryWait(CellSpursEventFlag* eventFlag, u16* bits,
      u16 received = (mode == CELL_SPURS_EVENT_FLAG_AND) ? pattern
                                                         : (u16)(current & pattern);
      if (vm_read8(ea + EF_CLEAR_MODE) == CELL_SPURS_EVENT_FLAG_CLEAR_AUTO) {
@@ -4421,7 +4569,7 @@ index 1d3c7272..fc0b5c11 100644
          ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~received));
          ef_line_end(ea);
      }
-@@ -2662,7 +2427,7 @@ s32 cellSpursEventFlagClear(CellSpursEventFlag* eventFlag, u16 bits)
+@@ -2662,7 +2544,7 @@ s32 cellSpursEventFlagClear(CellSpursEventFlag* eventFlag, u16 bits)
          return CELL_SPURS_TASK_ERROR_STAT;
  
      ef_lock(sync);
@@ -4430,7 +4578,7 @@ index 1d3c7272..fc0b5c11 100644
      ef_w16(ea + EF_EVENTS, (u16)(ef_r16(ea + EF_EVENTS) & ~bits));
      ef_line_end(ea);
      ef_unlock(sync);
-@@ -2704,7 +2469,8 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
+@@ -2704,7 +2586,8 @@ s32 _cellSpursEventFlagInitialize(void* spurs, void* taskset,
  s32 _cellSpursSendSignal(void* taskset, u32 taskId)
  {
      uint32_t taskset_ea = (uint32_t)(uintptr_t)taskset;
@@ -4440,7 +4588,7 @@ index 1d3c7272..fc0b5c11 100644
      /* Real delivery now that SPU tasks execute (comment was stale). */
      if (taskset_ea) spu_taskset_signal_task(taskset_ea, taskId);
      return CELL_OK;
-@@ -2746,13 +2512,6 @@ static struct {
+@@ -2746,13 +2629,6 @@ static struct {
      u16 max_grab;
      int run_count;
      volatile long running;   /* 1 while a host thread walks this chain */
@@ -4454,7 +4602,7 @@ index 1d3c7272..fc0b5c11 100644
  } s_jobchains[MAX_JOBCHAINS];
  
  static void jc_dump_commands(const char* tag, u32 ea, int max_words)
-@@ -2819,15 +2578,6 @@ static s32 jc_register(u32 jc_ea, u32 entry_ea, u16 size_desc, u16 max_grab,
+@@ -2819,15 +2695,6 @@ static s32 jc_register(u32 jc_ea, u32 entry_ea, u16 size_desc, u16 max_grab,
              s_jobchains[i].size_desc = size_desc;
              s_jobchains[i].max_grab  = max_grab;
              s_jobchains[i].run_count = 0;
@@ -4470,7 +4618,7 @@ index 1d3c7272..fc0b5c11 100644
              return CELL_OK;
          }
      }
-@@ -2835,34 +2585,6 @@ static s32 jc_register(u32 jc_ea, u32 entry_ea, u16 size_desc, u16 max_grab,
+@@ -2835,34 +2702,6 @@ static s32 jc_register(u32 jc_ea, u32 entry_ea, u16 size_desc, u16 max_grab,
      return CELL_OK;
  }
  
@@ -4505,7 +4653,7 @@ index 1d3c7272..fc0b5c11 100644
  s32 cellSpursCreateJobChainWithAttribute(u64 spurs_ea, u64 jc_ea, u64 attr_ea)
  {
      if (!spurs_ea || !jc_ea || !attr_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
-@@ -2889,10 +2611,8 @@ s32 cellSpursCreateJobChainWithAttribute(u64 spurs_ea, u64 jc_ea, u64 attr_ea)
+@@ -2889,10 +2728,8 @@ s32 cellSpursCreateJobChainWithAttribute(u64 spurs_ea, u64 jc_ea, u64 attr_ea)
             (u32)jc_ea, entry, sd_mg >> 16, sd_mg & 0xFFFFu,
             name_ea ? (const char*)(vm_base + name_ea) : "-");
  
@@ -4518,7 +4666,7 @@ index 1d3c7272..fc0b5c11 100644
  }
  
  /* cellSpursCreateJobChain -- the no-attribute form, and the one the WWS job
-@@ -2914,11 +2634,11 @@ s32 cellSpursCreateJobChain(u64 spurs_ea, u64 jc_ea, u64 entry_ea,
+@@ -2914,11 +2751,11 @@ s32 cellSpursCreateJobChain(u64 spurs_ea, u64 jc_ea, u64 entry_ea,
                              u64 prio_ea, u32 maxContention,
                              u32 autoRequestSpuCount)
  {
@@ -4532,7 +4680,7 @@ index 1d3c7272..fc0b5c11 100644
          printf("[cellSpurs] CreateJobChain(jc=0x%08X entry=0x%08X sizeDesc=%u maxGrab=%u "
                 "maxCont=%u autoReq=%u)\n",
                 (u32)jc_ea, (u32)entry_ea, sizeJobDescriptor, maxGrabbedJob,
-@@ -2926,10 +2646,8 @@ s32 cellSpursCreateJobChain(u64 spurs_ea, u64 jc_ea, u64 entry_ea,
+@@ -2926,10 +2763,8 @@ s32 cellSpursCreateJobChain(u64 spurs_ea, u64 jc_ea, u64 entry_ea,
          if (entry_ea && (u32)entry_ea < 0x10000000u)
              jc_dump_commands("CreateJobChain", (u32)entry_ea, 16);
      }
@@ -4545,7 +4693,7 @@ index 1d3c7272..fc0b5c11 100644
  }
  
  /* ---------------------------------------------------------------------------
-@@ -2978,7 +2696,7 @@ static void jc_run_one_job(u32 job_ea, int idx, u32 size_desc)
+@@ -2978,7 +2813,7 @@ static void jc_run_one_job(u32 job_ea, int idx, u32 size_desc)
  
      if (!ea_bin || !size_bin || ea_bin >= 0x10000000u) {
          static int _b = 0;
@@ -4554,7 +4702,7 @@ index 1d3c7272..fc0b5c11 100644
              printf("[cellSpurs]   job[%d]: implausible binary (ea=0x%08X size=%u) -- skipped\n",
                     idx, ea_bin, size_bin);
          return;
-@@ -3088,7 +2806,7 @@ s32 cellSpursJobGuardNotify(u64 guard_ea)
+@@ -3088,7 +2923,7 @@ s32 cellSpursJobGuardNotify(u64 guard_ea)
        s_jobguards[i].count = remaining;
        vm_write32(ea, remaining); }
      { static int _n = 0;
@@ -4563,7 +4711,7 @@ index 1d3c7272..fc0b5c11 100644
            printf("[cellSpurs] JobGuardNotify(0x%08X) -> %u remaining\n",
                   ea, s_jobguards[i].count); }
      return CELL_OK;
-@@ -3211,7 +2929,7 @@ static void jc_signal_done(u32 jc_ea, int job_index)
+@@ -3211,7 +3046,7 @@ static void jc_signal_done(u32 jc_ea, int job_index)
                                                  ? spurs_event_data3_probe()
                                                  : (answers_a_count ? mbox : 0));
          static int n = 0;
@@ -4572,14 +4720,15 @@ index 1d3c7272..fc0b5c11 100644
              printf("[cellSpurs] chain 0x%08X job %d done -> event queue %u "
                     "(data2=%llu rc=%d)\n",
                     jc_ea, job_index, s_spurs_event_queue[i],
-@@ -3219,33 +2937,9 @@ static void jc_signal_done(u32 jc_ea, int job_index)
+@@ -3219,33 +3054,9 @@ static void jc_signal_done(u32 jc_ea, int job_index)
      }
  }
  
 -/* Where a walk stopped. halted: on an END/RET/ABORT word (cmd), which the next
 - * walk reads again; otherwise parked on a closed guard or an idle stretch. */
 -static void jc_stop(int slot, u32 pc, u32 ret_pc, int halted, u64 cmd)
--{
++static void jc_execute(u32 entry_ea, u32 jc_ea, u32 size_desc)
+ {
 -    s_jobchains[slot].pc       = pc;
 -    s_jobchains[slot].ret_pc   = ret_pc;
 -    s_jobchains[slot].halted   = halted;
@@ -4599,8 +4748,7 @@ index 1d3c7272..fc0b5c11 100644
 - * had already read its END (see jc_thread), the list never ran, and the
 - * render thread waited for those jobs' results forever. */
 -static void jc_execute(int slot)
-+static void jc_execute(u32 entry_ea, u32 jc_ea, u32 size_desc)
- {
+-{
 -    const u32 jc_ea = s_jobchains[slot].jc_ea, size_desc = s_jobchains[slot].size_desc;
 -    u32 pc = s_jobchains[slot].pc, ret_pc = s_jobchains[slot].ret_pc;
 -    u32 idle_pc = pc;    /* the first command since the last job */
@@ -4608,7 +4756,7 @@ index 1d3c7272..fc0b5c11 100644
      int jobs = 0;
      /* Bound IDLE steps, not total steps. A SPURS job chain is frequently a
       * SERVICE LOOP -- guard, job, sync, next, repeat -- and is meant to run for
-@@ -3272,63 +2966,43 @@ static void jc_execute(int slot)
+@@ -3272,63 +3083,43 @@ static void jc_execute(int slot)
               * completion into one event per pass leaves it waiting for
               * completions that, from its point of view, never arrive. */
              jc_signal_done(jc_ea, idx);
@@ -4676,7 +4824,7 @@ index 1d3c7272..fc0b5c11 100644
      /* TIMING PROBE (SPURS_JC_DELAY=ms): the real jm2 chain walker is async and
       * picks up jobs as the PPU appends them + fills their descriptors. Our walk
       * is one-shot; if it reads descriptors before the PPU populates the I/O
-@@ -3336,34 +3010,9 @@ static DWORD WINAPI jc_thread(LPVOID p)
+@@ -3336,34 +3127,9 @@ static DWORD WINAPI jc_thread(LPVOID p)
       * Confirms timing-vs-never before committing to the async rewrite. */
      { const char* d = getenv("SPURS_JC_DELAY");
        if (d && *d) Sleep((unsigned)atoi(d)); }
@@ -4714,7 +4862,7 @@ index 1d3c7272..fc0b5c11 100644
      /* Tell the application the chain is done. Without this the walk finishes
       * in silence and a thread waiting on the attached queue never runs again. */
      jc_signal_done(s_jobchains[slot].jc_ea, -1);
-@@ -3397,9 +3046,7 @@ static s32 jc_start(u64 jc_ea, const char* who)
+@@ -3397,9 +3163,7 @@ static s32 jc_start(u64 jc_ea, const char* who)
              jc_dump_commands(who, s_jobchains[i].entry_ea, 16);
          }
          if (s_off || !s_jobchains[i].entry_ea) return CELL_OK;
@@ -4725,7 +4873,7 @@ index 1d3c7272..fc0b5c11 100644
          if (_InterlockedCompareExchange(&s_jobchains[i].running, 1, 0) == 0) {
              HANDLE th = CreateThread(NULL, 1u << 20, jc_thread, (LPVOID)(intptr_t)i, 0, NULL);
              if (th) CloseHandle(th);
-@@ -3432,13 +3079,9 @@ s32 cellSpursRunJobChain(u64 jc_ea)
+@@ -3432,13 +3196,9 @@ s32 cellSpursRunJobChain(u64 jc_ea)
  s32 cellSpursShutdownJobChain(u64 jc_ea)
  {
      static int _n = 0;
@@ -4740,7 +4888,7 @@ index 1d3c7272..fc0b5c11 100644
              s_jobchains[i].running = 0;   /* stop the walker; Join can now succeed */
              return CELL_OK;
          }
-@@ -3451,7 +3094,7 @@ s32 cellSpursShutdownJobChain(u64 jc_ea)
+@@ -3451,7 +3211,7 @@ s32 cellSpursShutdownJobChain(u64 jc_ea)
  s32 cellSpursJoinJobChain(u64 jc_ea)
  {
      static int _n = 0;
@@ -4749,7 +4897,7 @@ index 1d3c7272..fc0b5c11 100644
      /* Run/Kick walk the chain on a host thread, so Join has to wait for it.
       * Returning at once told the title its jobs were done while they were
       * still running. The Simpsons Arcade Game runs and joins a chain every
-@@ -3469,9 +3112,6 @@ s32 cellSpursJoinJobChain(u64 jc_ea)
+@@ -3469,9 +3229,6 @@ s32 cellSpursJoinJobChain(u64 jc_ea)
              usleep(0);
  #endif
          }
@@ -4759,7 +4907,7 @@ index 1d3c7272..fc0b5c11 100644
      }
      return CELL_OK;
  }
-@@ -3479,24 +3119,11 @@ s32 cellSpursJoinJobChain(u64 jc_ea)
+@@ -3479,24 +3236,11 @@ s32 cellSpursJoinJobChain(u64 jc_ea)
  s32 cellSpursJobChainGetError(u64 jc_ea, u64 cause_out_ea)
  {
      static int _n = 0;
@@ -4785,7 +4933,7 @@ index 1d3c7272..fc0b5c11 100644
  /* cellSpursKickJobChain(CellSpursJobChain* jobChain, u8 numReadyCount)
   *
   * Two arguments, jobChain in r3 -- the same one-handle shape as Run/Join, not
-@@ -3535,22 +3162,27 @@ s32 _cellSpursQueueInitialize(u64 spurs_ea, u64 taskset_ea, u64 queue_ea,
+@@ -3535,22 +3279,27 @@ s32 _cellSpursQueueInitialize(u64 spurs_ea, u64 taskset_ea, u64 queue_ea,
       * queue to reason about. */
      uint32_t q = (uint32_t)queue_ea;
      for (uint32_t o = 0; o < 128; o += 4) vm_write32(q + o, 0);
@@ -4824,7 +4972,7 @@ index 1d3c7272..fc0b5c11 100644
          printf("[cellSpurs] _QueueInitialize(taskset=0x%08X q=0x%08X buf=0x%08X size=%u depth=%u dir=%u) -> BE line written\n",
                 (u32)taskset_ea, (u32)queue_ea, (u32)buffer_ea, size, depth, direction);
      return CELL_OK;
-@@ -3559,37 +3191,7 @@ s32 _cellSpursQueueInitialize(u64 spurs_ea, u64 taskset_ea, u64 queue_ea,
+@@ -3559,37 +3308,7 @@ s32 _cellSpursQueueInitialize(u64 spurs_ea, u64 taskset_ea, u64 queue_ea,
  s32 cellSpursQueueClear(u64 queue_ea)
  {
      static int _n = 0;
@@ -4863,7 +5011,7 @@ index 1d3c7272..fc0b5c11 100644
      return CELL_OK;
  }
  
-@@ -3627,9 +3229,9 @@ s32 cellSpursQueuePushBody(u64 queue_ea, u64 data_ea, u32 isBlocking)
+@@ -3627,9 +3346,9 @@ s32 cellSpursQueuePushBody(u64 queue_ea, u64 data_ea, u32 isBlocking)
      if (!queue_ea || !data_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
  
      uint32_t q   = (uint32_t)queue_ea;
@@ -4876,7 +5024,7 @@ index 1d3c7272..fc0b5c11 100644
      uint32_t tsp = (uint32_t)vm_read64(q + 0x70);      /* eaSignal: taskset */
      if (!sz || !dep || !buf) return CELL_SPURS_TASK_ERROR_INVAL;
  
-@@ -3694,83 +3296,21 @@ s32 cellSpursQueuePushBody(u64 queue_ea, u64 data_ea, u32 isBlocking)
+@@ -3694,83 +3413,21 @@ s32 cellSpursQueuePushBody(u64 queue_ea, u64 data_ea, u32 isBlocking)
          spu_taskset_signal_task(tsp, (uint32_t)woke);
      }
  
@@ -4963,7 +5111,7 @@ index 1d3c7272..fc0b5c11 100644
      return CELL_OK;
  }
  
-@@ -3778,37 +3318,18 @@ s32 cellSpursGetInfo(u64 spurs_ea, u64 info_ea)
+@@ -3778,37 +3435,18 @@ s32 cellSpursGetInfo(u64 spurs_ea, u64 info_ea)
  {
      struct SpursInst* si = spurs_inst_find((u32)spurs_ea);
      static int _n = 0;
@@ -5004,7 +5152,7 @@ index 1d3c7272..fc0b5c11 100644
          printf("[cellSpurs] SetExceptionEventHandler(spurs=0x%08X handler=0x%08X)\n",
                 (u32)spurs_ea, (u32)handler_ea);
      return CELL_OK;
-@@ -3817,11 +3338,11 @@ s32 cellSpursSetExceptionEventHandler(u64 spurs_ea, u64 handler_ea, u64 arg_ea)
+@@ -3817,11 +3455,11 @@ s32 cellSpursSetExceptionEventHandler(u64 spurs_ea, u64 handler_ea, u64 arg_ea)
  s32 cellSpursGetWorkloadInfo(u64 spurs_ea, u32 wid, u64 info_ea)
  {
      static int _n = 0;
@@ -5018,7 +5166,7 @@ index 1d3c7272..fc0b5c11 100644
          return CELL_SPURS_CORE_ERROR_INVAL;
  
      /* CellSpursWorkloadInfo is a GUEST out-buffer (cell/spurs/workload_types.h),
-@@ -3842,82 +3363,28 @@ s32 cellSpursGetWorkloadInfo(u64 spurs_ea, u32 wid, u64 info_ea)
+@@ -3842,82 +3480,28 @@ s32 cellSpursGetWorkloadInfo(u64 spurs_ea, u32 wid, u64 info_ea)
      /* nameClass/nameInstance (0x18/0x1C): not tracked -> left 0 by the zero above. */
  
      u32 se = (u32)spurs_ea;
@@ -5109,7 +5257,7 @@ index 1d3c7272..fc0b5c11 100644
  }
  
  /* =========================================================================
-@@ -4007,7 +3474,7 @@ s32 cellSpursTaskGetReadOnlyAreaPattern(u64 pattern_ea, u64 elf_ea)
+@@ -4007,7 +3591,7 @@ s32 cellSpursTaskGetReadOnlyAreaPattern(u64 pattern_ea, u64 elf_ea)
      vm_write64((uint32_t)pattern_ea + 8, word[1]);
  
      static int _n = 0;
@@ -5118,7 +5266,7 @@ index 1d3c7272..fc0b5c11 100644
          printf("[cellSpurs] TaskGetReadOnlyAreaPattern(elf=0x%08X) -> %016llX %016llX\n",
                 (u32)elf_ea, (unsigned long long)word[0], (unsigned long long)word[1]);
      return CELL_OK;
-@@ -4034,7 +3501,7 @@ s32 cellSpursTaskGetContextSaveAreaSize(u64 size_out_ea, u64 pattern_ea)
+@@ -4034,7 +3618,7 @@ s32 cellSpursTaskGetContextSaveAreaSize(u64 size_out_ea, u64 pattern_ea)
      vm_write32((uint32_t)size_out_ea, size);
  
      static int _n = 0;
@@ -5127,7 +5275,7 @@ index 1d3c7272..fc0b5c11 100644
          printf("[cellSpurs] TaskGetContextSaveAreaSize(ls=%016llX %016llX, %u blocks) -> %u (0x%X)\n",
                 (unsigned long long)hi, (unsigned long long)lo, blocks, size, size);
      return CELL_OK;
-@@ -4116,7 +3583,7 @@ s32 cellSpursTasksetAttributeSetTasksetSize(CellSpursTasksetAttribute* attr, u32
+@@ -4116,7 +3700,7 @@ s32 cellSpursTasksetAttributeSetTasksetSize(CellSpursTasksetAttribute* attr, u32
  s32 cellSpursQueueAttachLv2EventQueue(u64 queue_ea)
  {
      static int _n = 0;
@@ -5136,7 +5284,7 @@ index 1d3c7272..fc0b5c11 100644
      return CELL_OK;
  }
  
-@@ -4182,7 +3649,7 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+@@ -4182,7 +3766,7 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
      memset(vm_base + (uint32_t)buffer_ea, 0, (size_t)size * depth);
  
      static int _n = 0;
@@ -5145,7 +5293,7 @@ index 1d3c7272..fc0b5c11 100644
          printf("[cellSpurs] _LFQueueInitialize(owner=0x%08X q=0x%08X buf=0x%08X size=%u depth=%u dir=%u) -> BE line written\n",
                 (u32)owner_ea, (u32)queue_ea, (u32)buffer_ea, size, depth, direction);
      return CELL_OK;
-@@ -4191,6 +3658,18 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+@@ -4191,6 +3775,18 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
  s32 cellSpursLFQueueAttachLv2EventQueue(u64 queue_ea)
  {
      static int _n = 0;
@@ -27011,10 +27159,10 @@ index 385a981c..7497b3b0 100644
  void spu_raw_reg_store(uint32_t, uint32_t, unsigned) { std::abort(); }
  void cellGcm_ref_on_poll(void) { std::abort(); }
 diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 623f285b..b3400ffd 100644
+index 623f285b..324545f1 100644
 --- a/runtime/spu/spu_channels.c
 +++ b/runtime/spu/spu_channels.c
-@@ -12,39 +12,41 @@
+@@ -12,39 +12,44 @@
   * embed one), in a small lazily-populated registry.
   */
  
@@ -27026,6 +27174,9 @@ index 623f285b..b3400ffd 100644
  #include "spu_interp.h"    /* spu_lifted_fn / spu_lifted_lookup -- defined below */
  #include "ps3emu/ps3_ftrace.h"
 -#include "spu_overlay_residency.h"
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
  #include <stdint.h>
 -#include <stdatomic.h>
  #include <stdio.h>
@@ -27067,7 +27218,7 @@ index 623f285b..b3400ffd 100644
  /* The SPU decrementer ticks at the PS3 timebase, 79.8 MHz -- the same clock
   * sys_time_get_timebase_frequency reports to the PPU. Titles calibrate real
   * delays against it, so the rate has to be right, not merely non-zero. */
-@@ -62,14 +64,6 @@ static uint64_t spu_host_ns(void)
+@@ -62,14 +67,6 @@ static uint64_t spu_host_ns(void)
      return (uint64_t)(c.QuadPart / s_freq.QuadPart) * 1000000000ull
           + (uint64_t)(c.QuadPart % s_freq.QuadPart) * 1000000000ull
             / (uint64_t)s_freq.QuadPart;
@@ -27082,7 +27233,7 @@ index 623f285b..b3400ffd 100644
  #else
      struct timespec ts;
      clock_gettime(CLOCK_MONOTONIC, &ts);
-@@ -91,6 +85,8 @@ static uint64_t spu_host_ns(void)
+@@ -91,6 +88,8 @@ static uint64_t spu_host_ns(void)
   * released. cellSpurs sets it so a PPU blocked in cellSpursEventFlagWait wakes
   * when a task sets the flag, instead of on its next 2 ms poll. */
  void (*g_spu_line_commit_hook)(uint32_t line) = 0;
@@ -27091,7 +27242,7 @@ index 623f285b..b3400ffd 100644
  /* spu_workload.c: wakes tasks parked in WAIT_SIGNAL on that line's taskset. */
  void spu_taskset_line_committed(uint32_t line);
  /* SPU_LS_WATCH=0x1BE80[,0x927D80...]: watch up to 4 16-byte LS lines (reads
-@@ -132,31 +128,12 @@ void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc
+@@ -132,31 +131,12 @@ void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc
  static SPU_TLS jmp_buf s_spu_halt_env;
  static SPU_TLS int     s_spu_halt_armed = 0;
  
@@ -27124,7 +27275,7 @@ index 623f285b..b3400ffd 100644
      fprintf(stderr, "[spu] non-local return outside execution driver at 0x%05X\n", ctx->pc);
      ctx->status = SPU_STATUS_STOPPED_BY_HALT;
  }
-@@ -194,7 +171,7 @@ void spu_halt(spu_context* ctx)
+@@ -194,7 +174,7 @@ void spu_halt(spu_context* ctx)
                  ctx->gpr[80]._u32[0], ctx->gpr[85]._u32[0]);
          fflush(stderr);
        } }
@@ -27133,7 +27284,7 @@ index 623f285b..b3400ffd 100644
  }
  
  /* Diagnostic: dump the taskset-policy scheduler's working tables (LS 0x2700..)
-@@ -204,7 +181,7 @@ void spu_dbg_e60(spu_context* ctx)
+@@ -204,7 +184,7 @@ void spu_dbg_e60(spu_context* ctx)
  {
      static int s_e = -1; if (s_e < 0) s_e = getenv("YDKJ_E60") ? 1 : 0;
      if (!s_e) return;
@@ -27142,7 +27293,7 @@ index 623f285b..b3400ffd 100644
      const uint8_t* L = ctx->ls;
      #define RD(o) (((uint32_t)L[(o)]<<24)|((uint32_t)L[(o)+1]<<16)|((uint32_t)L[(o)+2]<<8)|L[(o)+3])
      fprintf(stderr, "[E60] r20=%08X r24=%08X | run2700=%08X ready2710=%08X pend2720=%08X en2730=%08X sig2740=%08X wait2750=%08X x2770=%08X\n",
-@@ -237,58 +214,17 @@ void spu_stop(spu_context* ctx)
+@@ -237,58 +217,17 @@ void spu_stop(spu_context* ctx)
      if (s_halt) spu_halt(ctx);
  }
  
@@ -27208,7 +27359,7 @@ index 623f285b..b3400ffd 100644
      int halted = 0;
      /* Job-args probe: image-1 (the WWS job binary) entries arrive at the crt
       * with r3/r4 zeroed in SOME runs while the jm2 runner sets them -- count
-@@ -306,7 +242,6 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
+@@ -306,7 +245,6 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
       * an earlier run would be restored over this job's arguments. */
      { extern void spu_irq_regs_forget(spu_context*); spu_irq_regs_forget(ctx); }
      ctx->steps = 0;   /* fresh run: step 0 is the entry */
@@ -27216,7 +27367,7 @@ index 623f285b..b3400ffd 100644
      /* The host stack is empty here by definition, so no lifted caller frame
       * is live. A persistent context (a SPURS policy module re-entered every
       * scheduling quantum) otherwise carries the depth its last quantum
-@@ -330,7 +265,7 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
+@@ -330,7 +268,7 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
       * executes at a time. No-op when unarmed. The thread-local halt env above
       * makes a token pause/resume mid-run safe. */
      yz_lockstep_register(ctx);
@@ -27225,7 +27376,7 @@ index 623f285b..b3400ffd 100644
      case 1:
          halted = 1;
          g_spu_trampoline_fn = 0;
-@@ -340,28 +275,18 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
+@@ -340,28 +278,18 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
           * Re-enter its target with the same guest state on the driver stack. */
          ctx->host_depth = 0;
          g_spu_trampoline_fn = 0;
@@ -27255,7 +27406,7 @@ index 623f285b..b3400ffd 100644
                fprintf(stderr, "[argwatch] after entry(): img=%d pc=0x%05X "
                        "r2=0x%08X r3=0x%08X r4=0x%08X\n", ctx->image_id,
                        (uint32_t)ctx->pc & SPU_LS_MASK, ctx->gpr[2]._u32[0],
-@@ -372,7 +297,9 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
+@@ -372,7 +300,9 @@ int spu_run_with_halt(void (*entry)(spu_context*), spu_context* ctx)
      yz_lockstep_unregister(ctx);   /* leave the ring; hand the token onward */
      s_spu_halt_armed = outer_armed;
      if (outer_armed) memcpy(s_spu_halt_env, outer_env, sizeof(jmp_buf));
@@ -27266,7 +27417,7 @@ index 623f285b..b3400ffd 100644
      return halted;
  }
  
-@@ -393,95 +320,57 @@ typedef struct spu_mfc_slot {
+@@ -393,95 +323,57 @@ typedef struct spu_mfc_slot {
  static spu_mfc_slot* s_mfc_slots;
  static SRWLOCK s_mfc_claim_lock = SRWLOCK_INIT;
  
@@ -27327,8 +27478,7 @@ index 623f285b..b3400ffd 100644
 -    uint64_t generation;
 -} s_mfc_recent;
 -static int spu_mfc_cache_enabled(void)
-+static long long mfc_retire_epoch(void)
- {
+-{
 -    static atomic_int cached;
 -    int value = atomic_load_explicit(&cached, memory_order_relaxed);
 -    if (!value) {
@@ -27339,7 +27489,8 @@ index 623f285b..b3400ffd 100644
 -    return value == 2;
 -}
 -static void spu_mfc_cache_remember(spu_context* ctx, mfc_engine* engine)
--{
++static long long mfc_retire_epoch(void)
+ {
 -    /* Caller holds either registry lock; removal cannot interleave here. */
 -    s_mfc_recent.ctx = ctx;
 -    s_mfc_recent.engine = engine;
@@ -27398,7 +27549,7 @@ index 623f285b..b3400ffd 100644
          }
      }
      ReleaseSRWLockShared(&s_mfc_claim_lock);
-@@ -491,9 +380,9 @@ static mfc_engine* mfc_for(spu_context* ctx)
+@@ -491,9 +383,9 @@ static mfc_engine* mfc_for(spu_context* ctx)
      AcquireSRWLockExclusive(&s_mfc_claim_lock);
      for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next) {
          if (slot->ctx == ctx) {
@@ -27410,7 +27561,7 @@ index 623f285b..b3400ffd 100644
          }
      }
      spu_mfc_slot* slot = (spu_mfc_slot*)malloc(sizeof(*slot));
-@@ -506,20 +395,22 @@ static mfc_engine* mfc_for(spu_context* ctx)
+@@ -506,20 +398,22 @@ static mfc_engine* mfc_for(spu_context* ctx)
      mfc_engine_init(&slot->mfc);
      slot->next = s_mfc_slots;
      s_mfc_slots = slot;
@@ -27436,7 +27587,7 @@ index 623f285b..b3400ffd 100644
          free(slot);
          break;
      }
-@@ -536,7 +427,7 @@ void spu_mfc_forget_range(uintptr_t lo, uintptr_t hi)
+@@ -536,7 +430,7 @@ void spu_mfc_forget_range(uintptr_t lo, uintptr_t hi)
          uintptr_t owner = (uintptr_t)slot->ctx;
          if (owner >= lo && owner < hi) {
              *link = slot->next;
@@ -27445,7 +27596,7 @@ index 623f285b..b3400ffd 100644
              free(slot);
          } else {
              link = &slot->next;
-@@ -576,6 +467,20 @@ volatile unsigned g_spu_putllc_sync_hit = 0;
+@@ -576,6 +470,20 @@ volatile unsigned g_spu_putllc_sync_hit = 0;
   * lifted code is a runaway, not a service call. */
  #define SPU_JM2_KERNEL_BASE 0x15000u
  
@@ -27466,7 +27617,7 @@ index 623f285b..b3400ffd 100644
  /* Link-register value handed to a SPURS job so its final `bi $r0` lands
   * somewhere we recognise. The real job manager passes a return address into
   * itself; we have no manager, so we pass this and treat arriving here as job
-@@ -595,12 +500,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -595,12 +503,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
          return 0;
  
      uint32_t ea  = ctx->mfc_eal & ~(uint32_t)(MFC_ATOMIC_LINE - 1);
@@ -27480,7 +27631,7 @@ index 623f285b..b3400ffd 100644
      uint8_t* ls  = &ctx->ls[lsa];
      uint8_t* mem = vm_base + ea;
  
-@@ -617,13 +517,13 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -617,13 +520,13 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
      { static int s_at = -1;
        if (s_at < 0) { const char* e = getenv("SPU_ATOMTRACE");
                        int v = e ? atoi(e) : 0; s_at = e ? (v > 1 ? v : 40) : 0; }
@@ -27496,7 +27647,7 @@ index 623f285b..b3400ffd 100644
            uint8_t* m=vm_base+ea;
            #define BW(o) (((uint32_t)m[o]<<24)|((uint32_t)m[o+1]<<16)|((uint32_t)m[o+2]<<8)|m[o+3])
            fprintf(stderr,"[cri-atom] GETLLAR ea=0x%08X line[0..0x30]: %08X %08X %08X %08X | %08X %08X %08X %08X | %08X %08X %08X %08X\n",
-@@ -637,7 +537,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -637,7 +540,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
      { static int s_td = -1; if (s_td < 0) s_td = (getenv("YDKJ_CRI_CHAIN") && getenv("SPU_ATOMTRACE")) ? 1 : 0;
        if (s_td && ea >= 0x0F000000u && ea < 0x0F001900u) {
          extern uint8_t* vm_base;
@@ -27505,7 +27656,7 @@ index 623f285b..b3400ffd 100644
              uint8_t* t = vm_base + 0x0F000000u;
              #define TW(o) (((uint32_t)t[o]<<24)|((uint32_t)t[o+1]<<16)|((uint32_t)t[o+2]<<8)|t[o+3])
              fprintf(stderr, "[tset] %s run=%08X rdy=%08X pnd=%08X ena=%08X sig=%08X wait=%08X | wid=%08X last=%02X\n",
-@@ -652,10 +552,11 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -652,10 +555,11 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
       * the host. GETLLAR returns a zeroed line (no reservation); PUTLLC fails. */
      if (!mfc_ea_range_committed(ea, MFC_ATOMIC_LINE)) {
          static int s_w = 0;
@@ -27518,7 +27669,7 @@ index 623f285b..b3400ffd 100644
              memset(ls, 0, MFC_ATOMIC_LINE);
              ctx->resv_ea = ea; ctx->resv_valid = 0; ctx->atomic_stat = 4;
          } else {
-@@ -679,7 +580,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -679,7 +583,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
            static int _n = 0, s_cap = -1;
            /* SPU_ATOM_EA_MAX=<n>: lines to print (default 48, 0 = unlimited). */
            if (s_cap < 0) { const char* m = getenv("SPU_ATOM_EA_MAX"); s_cap = m ? atoi(m) : 48; }
@@ -27527,7 +27678,7 @@ index 623f285b..b3400ffd 100644
                extern uint8_t* vm_base;
                const uint8_t* r = vm_base + ((uint32_t)ea & ~127u);
                static int s_af = -1;
-@@ -710,12 +611,13 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -710,12 +614,13 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
        uint32_t b = g_barrier_sync_watch;
        if (b && ea >= (b & ~127u) && ea < ((b + 0xC0 + 127) & ~127u)) {
            static int _n = 0;
@@ -27542,7 +27693,7 @@ index 623f285b..b3400ffd 100644
      switch (cmd) {
      case MFC_GETLLAR_CMD:
          /* Lockstep tick: a guest GETLLAR..PUTLLC poll loop is intra-function
-@@ -724,18 +626,11 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -724,18 +629,11 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
           * peer that must WRITE the line waits for it (canersaka ticks the
           * GETLLAR fast+slow paths for exactly this reason). */
          yz_lockstep_tick(ctx);
@@ -27566,7 +27717,7 @@ index 623f285b..b3400ffd 100644
  
          /* ONE read of guest memory, then the snapshot from that copy.
           *
-@@ -769,8 +664,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -769,8 +667,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
          /* MFC_RdAtomicStat after a GETLLAR reads 4 (GETLLAR complete), not 0:
           * Havok's SPU allocator (GH3 collide task, LS 0xA66C) re-issues the
           * GETLLAR until that bit is set, and spun forever on 0. PUTLLUC is 2. */
@@ -27576,7 +27727,7 @@ index 623f285b..b3400ffd 100644
          ctx->dbg_getllar++;
          /* A GETLLAR re-issued millions of times on one line is an SPU spin-wait
           * that nobody is releasing (a ticket lock, a counter barrier). Say so
-@@ -785,7 +679,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -785,7 +682,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
                        ctx->image_id, (unsigned)(ctx->pc & SPU_LS_MASK), ctx->gpr[0]._u32[0] & SPU_LS_MASK, ea,
                        m[0],m[1],m[2],m[3], m[4],m[5],m[6],m[7], m[8],m[9],m[10],m[11], m[12],m[13],m[14],m[15]);
            } }
@@ -27585,7 +27736,7 @@ index 623f285b..b3400ffd 100644
          /* SPU_LLARWATCH=<hex EA>: every GETLLAR of that line, with the LSA it
           * used and the first word as it lands in BOTH places.
           *
-@@ -848,12 +742,12 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -848,12 +745,12 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
          { extern uint32_t g_barrier_sync_watch;
            uint32_t b = g_barrier_sync_watch;
            if (b && (ea & ~127u) == (b & ~127u)) g_spu_putllc_sync_hit++; }
@@ -27600,7 +27751,7 @@ index 623f285b..b3400ffd 100644
              /* A committing PUTLLC is a line write like any other, so every
               * PEER reservation on it is lost and its SPU takes SPU_EVENT_LR.
               * Silent, this is the same lost update the PPU half was added to
-@@ -916,7 +810,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -916,7 +813,7 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
            uint32_t b = g_barrier_sync_watch;
            if (b && ea >= (b & ~127u) && ea < ((b + 0xC0 + 127) & ~127u)) {
                static int _n = 0;
@@ -27609,7 +27760,7 @@ index 623f285b..b3400ffd 100644
                    uint32_t sn = ((uint32_t)ctx->ls[0x1C8]<<24)|((uint32_t)ctx->ls[0x1C9]<<16)|
                                  ((uint32_t)ctx->ls[0x1CA]<<8)|ctx->ls[0x1CB];
                    extern uint8_t* vm_base;
-@@ -938,9 +832,9 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -938,9 +835,9 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
                        ctx->atomic_stat ? "FAIL" : "OK",
                        ctx->gpr[0]._u32[0] & SPU_LS_MASK, ea); }
          ctx->resv_valid = 0;                           /* reservation consumed */
@@ -27621,7 +27772,7 @@ index 623f285b..b3400ffd 100644
              spu_taskset_line_committed(ea & ~127u);
              if (g_spu_line_commit_hook) g_spu_line_commit_hook(ea & ~127u);
          }
-@@ -948,10 +842,10 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -948,10 +845,10 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
  
      case MFC_PUTLLUC_CMD:
      case MFC_PUTQLLUC_CMD:
@@ -27634,7 +27785,7 @@ index 623f285b..b3400ffd 100644
          /* Unconditional, so it invalidates EVERY reservation on the line --
           * this SPU's included, which is why the notify runs before the
           * bookkeeping below rather than after it. A peer left holding a
-@@ -959,8 +853,8 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+@@ -959,8 +856,8 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
           * has already overwritten. */
          spu_coh_notify_write(ea);
          ctx->resv_valid = 0; ctx->atomic_stat = 2;   /* PUTLLUC complete */
@@ -27645,7 +27796,7 @@ index 623f285b..b3400ffd 100644
          spu_taskset_line_committed(ea & ~127u);
          if (g_spu_line_commit_hook) g_spu_line_commit_hook(ea & ~127u);
          return 1;
-@@ -987,33 +881,29 @@ static int channel_is_mfc(uint32_t ch)
+@@ -987,33 +884,29 @@ static int channel_is_mfc(uint32_t ch)
  /* ===========================================================================
   * Channel write
   * ===========================================================================*/
@@ -27696,7 +27847,7 @@ index 623f285b..b3400ffd 100644
  
      if (channel_is_mfc(channel)) {
          /* Atomic line ops (GETLLAR/PUTLLC/...) need real reservation semantics,
-@@ -1030,7 +920,9 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1030,7 +923,9 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
           * long-missing producer for event_status (previously only ever cleared
           * via WrEventAck -> RdEventStat waits could never complete). */
          if (channel == MFC_WrTagUpdate && v != 0 && (ctx->event_mask & 0x1u)) {
@@ -27707,7 +27858,7 @@ index 623f285b..b3400ffd 100644
              spu_ch_wake(ctx);
          }
          return;
-@@ -1047,10 +939,8 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1047,10 +942,8 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
           * by paths that do not wake a stalled writer. A raw SPU's local store
           * is the guest window, not its own buffer. */
          if (ctx->ls != ctx->ls_store)
@@ -27719,7 +27870,7 @@ index 623f285b..b3400ffd 100644
          spu_channel_write(&ctx->ch_out_mbox, v);
          /* SPU_DBG_MBOX=1: depth after the write. The image-1 SPUs publish their
           * LS work buffer here (LS 0x11D4) and then poll it, and the guest sets
-@@ -1079,7 +969,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1079,7 +972,7 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
      case SPU_WrDec:          ctx->decrementer = v;
                               ctx->dec_base_ns = spu_host_ns();              break;
      case SPU_WrEventMask:    ctx->event_mask = v;                           break; /* WrEventMask */
@@ -27728,7 +27879,7 @@ index 623f285b..b3400ffd 100644
          /* Under the lock-line lock, because every producer of the LR bit sets
           * it under that lock: the PPU coherent store, and a peer SPU's PUTLLC,
           * PUTLLUC or plain PUT. A bare read-modify-write here can read
-@@ -1088,19 +978,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+@@ -1088,19 +981,12 @@ void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
           * has just acknowledged the events it read goes back to sleep believing
           * it still holds a reservation it has already lost, which is the parked
           * SPURS kernel this whole mechanism exists to wake. */
@@ -27753,7 +27904,7 @@ index 623f285b..b3400ffd 100644
      default:
          /* Unknown / unhandled channel write -- ignore (matches a no-op SPU). */
          break;
-@@ -1154,12 +1037,17 @@ static int yz_ch_block(void)
+@@ -1154,12 +1040,17 @@ static int yz_ch_block(void)
   */
  static void spu_resv_lost_poll(spu_context* ctx)
  {
@@ -27775,7 +27926,7 @@ index 623f285b..b3400ffd 100644
  }
  
  static int spu_ch_ready(spu_context* ctx, uint32_t channel)
-@@ -1179,17 +1067,6 @@ static int spu_ch_ready(spu_context* ctx, uint32_t channel)
+@@ -1179,17 +1070,6 @@ static int spu_ch_ready(spu_context* ctx, uint32_t channel)
  void spu_ch_wake(spu_context* ctx)
  {
      if (!ctx) return;
@@ -27793,7 +27944,7 @@ index 623f285b..b3400ffd 100644
      WakeAllConditionVariable((CONDITION_VARIABLE*)&ctx->ch_wait_cv);
  }
  
-@@ -1197,7 +1074,7 @@ void spu_ch_wake(spu_context* ctx)
+@@ -1197,7 +1077,7 @@ void spu_ch_wake(spu_context* ctx)
   * two waits is a busy span, tagged with the lifted image and the SPURS workload
   * id the kernel keeps at LS 0x1DC (SpursKernelContext.wklCurrentId) when it
   * goes idle. Waits shorter than PS3_FTRACE_MIN_US do not split a busy span. */
@@ -27802,7 +27953,7 @@ index 623f285b..b3400ffd 100644
  
  static void spu_ft_wait_span(spu_context* ctx, uint32_t channel, uint64_t t0)
  {
-@@ -1230,10 +1107,6 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
+@@ -1230,10 +1110,6 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
      {
          unsigned long long start = GetTickCount64(), next_hb = 2000;
          while (!spu_ch_ready(ctx, channel)) {
@@ -27813,7 +27964,7 @@ index 623f285b..b3400ffd 100644
              AcquireSRWLockExclusive((SRWLOCK*)&ctx->ch_wait_lock);
              if (!spu_ch_ready(ctx, channel))
                  SleepConditionVariableSRW((CONDITION_VARIABLE*)&ctx->ch_wait_cv,
-@@ -1258,15 +1131,41 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
+@@ -1258,15 +1134,41 @@ static void spu_ch_wait(spu_context* ctx, uint32_t channel, const char* op)
  /* ===========================================================================
   * Channel read (returns value in the preferred word slot)
   * ===========================================================================*/
@@ -27863,7 +28014,7 @@ index 623f285b..b3400ffd 100644
      /* Block (never fabricate) on an empty producer-fed read channel (opt-in
       * SPU_CH_BLOCK). RdEventStat now has a producer (the MFC tag-status event
       * raise above), but only block it when the SPU has actually enabled events
-@@ -1279,8 +1178,10 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1279,8 +1181,10 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
  
      uint32_t v = 0;
  
@@ -27876,7 +28027,7 @@ index 623f285b..b3400ffd 100644
          int b = (channel==SPU_RdInMbox)?0:(channel==SPU_RdSigNotify1)?1:(channel==SPU_RdSigNotify2)?2:
                  (channel==SPU_RdDec)?3:(channel==SPU_RdEventStat)?4:(channel==SPU_RdEventMask)?5:
                  (channel==MFC_RdTagStat)?6:(channel==MFC_RdAtomicStat)?7:(channel==SPU_RdMachStat)?8:9;
-@@ -1289,7 +1190,8 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1289,7 +1193,8 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
            fprintf(stderr, "[rdch] InMbox=%llu Sig1=%llu Sig2=%llu Dec=%llu EvStat=%llu EvMask=%llu TagStat=%llu AtomStat=%llu MachStat=%llu other=%llu\n",
              (unsigned long long)s_c[0],(unsigned long long)s_c[1],(unsigned long long)s_c[2],(unsigned long long)s_c[3],
              (unsigned long long)s_c[4],(unsigned long long)s_c[5],(unsigned long long)s_c[6],(unsigned long long)s_c[7],
@@ -27886,7 +28037,7 @@ index 623f285b..b3400ffd 100644
  
      if (channel_is_mfc(channel)) {
          v = mfc_channel_read(mfc_for(ctx), ctx, channel);
-@@ -1336,11 +1238,7 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1336,11 +1241,7 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
          break;
      }
      case SPU_RdEventMask:   v = ctx->event_mask;                        break;
@@ -27899,7 +28050,7 @@ index 623f285b..b3400ffd 100644
      /* CBEA 9.8: numeric bit 0 is interrupt-enable, independent of run status.
       * This runtime models nonisolated SPUs, so the isolation bit stays clear. */
      case SPU_RdMachStat:    v = ctx->int_enable & 1u; break;
-@@ -1352,12 +1250,26 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
+@@ -1352,12 +1253,26 @@ u128 spu_rdch(spu_context* ctx, uint32_t channel)
      return spu_make_preferred_u32(v);
  }
  
@@ -27927,7 +28078,7 @@ index 623f285b..b3400ffd 100644
      /* SPU_WHOPOLLS=<n>: rchcnt/park accounting PER SPU, printed every n calls
       * with the pc each SPU is sitting at.
       *
-@@ -1638,6 +1550,7 @@ void spu_register_function(uint32_t addr, spu_fn fn)
+@@ -1638,6 +1553,7 @@ void spu_register_function(uint32_t addr, spu_fn fn)
      s_registry[i].addr = addr;
      s_registry[i].fn = fn;
      s_registry[i].image_id = s_reg_image;
@@ -27935,7 +28086,7 @@ index 623f285b..b3400ffd 100644
      uint32_t h = spu_fn_hash(addr);
      s_hash_next[i] = 0;
      if (s_hash_head[h] == 0)
-@@ -1645,9 +1558,6 @@ void spu_register_function(uint32_t addr, spu_fn fn)
+@@ -1645,9 +1561,6 @@ void spu_register_function(uint32_t addr, spu_fn fn)
      else
          s_hash_next[s_hash_tail[h] - 1] = i + 1;
      s_hash_tail[h] = i + 1;
@@ -27945,7 +28096,7 @@ index 623f285b..b3400ffd 100644
  }
  
  /* Report a CROSS-IMAGE match: the registry served a function some other image
-@@ -1706,29 +1616,6 @@ spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-p
+@@ -1706,29 +1619,6 @@ spu_fn spu_lookup(uint32_t addr, int image_id)   /* exported: clang-built fast-p
      return NULL;
  }
  
@@ -27975,7 +28126,7 @@ index 623f285b..b3400ffd 100644
  /* Which image registered a function at this LS address, or -1 if none did.
   *
   * Deliberately NOT spu_lookup(addr, 0): that call means "dispatch here in a
-@@ -1752,148 +1639,13 @@ int spu_have_function(uint32_t addr)
+@@ -1752,148 +1642,13 @@ int spu_have_function(uint32_t addr)
      return spu_image_of_function(addr) >= 0;
  }
  
@@ -28129,7 +28280,7 @@ index 623f285b..b3400ffd 100644
  }
  
  /* ---- Swappable code overlays (see spu_context.resident_ovl) --------------
-@@ -1901,66 +1653,20 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
+@@ -1901,66 +1656,20 @@ spu_lifted_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa)
   * the image id its lifted functions were registered under. The MFC GET path
   * marks that overlay resident in the streaming context; dispatch retries a
   * primary-image miss against the resident overlay's registry. */
@@ -28198,7 +28349,7 @@ index 623f285b..b3400ffd 100644
      }
  }
  
-@@ -1973,120 +1679,32 @@ void spu_overlay_register_region(uint32_t content_ea, uint32_t span, int image_i
+@@ -1973,120 +1682,32 @@ void spu_overlay_register_region(uint32_t content_ea, uint32_t span, int image_i
      s_ovl_src[s_ovl_src_count - 1].span = span;
  }
  
@@ -28330,7 +28481,7 @@ index 623f285b..b3400ffd 100644
          }
  }
  
-@@ -2153,8 +1771,7 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
+@@ -2153,8 +1774,7 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
          s_ovl_src[s_ovl_src_count].image_id = image_id;
          memcpy(s_ovl_src[s_ovl_src_count].sig, sig, 16);
          s_ovl_src[s_ovl_src_count].has_sig = 1;
@@ -28340,7 +28491,7 @@ index 623f285b..b3400ffd 100644
      }
  }
  
-@@ -2206,7 +1823,7 @@ void spu_lockguard_check(spu_context* ctx, uint32_t ea, const uint8_t* src, uint
+@@ -2206,7 +1826,7 @@ void spu_lockguard_check(spu_context* ctx, uint32_t ea, const uint8_t* src, uint
      unsigned os = (o[0] << 8) | o[1], on = (o[2] << 8) | o[3];
      unsigned ns = (n[0] << 8) | n[1], nn = (n[2] << 8) | n[3];
      int bad = !(ns == os || ns == ((os + 1) & 0xFFFF)) || !(nn == on || nn == ((on + 1) & 0xFFFF));
@@ -28349,7 +28500,7 @@ index 623f285b..b3400ffd 100644
          fprintf(stderr, "[lockguard] %s img=%d pc=0x%05X ea=0x%08X size=%u: %04X/%04X -> %04X/%04X\n",
                  what, ctx ? ctx->image_id : -1, ctx ? (unsigned)(ctx->pc & SPU_LS_MASK) : 0u,
                  ea, size, os, on, ns, nn); }
-@@ -2220,46 +1837,24 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2220,46 +1840,24 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
          if (!ctx->resident_code[slot].image_id) continue;
          uint32_t base = ctx->resident_code[slot].lsa;
          uint32_t end = base + ctx->resident_code[slot].size;
@@ -28401,7 +28552,7 @@ index 623f285b..b3400ffd 100644
                      return;
                  }
                  fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
-@@ -2267,7 +1862,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+@@ -2267,7 +1865,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
              }
              if (ctx->resident_ovl != o->image_id) {
                  ctx->resident_ovl = o->image_id;
@@ -28410,7 +28561,7 @@ index 623f285b..b3400ffd 100644
                      fprintf(stderr, "[spu-ovl] img=%d streamed overlay src=0x%08X "
                              "-> LS 0x%05X size=%u -> resident ovl image %d%s\n",
                              ctx->image_id, ea, (uint32_t)(ls - ctx->ls), size,
-@@ -2293,6 +1888,36 @@ int spu_overlay_match_sig(const uint8_t hdr[16])
+@@ -2293,6 +1891,36 @@ int spu_overlay_match_sig(const uint8_t hdr[16])
      return 0;
  }
  
@@ -28447,7 +28598,7 @@ index 623f285b..b3400ffd 100644
  /* HLE of the taskset Policy Module's task-syscall entry (LS 0xA70). A SPURS task
   * (e.g. the cri_mpv task, image 22) reads syscallAddr from its SpursTasksetContext
   * (LS 0x27C4) and branches to it to perform a task syscall (EXIT/YIELD/WAIT/POLL).
-@@ -2326,7 +1951,7 @@ static void spu_ef_deliver_owed(spu_context* ctx, uint32_t wobj)
+@@ -2326,7 +1954,7 @@ static void spu_ef_deliver_owed(spu_context* ctx, uint32_t wobj)
          m[0x30 + 2*s]     = (uint8_t)(bits >> 8);
          m[0x30 + 2*s + 1] = (uint8_t)bits;
      }
@@ -28456,7 +28607,7 @@ index 623f285b..b3400ffd 100644
          fprintf(stderr, "[spu] delivered owed bits=0x%04X to object 0x%08X \n",
                  (unsigned)bits, wobj); }
  }
-@@ -2339,7 +1964,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2339,7 +1967,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
       * budget is spent by FMOD's WAIT_SIGNAL loop long before a later task). */
      static int s_si = -2;
      if (s_si == -2) { const char* e = getenv("SPU_SYSCALL_IMG"); s_si = e ? atoi(e) : -1; }
@@ -28465,7 +28616,7 @@ index 623f285b..b3400ffd 100644
          fprintf(stderr, "[spu] SPURS taskset syscall num=%u (raw=0x%X args=0x%08X) image=%d link/r0=0x%05X wobj@2FDC=0x%02X%02X%02X%02X\n",
                  num, raw, ctx->gpr[4]._u32[0], ctx->image_id, ctx->gpr[0]._u32[0] & SPU_LS_MASK,
                  ctx->ls[0x2FDC], ctx->ls[0x2FDD], ctx->ls[0x2FDE], ctx->ls[0x2FDF]); }
-@@ -2348,7 +1973,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2348,7 +1976,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
       * (see func_00026DE0 / func_000272AC in image 22). Logging r4 shows caller
       * leftovers and hides what the task actually asked for. */
      { static int s_sa = -1; if (s_sa < 0) s_sa = getenv("YDKJ_SYSCALL_ARG") ? 1 : 0;
@@ -28474,7 +28625,7 @@ index 623f285b..b3400ffd 100644
          const uint8_t* a = &ctx->ls[0x2FD0];
          fprintf(stderr, "[spu] syscall num=%u LS[0x2FD0]=%02X%02X%02X%02X %02X%02X%02X%02X"
                          " %02X%02X%02X%02X %02X%02X%02X%02X img=%d\n",
-@@ -2372,7 +1997,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2372,7 +2000,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
      static _Thread_local int s_exit_seen = 0;
      if (num == 0 && ctx->image_id == 22 && !getenv("YDKJ_CRI_EXIT_HALT")) {
          if (s_exit_seen++ == 0) { ctx->gpr[3]._u32[0] = 0; return; }   /* bootstrap */
@@ -28483,7 +28634,7 @@ index 623f285b..b3400ffd 100644
              fprintf(stderr, "[spu] cri task EXIT #%d -- halting (was spinning)\n",
                      s_exit_seen); }
          ctx->status = SPU_STATUS_STOPPED_BY_STOP;
-@@ -2431,7 +2056,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2431,7 +2059,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
                    extern void spurs_ef_set_from_spu(uint32_t, uint16_t);
                    spurs_ef_set_from_spu(wobj + 0x100u, 1);
                    static int _n = 0;
@@ -28492,7 +28643,7 @@ index 623f285b..b3400ffd 100644
                        fprintf(stderr, "[spu] SPU-REPLY: set flag 0x%08X for object "
                                        "0x%08X (cycle complete)\n", wobj + 0x100u, wobj);
                }
-@@ -2483,44 +2108,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
+@@ -2483,44 +2111,7 @@ void spu_spurs_taskset_syscall(spu_context* ctx)   /* non-static: also called by
  static int spu_smc_microstep(spu_context* ctx)
  {
      uint32_t pc = ctx->pc & SPU_LS_MASK & ~3u;
@@ -28537,7 +28688,7 @@ index 623f285b..b3400ffd 100644
          uint32_t w = ((uint32_t)ctx->ls[pc] << 24) | ((uint32_t)ctx->ls[pc+1] << 16) |
                       ((uint32_t)ctx->ls[pc+2] << 8) | ctx->ls[pc+3];
          uint32_t op11 = w >> 21, op9 = w >> 23, op8 = w >> 24, op7 = w >> 25;
-@@ -2663,7 +2251,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2663,7 +2254,7 @@ static int spu_smc_microstep(spu_context* ctx)
           * ordinary instruction the interpreter handles -- and with it the
           * decompression job it was running never completes. */
          { static int _n = 0;
@@ -28546,7 +28697,7 @@ index 623f285b..b3400ffd 100644
                fprintf(stderr, "[spu-smc] microstep img=%d pc=0x%05X word 0x%08X not in the"
                        " microstep set -- handing to the interpreter (steps=%d)\n",
                        ctx->image_id, pc, w, steps); }
-@@ -2686,7 +2274,7 @@ static int spu_smc_microstep(spu_context* ctx)
+@@ -2686,12 +2277,47 @@ static int spu_smc_microstep(spu_context* ctx)
          }
          return result ? 1 : 0;
      }
@@ -28555,7 +28706,47 @@ index 623f285b..b3400ffd 100644
          fprintf(stderr, "[spu-smc] microstep img=%d runaway (4096 steps from 0x%05X)\n",
                  ctx->image_id, ctx->pc & SPU_LS_MASK); }
      return 0;
-@@ -2708,7 +2296,7 @@ void spu_indirect_branch(spu_context* ctx)
+ }
+ 
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++void spu_trace_wws_job(const spu_context* ctx, int returned, spu_fn resolved)
++{
++    if (!ps3_ft_wws_enabled()) return;
++    const uint64_t now = ps3_ft_window_now();
++    if (!now) return;
++
++    /* MotorStorm's WWS policy call at 0x30A4 uses the running slot in
++     * LS[0x12E0]. The same 32-byte slot record supplies the queue EA and
++     * ticket for retirement (policy code at 0x324C..0x32D0). */
++    const uint32_t slot = spu_ls_read128(ctx, 0x12E0)._u32[0];
++    if (slot >= 3) return;
++    const u128 record = spu_ls_read128(ctx, 0x1430 + 32 * slot);
++    const u128 kernel = spu_ls_read128(ctx, 0x1C0);
++    const uint32_t ticket = record._u32[2] & 0xFFFFu;
++    uint32_t module = 0;
++    if (resolved) {
++        /* Identify the lift actually selected, including overlays installed
++         * by DMA before the job switch. The LS header can be transient. */
++        for (unsigned i = 0; i < 4; ++i) {
++            const uint32_t image = ctx->resident_code[i].image_id;
++            const uint32_t base = ctx->resident_code[i].lsa;
++            if (image && ctx->pc >= base && ctx->pc - base < ctx->resident_code[i].size) {
++                if (spu_lookup(ctx->pc, image) == resolved) module = image;
++                break;
++            }
++        }
++        if (!module && ctx->resident_ovl && spu_lookup(ctx->pc, ctx->resident_ovl) == resolved)
++            module = (uint32_t)ctx->resident_ovl;
++    }
++    ps3_ft_span(PS3_FT_WWS_JOB, kernel._u32[1] | kernel._u32[2], record._u32[0],
++                ticket | (module << 16) | ((uint32_t)returned << 31), now, now);
++}
++#endif
++
+ void spu_indirect_branch(spu_context* ctx)
+ {
+     /* Real SPU bi/bisl mask the target to the 256 KB local store; the high bits
+@@ -2708,7 +2334,7 @@ void spu_indirect_branch(spu_context* ctx)
        if (spu_irq_regs_maybe_restore(ctx)) {
            static int s_it = -1; if (s_it < 0) s_it = getenv("SPU_IRQTRACE") ? 1 : 0;
            static int _r = 0;
@@ -28564,7 +28755,7 @@ index 623f285b..b3400ffd 100644
                fprintf(stderr, "[irq] IRET restore at srr0=0x%05X\n", ctx->pc & SPU_LS_MASK);
        } }
      /* SPURS kernel services (policy-module runs only): the HLE kernel plants
-@@ -2730,28 +2318,19 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2730,28 +2356,19 @@ void spu_indirect_branch(spu_context* ctx)
              return;
          }
          if (ctx->pc == SPURS_PM_SELECT_WORKLOAD_LS) {
@@ -28605,7 +28796,7 @@ index 623f285b..b3400ffd 100644
              ctx->pc = ctx->gpr[0]._u32[0] & SPU_LS_MASK;
              return;
          }
-@@ -2799,7 +2378,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2799,7 +2416,7 @@ void spu_indirect_branch(spu_context* ctx)
              uint32_t ts = g_ydkj_real_taskset_ea ? g_ydkj_real_taskset_ea : 0x0F000000u;
              ctx->ls[0x27B8]=0x00; ctx->ls[0x27B9]=0x00; ctx->ls[0x27BA]=0x00; ctx->ls[0x27BB]=0x00;
              ctx->ls[0x27BC]=(uint8_t)(ts>>24); ctx->ls[0x27BD]=(uint8_t)(ts>>16); ctx->ls[0x27BE]=(uint8_t)(ts>>8); ctx->ls[0x27BF]=(uint8_t)ts;
@@ -28614,7 +28805,7 @@ index 623f285b..b3400ffd 100644
                  fprintf(stderr, "[cri-r4] policy entry pc=0xA00: forced ctxt->taskset LS[0x27B8]=0x0F000000\n"); }
          }
      }
-@@ -2832,7 +2411,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2832,7 +2449,7 @@ void spu_indirect_branch(spu_context* ctx)
       * wrong branch is taken. Env YDKJ_POLTRACE. */
      if (ctx->pc == 0xA00u) {
          static int64_t pt=-2; if (pt==-2){ const char* e=getenv("YDKJ_POLTRACE"); pt=e?1:0; }
@@ -28623,7 +28814,7 @@ index 623f285b..b3400ffd 100644
              /* re-lifted policy entry uses r80 (kernel-set context base): r44=LS[r80+0xC0] */
              uint32_t r80=ctx->gpr[80]._u32[0] & SPU_LS_MASK;
              const uint8_t* q = ctx->ls + ((r80+0xC0)&SPU_LS_MASK);
-@@ -2859,13 +2438,54 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2859,13 +2476,59 @@ void spu_indirect_branch(spu_context* ctx)
               * Resume at depth zero so SPU_RET follows the restored guest link. */
              ctx->resident_task = ti;
              g_spu_trampoline_fn = 0;
@@ -28678,10 +28869,15 @@ index 623f285b..b3400ffd 100644
 +    if (!code_owner && !fn) fn = spu_lookup(ctx->pc, ctx->image_id);
 +    if (!code_owner && !fn && g_spu_port_overlay_lookup)
 +        fn = g_spu_port_overlay_lookup(ctx, ctx->pc);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    if (ctx->policy_mode && ctx->image_id == 900 && ctx->pc >= 0x4000 &&
++        ctx->pc < 0x3E000 && (ctx->gpr[0]._u32[0] & SPU_LS_MASK) == 0x30A8)
++        spu_trace_wws_job(ctx, 0, fn);
++#endif
      /* The job returned through the link register we planted: it is finished.
       * Its outermost frame ends in `bi $r0`, and r0 was 0 -- so without this the
       * return landed on LS 0, which is the job's OWN entry, and it ran a second
-@@ -2874,7 +2494,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2874,7 +2537,7 @@ void spu_indirect_branch(spu_context* ctx)
       * opcodes. The work is already done by the time it returns. */
      if (!ctx->policy_mode && ctx->pc == SPU_JOB_RETURN_LS) {
          static int _n = 0;
@@ -28690,7 +28886,7 @@ index 623f285b..b3400ffd 100644
              fprintf(stderr, "[spurs-job] img=%d returned to the job manager \n",
                      ctx->image_id);
          spu_halt(ctx);
-@@ -2913,7 +2533,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2913,7 +2576,7 @@ void spu_indirect_branch(spu_context* ctx)
              if ((w >> 21) == 0u) {                 /* stop / stopd */
                  ctx->stop_code = w & 0x3FFFu;
                  static int _n = 0;
@@ -28699,7 +28895,7 @@ index 623f285b..b3400ffd 100644
                      fprintf(stderr, "[spu] img=%d exit: synthesised stop 0x%04X at LS 0x%05X\n",
                              ctx->image_id, ctx->stop_code, p0);
                  spu_halt(ctx);
-@@ -2929,7 +2549,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2929,7 +2592,7 @@ void spu_indirect_branch(spu_context* ctx)
          if (!known && n_seen < 16) {
              seen[n_seen++] = ctx->pc;
              fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
@@ -28708,7 +28904,7 @@ index 623f285b..b3400ffd 100644
                      ctx->image_id, ctx->pc, ctx->gpr[0]._u32[0] & SPU_LS_MASK);
              { fprintf(stderr, "      last dispatched PCs (oldest first):");
                for (unsigned q = 0; q < 8; q++) {
-@@ -2962,41 +2582,37 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -2962,41 +2625,37 @@ void spu_indirect_branch(spu_context* ctx)
          { uint32_t p = ctx->pc & SPU_LS_MASK;
            uint32_t w0 = ((uint32_t)ctx->ls[p] << 24) | ((uint32_t)ctx->ls[p+1] << 16) |
                          ((uint32_t)ctx->ls[p+2] << 8) | ctx->ls[p+3];
@@ -28773,7 +28969,7 @@ index 623f285b..b3400ffd 100644
      /* WWS job-code fallback: the jobmanager PM (image 2) stages each job's
       * code into an LS buffer and branches into it. The staged blobs are
       * lifted as their own images at their LS residence addresses (image 1 =
-@@ -3026,7 +2642,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3026,7 +2685,7 @@ void spu_indirect_branch(spu_context* ctx)
          ((uint32_t)ctx->ls[ctx->pc] | ctx->ls[ctx->pc+1] |
           ctx->ls[ctx->pc+2] | ctx->ls[ctx->pc+3]) == 0) {
          static int _n = 0;
@@ -28782,7 +28978,7 @@ index 623f285b..b3400ffd 100644
              /* Ground-truth dump of the WWS code-buffer resolution at dispatch
               * (wwsjob-rosetta offsets). jobEntry = lsaJobCodeBuffer + [buf+0x10];
               * lsaJobCodeBuffer = Gbt_bufferPageNum<<10 from the RunJob command.
-@@ -3068,7 +2684,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3068,7 +2727,7 @@ void spu_indirect_branch(spu_context* ctx)
           * PM code the job calls back into -- and keep logging thereafter. */
          static int _armed = 0;
          if (p >= 0x4000) _armed = 1;
@@ -28791,7 +28987,7 @@ index 623f285b..b3400ffd 100644
              fprintf(stderr, "[jobtrace] pc=0x%05X lr=0x%05X%s",
                      p, ctx->gpr[0]._u32[0] & SPU_LS_MASK,
                      fn ? "" : " (no lift)");
-@@ -3119,7 +2735,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3119,7 +2778,7 @@ void spu_indirect_branch(spu_context* ctx)
                      /* write nonzero to the completion word in main RAM (BE) */
                      if (vm_base[w]==0 && vm_base[w+1]==0 && vm_base[w+2]==0 && vm_base[w+3]==0) {
                          vm_base[w+3] = 1;
@@ -28800,7 +28996,7 @@ index 623f285b..b3400ffd 100644
                              fprintf(stderr, "[hle-jobdone] wrote completion 0x%08X=1 (job overlay %d)\n",
                                      w, ctx->resident_ovl);
                          wrote++;
-@@ -3131,7 +2747,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3131,7 +2790,7 @@ void spu_indirect_branch(spu_context* ctx)
      if (fn && ctx->pc >= 0x4000 && ctx->resident_ovl >= 200) {
          static int s_je = -1;
          if (s_je < 0) { const char* e = getenv("SPU_JOBEXEC"); s_je = e ? 1 : 0; }
@@ -28809,7 +29005,7 @@ index 623f285b..b3400ffd 100644
              fprintf(stderr, "[jobexec] DISPATCH job code pc=0x%05X overlay=%d "
                      "runJobNum=0x%02X%02X%02X%02X\n",
                      ctx->pc & SPU_LS_MASK, ctx->resident_ovl,
-@@ -3178,7 +2794,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3178,7 +2837,7 @@ void spu_indirect_branch(spu_context* ctx)
          (ctx->gpr[0]._u32[0] & SPU_LS_MASK) >= 0xA00 &&
          (ctx->gpr[0]._u32[0] & SPU_LS_MASK) < 0x3700) {
          static int _n = 0;
@@ -28818,7 +29014,7 @@ index 623f285b..b3400ffd 100644
              fprintf(stderr, "[wws-jobret] staged job returned to kernel (LS 0); "
                      "resuming PM at link 0x%05X\n", ctx->gpr[0]._u32[0] & SPU_LS_MASK);
          ctx->pc = ctx->gpr[0]._u32[0] & SPU_LS_MASK;
-@@ -3202,7 +2818,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3202,7 +2861,7 @@ void spu_indirect_branch(spu_context* ctx)
       * LS 0 in this path is a re-entry. Treat it as job end. */
      if (!ctx->policy_mode && ctx->pc == 0 && ctx->image_id > 0) {
          static int _n = 0;
@@ -28827,7 +29023,7 @@ index 623f285b..b3400ffd 100644
              fprintf(stderr, "[spurs-job] img=%d returned to the job manager "
                      "(branch to LS 0) -- job complete\n", ctx->image_id);
          spu_halt(ctx);
-@@ -3252,7 +2868,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3252,7 +2911,7 @@ void spu_indirect_branch(spu_context* ctx)
        static int _bt0[BT0_MAX_IMG];
        unsigned img = (ctx->image_id >= 0 && ctx->image_id < BT0_MAX_IMG)
                       ? (unsigned)ctx->image_id : 0;
@@ -28836,7 +29032,7 @@ index 623f285b..b3400ffd 100644
          fprintf(stderr, "[SPU] BRANCH-TO-0 unresolved pc=0x%05X image=%d lr=0x%05X\n",
                  ctx->pc, ctx->image_id, ctx->gpr[0]._u32[0] & SPU_LS_MASK); }
      /* One-shot: the FMOD null-handler DSP node carries a PPU descriptor EA at
-@@ -3276,7 +2892,7 @@ void spu_indirect_branch(spu_context* ctx)
+@@ -3276,7 +2935,7 @@ void spu_indirect_branch(spu_context* ctx)
          const char* p = getenv("SPU_MISS_DUMP_PCMIN"); s_pcmin = p ? (uint32_t)strtoul(p,0,0) : 0; }
        static int _n=0;
        uint32_t misspc = ctx->pc & SPU_LS_MASK;
@@ -28845,7 +29041,7 @@ index 623f285b..b3400ffd 100644
          fprintf(stderr, "[SPU] branch-to-0 lr=0x%05X r1=0x%05X\n",
                  ctx->gpr[0]._u32[0] & SPU_LS_MASK, ctx->gpr[1]._u32[0] & SPU_LS_MASK);
  #ifdef _WIN32
-@@ -3414,4 +3030,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
+@@ -3414,4 +3073,4 @@ void spu_trace_rt(spu_context* ctx, uint32_t rt)
  
  #ifdef __cplusplus
  }
@@ -31136,10 +31332,10 @@ index b68b18e8..e4ecffce 100644
                        spu->image_id, value, spu->mfc_tag_mask, mfc->tag_completed,
                        spu->mfc_tag_status,
 diff --git a/runtime/spu/spu_drain.c b/runtime/spu/spu_drain.c
-index 077a1b91..f2582a5c 100644
+index 077a1b91..0b0cbed0 100644
 --- a/runtime/spu/spu_drain.c
 +++ b/runtime/spu/spu_drain.c
-@@ -6,17 +6,15 @@
+@@ -6,17 +6,21 @@
   * functions (not macros) means the SPU_DRAIN/SPU_RET call sites are already in
   * place -- later milestones only replace the bodies. */
  #include "spu_context.h"
@@ -31151,6 +31347,12 @@ index 077a1b91..f2582a5c 100644
 -#if defined(_WIN32)
 -#define SPU_SETJMP(env) setjmp(env)
 -#define SPU_LONGJMP(env, v) longjmp(env, v)
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++extern void spu_trace_wws_job(const spu_context* ctx, int returned, void (*resolved)(spu_context*));
++#endif
 +/* BSD setjmp/longjmp save and restore the signal mask: a sigprocmask system
 + * call on every SPU halt and cross-function branch. Nothing here changes it. */
 +#if defined(__APPLE__)
@@ -31164,7 +31366,7 @@ index 077a1b91..f2582a5c 100644
  #endif
  
  /* See spu_context.h `irq_frame`. */
-@@ -28,7 +26,9 @@ typedef struct spu_irq_frame {
+@@ -28,7 +32,9 @@ typedef struct spu_irq_frame {
  } spu_irq_frame;
  
  /* Pending cross-function transfer target for this host thread's SPU context. */
@@ -31174,7 +31376,7 @@ index 077a1b91..f2582a5c 100644
  SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
  SPU_THREAD_LOCAL unsigned g_spu_pch_n;
  
-@@ -47,7 +47,6 @@ void* volatile    g_pm_flow_ctx = 0;
+@@ -47,7 +53,6 @@ void* volatile    g_pm_flow_ctx = 0;
  
  #include <stdlib.h>
  #include <stdio.h>
@@ -31182,7 +31384,7 @@ index 077a1b91..f2582a5c 100644
  
  /* Sync-model ring-drain: the wwsjob PM's job ring drains only when jobs mark
   * their record's "done" bit (0x8000 in the record's first halfword @LS 0xDF0).
-@@ -60,111 +59,62 @@ void* volatile    g_pm_flow_ctx = 0;
+@@ -60,111 +65,62 @@ void* volatile    g_pm_flow_ctx = 0;
  extern void spu_halt(spu_context*);
  /* Last 32 drain steps on this host thread (pc), for post-mortems of a run that
   * ended where it should not have (spurs_policy.c, [pm-end]). */
@@ -31191,23 +31393,6 @@ index 077a1b91..f2582a5c 100644
 -typedef struct spu_recent_history { uint32_t pc[32]; uint32_t n; } spu_recent_history;
 -static _Thread_local spu_recent_history t_recent;
 -unsigned spu_recent_pcs(uint32_t* out, unsigned max)
--{
--    unsigned n = t_recent.n < 32 ? t_recent.n : 32, k = n < max ? n : max;
--    for (unsigned i = 0; i < k; i++) out[i] = t_recent.pc[(t_recent.n - k + i) & 31];
--    return k;
--}
--
--#if defined(_MSC_VER)
--#define SPU_DRAIN_COLD __declspec(noinline)
--#define SPU_DRAIN_INLINE static __forceinline
--#else
--#define SPU_DRAIN_COLD __attribute__((noinline, cold))
--#define SPU_DRAIN_INLINE static inline __attribute__((always_inline))
--#endif
--static SPU_DRAIN_COLD void spu_task_launch_slow(spu_context* ctx);
--
--/* Any of the step diagnostics below armed by the environment. */
--static int spu_task_launch_diagnostics(void)
 +/* The release fast path omits the diagnostic flight recorder. Explicit
 + * tracing or SPU_FAST_DISPATCH=0 retains the original hook in full. */
 +static int s_fast_dispatch = -1;
@@ -31216,11 +31401,9 @@ index 077a1b91..f2582a5c 100644
 +int g_spu_hop_fast;
 +static int spu_fast_dispatch_init(void)
  {
--    static int s_on = -1;
--    if (s_on < 0)
--        s_on = getenv("SPU_NO_LS0_END") || getenv("SPU_EXITTRACE") ||
--               getenv("SPU_STEPTRACE") || getenv("SPU_JOBDRAIN");
--    return s_on;
+-    unsigned n = t_recent.n < 32 ? t_recent.n : 32, k = n < max ? n : max;
+-    for (unsigned i = 0; i < k; i++) out[i] = t_recent.pc[(t_recent.n - k + i) & 31];
+-    return k;
 +    __atomic_store_n(&g_spu_hop_fast, 0, __ATOMIC_RELAXED);
 +    const char* e = getenv("SPU_FAST_DISPATCH");
 +    int fast = e && e[0] == '1';
@@ -31233,6 +31416,25 @@ index 077a1b91..f2582a5c 100644
 +    __atomic_store_n(&s_fast_dispatch, fast, __ATOMIC_RELAXED);
 +    return fast;
  }
+-
+-#if defined(_MSC_VER)
+-#define SPU_DRAIN_COLD __declspec(noinline)
+-#define SPU_DRAIN_INLINE static __forceinline
+-#else
+-#define SPU_DRAIN_COLD __attribute__((noinline, cold))
+-#define SPU_DRAIN_INLINE static inline __attribute__((always_inline))
+-#endif
+-static SPU_DRAIN_COLD void spu_task_launch_slow(spu_context* ctx);
+-
+-/* Any of the step diagnostics below armed by the environment. */
+-static int spu_task_launch_diagnostics(void)
+-{
+-    static int s_on = -1;
+-    if (s_on < 0)
+-        s_on = getenv("SPU_NO_LS0_END") || getenv("SPU_EXITTRACE") ||
+-               getenv("SPU_STEPTRACE") || getenv("SPU_JOBDRAIN");
+-    return s_on;
+-}
 -
 -/* A drain may resolve the history TLS address once for its owning frame.
 - * Keep checkpoint order: stack reset can unwind before steps increment, and
@@ -31343,7 +31545,7 @@ index 077a1b91..f2582a5c 100644
      /* A SPURS job returning to LS 0 is finished -- its crt tail-jumps to the
       * resident job manager, and with the job loaded at 0 that lands on its own
       * entry. Planting a return address in r0 catches the jobs that get there
-@@ -186,7 +136,10 @@ static void spu_task_launch_slow(spu_context* ctx)
+@@ -186,7 +142,10 @@ static void spu_task_launch_slow(spu_context* ctx)
  
      if (!s_no_ls0 && ctx->steps++ && (ctx->pc & SPU_LS_MASK) == 0 &&
          !ctx->policy_mode && ctx->image_id > 0) {
@@ -31355,7 +31557,7 @@ index 077a1b91..f2582a5c 100644
          if (s_et >= 0 && ctx->image_id == s_et) {
              fprintf(stderr, "[spu-exit] img=%d last PCs:", ctx->image_id);
              for (int i = 32; i >= 1; i--)
-@@ -209,7 +162,7 @@ static void spu_task_launch_slow(spu_context* ctx)
+@@ -209,7 +168,7 @@ static void spu_task_launch_slow(spu_context* ctx)
            if (s_from >= 0 && !s_armed &&
                ((uint32_t)ctx->pc & SPU_LS_MASK) == (uint32_t)s_from) s_armed = 1;
            static int n = 0;
@@ -31364,7 +31566,7 @@ index 077a1b91..f2582a5c 100644
                fprintf(stderr, "[step] pc=0x%05X r1=0x%05X r2=0x%08X r3=0x%08X r4=0x%08X\n",
                        (uint32_t)ctx->pc & SPU_LS_MASK, ctx->gpr[1]._u32[0],
                        ctx->gpr[2]._u32[0], ctx->gpr[3]._u32[0], ctx->gpr[4]._u32[0]);
-@@ -245,10 +198,34 @@ static void spu_task_launch_slow(spu_context* ctx)
+@@ -245,10 +204,34 @@ static void spu_task_launch_slow(spu_context* ctx)
          marked++;
      }
      static int _n = 0;
@@ -31400,7 +31602,7 @@ index 077a1b91..f2582a5c 100644
  /* Restore the active image after a lifted call bracket. The brsl/bisl emission
   * saves image_id in a call-site local and hands it back here so an image
   * adopted inside the callee cannot leak into the caller's continuation. A
-@@ -355,10 +332,10 @@ int spu_irq_regs_maybe_restore(spu_context* ctx)
+@@ -355,10 +338,10 @@ int spu_irq_regs_maybe_restore(spu_context* ctx)
                  if (f && ctx->host_depth > f->depth) {
                      { static int s_it = -1; if (s_it < 0) s_it = getenv("SPU_IRQTRACE") ? 1 : 0;
                        static int _n = 0;
@@ -31413,7 +31615,7 @@ index 077a1b91..f2582a5c 100644
                  }
                  if (!f && ctx->host_depth > 0) {
                      /* Taken by the top-level driver loop (depth 0), which
-@@ -366,7 +343,7 @@ int spu_irq_regs_maybe_restore(spu_context* ctx)
+@@ -366,7 +349,7 @@ int spu_irq_regs_maybe_restore(spu_context* ctx)
                       * srr0 with the host stack empty, which is that frame. */
                      { static int s_it = -1; if (s_it < 0) s_it = getenv("SPU_IRQTRACE") ? 1 : 0;
                        static int _n = 0;
@@ -31422,7 +31624,7 @@ index 077a1b91..f2582a5c 100644
                            fprintf(stderr, "[irq] IRET at depth %u unwinds to the driver (srr0=0x%05X)\n",
                                    ctx->host_depth, ctx->pc & SPU_LS_MASK); }
                      extern void spu_restart_dispatch(spu_context*);
-@@ -380,43 +357,6 @@ int spu_irq_regs_maybe_restore(spu_context* ctx)
+@@ -380,43 +363,6 @@ int spu_irq_regs_maybe_restore(spu_context* ctx)
      return 0;
  }
  
@@ -31466,7 +31668,7 @@ index 077a1b91..f2582a5c 100644
  void (*spu_take_interrupt(spu_context* ctx,
                            void (*tf)(spu_context*)))(spu_context*)
  {
-@@ -436,7 +376,7 @@ void (*spu_take_interrupt(spu_context* ctx,
+@@ -436,7 +382,7 @@ void (*spu_take_interrupt(spu_context* ctx,
          target = (((w >> 7) & 0xFFFF) << 2) & SPU_LS_MASK;
      } else {
          static int _w = 0;
@@ -31475,7 +31677,7 @@ index 077a1b91..f2582a5c 100644
              fprintf(stderr, "[spu-int] pending (st=0x%X mask=0x%X) but LS0 word "
                      "0x%08X is no branch -- not taken\n",
                      ctx->event_status, ctx->event_mask, w);
-@@ -446,13 +386,13 @@ void (*spu_take_interrupt(spu_context* ctx,
+@@ -446,13 +392,13 @@ void (*spu_take_interrupt(spu_context* ctx,
      ctx->int_enable = 0;
      spu_irq_regs_save(ctx);          /* hardware contract: handler preserves regs */
      { static int s_it = -1; if (s_it < 0) s_it = getenv("SPU_IRQTRACE") ? 1 : 0;
@@ -31491,7 +31693,7 @@ index 077a1b91..f2582a5c 100644
            /* WWS Load->Run diagnosis: the job-manager interrupt handler advances
             * g_WwsJob_loadJobState kReadCommands(1)->kExecuteCommands(2) only if
             * (a) the ch25 stall mask has tag 0 (kLoadJob_readCommands) AND
-@@ -469,41 +409,50 @@ void (*spu_take_interrupt(spu_context* ctx,
+@@ -469,41 +415,50 @@ void (*spu_take_interrupt(spu_context* ctx,
      return spu_indirect_branch;
  }
  
@@ -31562,7 +31764,7 @@ index 077a1b91..f2582a5c 100644
          fprintf(stderr, "\n");
          fflush(stderr);
      }
-@@ -536,67 +485,54 @@ int spu_tailret_enabled(void)
+@@ -536,67 +491,58 @@ int spu_tailret_enabled(void)
   * reaches return_pc; only a pc with no lifted code behind it is unwound. */
  typedef void (*spu_drain_fn)(spu_context*);
  extern spu_drain_fn spu_lookup(uint32_t addr, int image_id);
@@ -31612,6 +31814,10 @@ index 077a1b91..f2582a5c 100644
                  (ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK)) {
 -                *tramp = 0;
 +                *tr = 0;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++                if (return_pc == 0x30A8 && ctx->policy_mode && ctx->image_id == 900)
++                    spu_trace_wws_job(ctx, 1, NULL);
++#endif
                  SPU_DRAIN_POP_IRQ();
                  return;
              }
@@ -31653,7 +31859,16 @@ index 077a1b91..f2582a5c 100644
                          SPU_DRAIN_POP_IRQ();
                      }
                      continue;
-@@ -610,16 +546,24 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
+@@ -605,21 +551,33 @@ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
+             fn(ctx);
+         }
+         if ((ctx->pc & SPU_LS_MASK) == (return_pc & SPU_LS_MASK)) {
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++            if (return_pc == 0x30A8 && ctx->policy_mode && ctx->image_id == 900)
++                spu_trace_wws_job(ctx, 1, NULL);
++#endif
+             SPU_DRAIN_POP_IRQ();
+             return;
          }
          {
              uint32_t pc = ctx->pc & SPU_LS_MASK;
@@ -39003,13 +39218,96 @@ index 8d338f31..6240081d 100644
  void ps3_ww_report_inline(uint32_t,uint64_t,int) {}
  uint32_t vm_read32(uint64_t a) { uint32_t x;std::memcpy(&x,vm_base+a,4);return __builtin_bswap32(x); }
 diff --git a/tests/test_spurs_scheduler.c b/tests/test_spurs_scheduler.c
-index b1a4dc2c..ea6213ba 100644
+index b1a4dc2c..ced7bbc2 100644
 --- a/tests/test_spurs_scheduler.c
 +++ b/tests/test_spurs_scheduler.c
-@@ -149,6 +149,25 @@ static void register_pm(unsigned ea,unsigned byte,spu_lifted_entry_fn fn,int ima
+@@ -17,6 +17,10 @@ uint32_t g_spu_image_src_ea,g_spu_image_ls_start,g_spu_image_span;
+ unsigned long long ps3_ms_now(void) { LARGE_INTEGER n,f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return n.QuadPart*1000/f.QuadPart; }
+ void ppu_resv_break_store(uint64_t ea) {(void)ea;}
+ void ps3_ww_report_inline(uint32_t a,uint64_t v,int w){(void)a;(void)v;(void)w;}
++/* The fixture has neither a renderer nor a port diagnostics directory. */
++void ps3_gpu_spu_store(uint32_t ea,void* dst,const void* src,uint32_t size)
++{ (void)ea;memcpy(dst,src,size); }
++const char* motorstorm_job_chain_dir(void) { return NULL; }
+ /* A commit to a registered taskset's first line starts its pending tasks,
+  * which keeps spu_async_run's task start in the link. This fixture makes
+  * no taskset, so none of these is called. */
+@@ -124,12 +128,6 @@ static void* error_direct(void* arg)
+     direct_rc[id]=spu_run_policy_module(id?exit_policy:error_policy,79,vm_base+0x9400,16,id+1,3,0x11000+id*0x1000,0);
+     return NULL;
+ }
+-static atomic_uint snr_seen[2];
+-static void snr_policy(spu_context* c)
+-{
+-    atomic_store(&snr_seen[0],c->ch_sig_notify[0].count);atomic_store(&snr_seen[1],c->ch_sig_notify[1].count);
+-    finish(c);
+-}
+ static atomic_uint incarnation_runs,eligible_lane;
+ static void incarnation_policy(spu_context* c)
+ {
+@@ -146,9 +144,84 @@ static void register_pm(unsigned ea,unsigned byte,spu_lifted_entry_fn fn,int ima
+     memset(vm_base+ea,byte,16);
+     spu_workload_register_img(spu_workload_fingerprint(vm_base+ea,16),fn,image,"manufactured scheduler fixture");
+ }
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++void spu_begin_image(int image_id);
++void spu_register_function(uint32_t addr, void (*fn)(spu_context*));
++static void traced_overlay(spu_context* c) { c->pc = c->gpr[0]._u32[0]; }
++
++static void test_wws_overlay_trace(void)
++{
++    spu_context* c = malloc(sizeof(*c));assert(c);
++    spu_context_init(c,2);
++    c->policy_mode = 1;
++    c->image_id = 900;
++    c->resident_ovl = 205;
++    c->pc = 0x4230;
++    c->gpr[0]._u32[0] = 0x30A8;
++    spu_ls_write32(c,0x1C4,0x1000);
++    spu_ls_write32(c,0x1C8,2);
++    spu_ls_write32(c,0x1430,0x8000);
++    spu_ls_write32(c,0x1438,7);
++    spu_begin_image(205);spu_register_function(0x4230,traced_overlay);spu_begin_image(0);
++
++    ps3_ft_rec entries[2] = {0};
++    g_ps3_ft = (ps3_ft_state){.on=2,.cap=2,.end=UINT64_MAX,.buf=entries};
++    spu_indirect_branch(c);
++    spu_drain_call(c,0x30A8);
++    assert(g_ps3_ft.n==2 && entries[0].kind==44 && entries[1].kind==44);
++    assert(entries[0].who==0x1002 && entries[0].a==0x8000 && entries[0].b==((205u<<16)|7));
++    assert(entries[1].who==0x1002 && entries[1].a==0x8000 && entries[1].b==0x80000007u);
++    g_ps3_ft = (ps3_ft_state){0};
++    free(c);
++    puts("SPURS trace reports the resolved overlay and matching return PASS");
++}
++#endif
++
  int main(void)
  {
      vm_base=calloc(1,ppu_vm_size);assert(vm_base);
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    if (ps3_ft_wws_enabled()) test_wws_overlay_trace();
++    const char* targeted = getenv("SPURS_TARGETED_WAKE");
++    if (targeted && atoi(targeted)) {
++        assert(cellSpursInitialize((CellSpurs*)0x1000,1,0,0,0)==0);
++        struct SpursInst* si = spurs_inst_find(0x1000);
++        spurs_inst_lock(si);
++        struct SpursPmSlot* slot = &si->slots[0];
++        slot->fn = fast_policy;
++        slot->image_id = 79;
++        slot->pm = vm_base + 0x9200;
++        slot->pm_size = 16;
++        slot->ea = si->ea;
++        si->active[0] = 1;
++        __atomic_store_n(&slot->busy, 1, __ATOMIC_RELEASE);
++        spurs_slot_signal(slot);
++        wait_for(&fast_visits,1,"targeted handoff while the instance lock is held");
++        spurs_inst_unlock(si);
++        finalize(0x1000);
++        assert(atomic_exchange(&fast_visits,0)==1);
++        puts("SPURS targeted handoff starts policy without the instance lock PASS");
++    }
++#endif
 +    /* Exercise the actual context adapter: the ninth argument is the low
 +     * word of the BE stack doubleword, not r10 and not the high stack word. */
 +    ppu_context abi={0};
@@ -39032,7 +39330,16 @@ index b1a4dc2c..ea6213ba 100644
      register_pm(0x9000,0x11,consumer,77);register_pm(0x9100,0x22,producer,78);
      assert((u32)cellSpursInitialize((CellSpurs*)0x1000,7,0,0,0)==CELL_SPURS_CORE_ERROR_INVAL);
      assert(cellSpursInitialize((CellSpurs*)0x1000,2,0,0,0)==0);
-@@ -190,7 +209,9 @@ int main(void)
+@@ -178,7 +251,7 @@ int main(void)
+     }
+     for(unsigned i=0;i<3;i++)wait_for(&held[i],1,"configured capacity");
+     Sleep(20);assert(atomic_load(&peak_count)==3 && atomic_load(&lane_mask)==7);
+-    assert((u32)cellSpursRemoveWorkload((CellSpurs*)0x1000,0)==CELL_SPURS_POLICY_MODULE_ERROR_BUSY);
++    assert((u32)cellSpursRemoveWorkload((CellSpurs*)0x1000,0)==CELL_SPURS_CORE_ERROR_BUSY);
+     assert(cellSpursSetMaxContention((CellSpurs*)0x1000,0,0)==0);
+     assert(vm_read8(0x1000+SPURS_WKL_MAXCONT)==0);
+     assert(!atomic_load(&held[3]));
+@@ -190,7 +263,9 @@ int main(void)
      atomic_store(&gate,0);atomic_store(&held[0],0);atomic_store(&done[0],0);
      atomic_store(&peak_count,0);atomic_store(&lane_mask,0);
      assert(cellSpursInitialize((CellSpurs*)0x1000,3,0,0,0)==0);
@@ -39043,6 +39350,36 @@ index b1a4dc2c..ea6213ba 100644
      wait_for(&held[0],2,"maxContention two");Sleep(20);
      assert(atomic_load(&held[0])==2 && atomic_load(&peak_count)==2);
      assert(vm_read8(0x1000+SPURS_WKL_CURCONT)==2);
+@@ -206,7 +281,7 @@ int main(void)
+         wait_for(&incarnation_runs,incarnation+1,"same policy/data workload incarnation");
+         for(unsigned i=0;;i++) {
+             s32 rc=cellSpursRemoveWorkload((CellSpurs*)0x1000,0);
+-            if(!rc)break;assert((u32)rc==CELL_SPURS_POLICY_MODULE_ERROR_BUSY && i<3000);Sleep(1);
++            if(!rc)break;assert((u32)rc==CELL_SPURS_CORE_ERROR_BUSY && i<3000);Sleep(1);
+         }
+     }
+     finalize(0x1000);puts("SPURS removal retires resident LS even with unchanged policy/data PASS");
+@@ -270,17 +345,8 @@ int main(void)
+     spurs_policy_release_instance(0x11000);spurs_policy_release_instance(0x12000);
+     puts("SPURS same workload/lane across instances retains separate LS and TLS exit classification PASS");
+ 
+-    /* A signal posted before the instance has a context goes to its first context, and only that instance's: the one
+-     * still waiting when the instance is released must not reach whatever instance reuses the address. */
+-    assert(spurs_policy_post_snr(0x11000,0,1,0x55)==0);
+-    assert(spu_run_policy_module(snr_policy,79,vm_base+0x9400,16,1,3,0x11000,0)==0);
+-    assert(atomic_load(&snr_seen[1])==1 && atomic_load(&snr_seen[0])==0);
+-    spurs_policy_release_instance(0x11000);
+-    assert(spurs_policy_post_snr(0x11000,0,0,0x34)==0);
+-    spurs_policy_release_instance(0x11000);
+-    assert(spu_run_policy_module(snr_policy,79,vm_base+0x9400,16,1,3,0x11000,0)==0);
+-    assert(atomic_load(&snr_seen[0])==0 && atomic_load(&snr_seen[1])==0);
+-    spurs_policy_release_instance(0x11000);
+-    puts("SPURS signal waiting for a context does not survive its instance PASS");
++    /* This runtime leaves SPURS thread-ID SNR delivery to the existing
++     * fallback and has no pre-context SPURS signal queue. */
++    assert(cellSpurs_post_snr(0x11000,1,0x55)==-1);
+     free(vm_base);return 0;
+ }
 diff --git a/tests/test_sysmodule_unload_module_ex.cpp b/tests/test_sysmodule_unload_module_ex.cpp
 index c2546882..c7b0bc2f 100644
 --- a/tests/test_sysmodule_unload_module_ex.cpp
