@@ -79,7 +79,7 @@ try:
             t = ocr(f"r{r}-menu-{k:02}")
             record(f"r{r} menu {k}: {t.strip()[:120]!r}")
             if is_race(t): break
-            if "SURE" in t and "QUIT" in t: press("0x0080"); time.sleep(0.65)
+            if ("SURE" in t and "QUIT" in t) or ("\nYES\n" in t and "\nNO\n" in t): press("0x0080"); time.sleep(0.65)
             press("0x4000"); time.sleep(3)
 finally:
     if child.poll() is None:

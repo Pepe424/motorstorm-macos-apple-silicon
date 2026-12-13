@@ -45,8 +45,12 @@ if [ -n "${MOTORSTORM_FRAME_VBLANKS:-}" ]; then
 fi
 # Serve the per-frame auto-exposure readback from the previous frame instead of draining the GPU.
 export RSX_ENGINE_ASYNC_READBACK="${RSX_ENGINE_ASYNC_READBACK:-1}"
-# Also the 2048x2048 surface the game reads row by row (likely the terrain/rut map).
-export RSX_ENGINE_ASYNC_READBACK_SIZES="${RSX_ENGINE_ASYNC_READBACK_SIZES:-2048x2048}"
+# Also the 2048x2048 surface and the 4096x4096 track-deformation (rut) map the
+# game reads row by row; the 4096 map's written area is pushed at present (B15).
+export RSX_ENGINE_ASYNC_READBACK_SIZES="${RSX_ENGINE_ASYNC_READBACK_SIZES:-2048x2048,4096x4096}"
+# B15 (#80): keep the draws that update the rut map (they sample the map they
+# write). Needs the 4096x4096 async size above; =0 restores dropping them.
+export RSX_B8_SURFACE_FEEDBACK="${RSX_B8_SURFACE_FEEDBACK:-1}"
 # Runtime options validated on iOS (port/ios/runtime-options.json). CELL_SYNC_MUTEX_SPIN:
 # Havok's job-queue lock is contended by both Havok threads; spinning instead of
 # parking cut the physics wait from ~8 to ~4 ms per frame (race start 29 -> 39 FPS).
