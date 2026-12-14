@@ -40,7 +40,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 ## Goal
 
 MotorStorm (PS3), statically recompiled to macOS on Apple Silicon (dev Mac:
-M1 Max, macOS 15 / Darwin 24.6; the user is willing to upgrade to macOS 26):
+M1 Max, macOS 27.2.1 / Darwin 27.2.0, Xcode 27.2):
 
 - Stable 60+ FPS at a 4K render with all GPU settings on; then 120 FPS.
 - Game speed and logic must stay correct at any frame rate.
@@ -64,7 +64,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binaries | `build/game/MotorStormRecomp` = signed copy of `build/b8pgo` (2026-12-12, runtime `4a4978a3`: GPU compression + SPU glue + R8 rut publish + SPURS handoff + 4.11 reuse + FIFO + rut push recovery + B19 + B15 rut map on + B16 upstream fixes + B12 sky dither + B10 surface eviction + B8 fixes + #48 WIP, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-b10-MotorStormRecomp`, `pre-b8-MotorStormRecomp`. |
+| Current binaries | `build/game/MotorStormRecomp` = signed copy of `build/macos27-pgo` (2026-12-14, Xcode 27.2, runtime `4a4978a3`: GPU compression + SPU glue + R8 rut publish + SPURS handoff + 4.11 reuse + FIFO + rut push recovery + B19 + B15 rut map on + B16 upstream fixes + B12 sky dither + B10 surface eviction + B8 fixes + #48 WIP, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-macos27-4a4978a3-MotorStormRecomp` (macOS 15 build), `pre-b10-MotorStormRecomp`, `pre-b8-MotorStormRecomp`. |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -99,13 +99,14 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 ./tools/play-1080p60.command
 ```
 
-The installed binary is `build/game/MotorStormRecomp` (PGO
-profile `~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata`,
-trained on a CPU-bound 720p race; includes the native copy, NEON vperm and
-the GroundRush Detail Distance option). SHA-256:
-`652126daf7128857aea4fdc1e5bbf672a8fe9dcbf930ab5f445909c5796c84cf`.
-The previous build is backed up in
-`~/Developer/motorstorm-work/b2-probe/pre-b2-MotorStormRecomp`.
+The installed binary is `build/game/MotorStormRecomp` (rebuilt 2026-12-14 on
+macOS 27.2.1 / Xcode 27.2 with PGO profile
+`~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata`,
+trained on a CPU-bound 720p race). SHA-256:
+`0d19e9d05eed668e0bd7c66fd99e0bea839508d0d20532ce1c24b50afd24f2b1`.
+The pre-macOS 27 build is backed up in
+`~/Developer/motorstorm-work/backups/pre-macos27-4a4978a3-MotorStormRecomp`
+(earlier backup in `~/Developer/motorstorm-work/b2-probe/pre-b2-MotorStormRecomp`).
 
 ## Benchmarks (tools/perf)
 
@@ -140,8 +141,13 @@ The previous build is backed up in
 | 4K max, Unlimited, PGO | 56.4 | GPU 96-97% busy |
 | 720p, Unlimited, `bench.sh cpu` (2026-12-09 evening build) | 78.4 (79.2 / 77.6) | CPU: main thread |
 | 720p, Unlimited, `bench.sh cpu` (2026-12-12, runtime 70a2906b) | 86.0 (86.4 / 85.6); pre-B10 84.1; 5b297bb6 75.6 | CPU: render thread |
-| 4K max, Unlimited, `bench.sh 4k` (after 2.9/2.10) | 63.9 (63.7 / 64.0) | GPU 94-99% busy |
+| 720p, Unlimited, `bench.sh cpu` (2026-12-13, runtime 4a4978a3, macOS 15) | 87.2 (87.11 / 87.27) | CPU: render thread |
+| 720p, Unlimited, `bench.sh cpu` (2026-12-14, runtime 4a4978a3, macOS 27.2.1, `mediaanalysisd` load) | 86.5 (92.45 / 80.60, one 46.05 hitch); pre-macOS 27 bin 90.33 | CPU: render thread |
+| 4K max, Unlimited, `bench.sh 4k` (after 2.9/2.10, macOS 15) | 63.9 (63.7 / 64.0) | GPU 94-99% busy |
+| 4K max, Unlimited, `bench.sh 4k` (2026-12-14, runtime 4a4978a3, macOS 27.2.1) | 66.1 (66.50 / 65.67); pre-macOS 27 bin 66.56 | GPU 91-100% busy |
 | 4K output, MetalFX Spatial 67% (`PS3_UPSCALER=spatial:0.67`) | 75.8 / 71.3 | GPU 97-98% busy |
+
+Capabilities on macOS 27.2.1 (`[RSX metal] capabilities`): `MetalFX spatial=1 temporal=1, frame interpolation=1, 10-bit output=1, LOD bias=1` (`LOD bias` and `frame interpolation` newly enabled vs macOS 15).
 
 B2 production A/B on The Grizzly ran minimized, muted and Unlimited, with
 two 18-sample runs per preset. FPS is the mean of both runs, with each run

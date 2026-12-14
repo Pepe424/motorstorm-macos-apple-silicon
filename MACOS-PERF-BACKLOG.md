@@ -349,3 +349,25 @@ Options: (a) camera-only motion + MetalFX Temporal with a reactive mask
 address + pipeline + draw index) and a motion output added to the scene
 shaders (MRT or a second pass) - correct but large; (c) stay with Spatial and
 spend the effort on 2.7 / B5 image quality.
+
+## macOS 27.2.1 / Xcode 27.2 upgrade benchmark (2026-12-14)
+
+- **Environment:** `macOS 27.2.1` (`26B131`, `Darwin 27.2.0`, M1 Max `T6000`), `Xcode 27.2` (`27B52`), `Apple clang version 21.0.0 (clang-2100.4.1.1)` (`arm64-apple-darwin27.2.0`), AC Power. Offline `xcrun -sdk macosx metal` reports missing `MetalToolchain` (runtime MSL compilation unaffected).
+- **Build:** `BUILD_DIR=build/macos27-pgo PGO_PROFILE=~/Developer/motorstorm-work/profiles/2026-12-09-cpu720-race.profdata sh tools/build_macos_1080p60.sh`, ad-hoc signed, installed as `build/game/MotorStormRecomp` (SHA-256 `0d19e9d05eed668e0bd7c66fd99e0bea839508d0d20532ce1c24b50afd24f2b1`). Pre-macOS 27 binary backed up at `~/Developer/motorstorm-work/backups/pre-macos27-4a4978a3-MotorStormRecomp` (`77cbdc0c47c0c0778892ab2cf39287fbd888a4462c5a15958b037382c800a3d6`).
+- **Compiler notes:** `rsx_metal_backend.m` compiled cleanly (`sd.lodBias` now enabled by SDK version check); new warning at `rsx_metal_backend.m:6535`: `reactiveTextureUsage` deprecated in macOS 27.0 (`reactiveMaskTextureUsage`).
+- **Metal capabilities (`[RSX metal] capabilities (macOS 27.2)`):** `MetalFX spatial=1 temporal=1, frame interpolation=1, 10-bit output=1, LOD bias=1` (`frame interpolation` and `LOD bias` newly active vs macOS 15).
+- **Unit tests:** `tools/test_runtime.sh` (`test_rsx_draw_engine`, `test_fp_cached_size`, `test_surface_seed`), `tools/test_macos_display_layout.sh`, and `tools/test_metal_depth_ms_resolve.sh` all passed.
+- **Load caveat:** Post-upgrade `mediaanalysisd` (~294-340% CPU) and Spotlight daemons were active; `uptime` 1-min load before batches: A `12.32`, B `58.40` (immediately after Batch A), C `48.77` (immediately after Batch B). All runs interleaved (`tools/perf/bench.sh`, 1280x720 minimized window, `PS3_MUTE=1`, `PS3_VSYNC=0`, `MOTORSTORM_VBLANK_HZ=240`, `--start-after 140`, 18 samples).
+
+| Run | Binary | Mode | Race clock | Mean FPS | Min / Max 1s | GPU busy (last 18) | Notes |
+|---|---|---|---:|---:|---:|---:|---|
+| macOS 15 `b-ab-game` / `b-ab2-game` | pre-upgrade (`4a4978a3`) | `cpu` (720p) | 60.97 / 61.53 s | **87.11 / 87.27** | 75.92 / 95.12 | — | macOS 15 baseline (2026-12-13) |
+| `b-macos27-cpu-1` | Xcode 27.2 rebuild | `cpu` (720p) | 45.73 s | **92.45** | 81.04 / 96.89 | 65–73% | Batch A |
+| `b-macos27-oldbin-cpu` | pre-macOS 27 backup | `cpu` (720p) | 52.06 s | **90.33** | 80.02 / 96.02 | 65–69% | Batch A |
+| `b-macos27-cpu-2` | Xcode 27.2 rebuild | `cpu` (720p) | 61.25 s | **80.60** | 46.05 / 94.73 | 63–72% (`38%` 1 s) | Batch B; 1 s stall at `46.05` (load/wreck) |
+| macOS 15 summary | 2.9/2.10 baseline | `4k` max | ~40 s | **63.9** (`63.7 / 64.0`) | — | 94–99% | macOS 15 `bench.sh 4k` |
+| `b-macos27-4k-1` | Xcode 27.2 rebuild | `4k` max | 59.31 s | **66.50** | 62.09 / 70.96 | 91–100% | Batch B |
+| `b-macos27-oldbin-4k` | pre-macOS 27 backup | `4k` max | 59.90 s | **66.56** | 62.99 / 71.16 | 92–99% | Batch C |
+| `b-macos27-4k-2` | Xcode 27.2 rebuild | `4k` max | 59.69 s | **65.67** | 61.05 / 68.92 | 92–99% | Batch C |
+
+- **Takeaway:** On macOS 27.2.1, 4K max gained ~+2.2 FPS (`66.1` / `66.56` vs `63.9` on macOS 15, +3.4%), matching within noise between the pre-upgrade binary (`66.56`) and Xcode 27.2 rebuild (`66.09` mean). 720p CPU hit `92.45 / 90.33` early-mid race (`45.7–52.1 s`) and `80.60` at `61.25 s` (with a single `46.05` hitch under `mediaanalysisd`/post-batch load); retest when idle if needed for an exact CPU delta.
