@@ -71,7 +71,8 @@ static void test_graphics_quality_options(void)
     assert(fabsf(rsx_metal_resolve_sharpen("0", "0.50", &from_env) - 0.0f) < 1e-5f && from_env == 1);
 
     // Native 2x MSAA
-    assert(rsx_metal_resolve_native_msaa(NULL, NULL, &from_env) == 0 && from_env == 0);
+    assert(rsx_metal_resolve_native_msaa(NULL, NULL, &from_env) == 1 && from_env == 0);
+    assert(rsx_metal_resolve_native_msaa(NULL, "0", &from_env) == 0 && from_env == 0);
     assert(rsx_metal_resolve_native_msaa(NULL, "1", &from_env) == 1 && from_env == 0);
     assert(rsx_metal_resolve_native_msaa("0", "1", &from_env) == 0 && from_env == 1);
     assert(rsx_metal_resolve_native_msaa("1", "0", &from_env) == 1 && from_env == 1);

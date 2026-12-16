@@ -14278,7 +14278,7 @@ index f10654eb..f73be872 100644
  
  /* The clear colour most recently set via NV4097_SET_COLOR_CLEAR_VALUE, in the
 diff --git a/libs/video/rsx_metal_backend.m b/libs/video/rsx_metal_backend.m
-index 5dc2cfdd..b3af9848 100644
+index 5dc2cfdd..1bd380eb 100644
 --- a/libs/video/rsx_metal_backend.m
 +++ b/libs/video/rsx_metal_backend.m
 @@ -47,32 +47,19 @@
@@ -21988,7 +21988,7 @@ index 5dc2cfdd..b3af9848 100644
 +        const char* saved_msaa_cstr = saved_msaa_ns ? [saved_msaa_ns UTF8String] : NULL;
 +        s_msaa_active = rsx_metal_resolve_native_msaa(getenv("RSX_METAL_NATIVE_MSAA"),
 +                                                      saved_msaa_cstr, &s_msaa_from_env);
-+        s_msaa_saved = rsx_metal_parse_bool_opt(saved_msaa_cstr);
++        s_msaa_saved = rsx_metal_resolve_native_msaa(NULL, saved_msaa_cstr, NULL);
 +
 +        NSString* saved_fps_ns = rsx_macos_load_pref_string(kRsxFpsCapKey);
 +        int fps_from_env = 0;
@@ -41355,10 +41355,10 @@ index 00000000..6d6dd175
 +#endif
 diff --git a/libs/video/rsx_metal_display_layout.h b/libs/video/rsx_metal_display_layout.h
 new file mode 100644
-index 00000000..517e5432
+index 00000000..8692df9f
 --- /dev/null
 +++ b/libs/video/rsx_metal_display_layout.h
-@@ -0,0 +1,504 @@
+@@ -0,0 +1,508 @@
 +/* Pure macOS display layout, aspect-fit viewport, and render resolution
 + * preset helpers shared by rsx_metal_backend.m and its unit tests. */
 +#ifndef PS3RECOMP_RSX_METAL_DISPLAY_LAYOUT_H
@@ -41542,6 +41542,10 @@ index 00000000..517e5432
 +        return rsx_metal_parse_bool_opt(env_val);
 +    }
 +    if (out_from_env) *out_from_env = 0;
++    /* Default on: the game's own 2x AA through the GPU's MSAA shades once per
++     * pixel instead of once per packed sample (4K: ~67 vs ~55-65 FPS; user
++     * play-test 2026-12-14: better image, higher FPS). */
++    if (!saved_val || !*saved_val) return 1;
 +    return rsx_metal_parse_bool_opt(saved_val);
 +}
 +
