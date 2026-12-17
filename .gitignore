@@ -16,10 +16,6 @@
 !/research/*-commit.txt
 !/research/input-manifest.json
 !/research/control-*-plan.json
-!/research/resolution-experiment/
-/research/resolution-experiment/*
-!/research/resolution-experiment/test_metal_resolution.m
-!/research/resolution-experiment/backend.patch
 
 # One complete, current source patch; local historical copies stay local.
 /patches/*

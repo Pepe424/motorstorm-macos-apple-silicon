@@ -1,10 +1,20 @@
 # iOS: preserved future platform option
 
-The repository keeps a native iOS build of the same MotorStorm Complete Edition
-port (BCES00006 v03.10) as a documented future option. Active development is
-macOS on protected `main` (see [`README.md`](../README.md)). This page keeps
-every practical iOS, Xcode project, build, touch-control and Duo-layout note so
-the iOS app can be resumed later without rediscovery.
+> **Removed from macOS `main`.** The iOS app sources (`MotorStorm/MotorStorm iOS/`),
+> the `MotorStorm iOS` Xcode target and scheme, `port/ios/`, the iOS tests and
+> the iOS tooling (`tools/build_xcode_runtime.py`, `tools/*ios*`,
+> `tools/test_offline_diagnostics.sh`) were removed to keep this repository
+> focused on macOS. They remain in git history (last present at commit
+> `9d552be`, plus the `ios-*` recovery tags in [`BACKUP.md`](../BACKUP.md)) and
+> upstream in [`nossramo/motorstorm-ps3`](https://github.com/nossramo/motorstorm-ps3).
+> This page and the `#if !TARGET_OS_IPHONE` guards in `port/` preserve iOS as a
+> future option; paths below refer to that history.
+
+A native iOS build of the same MotorStorm Complete Edition port (BCES00006
+v03.10) is a documented future option. Active development is macOS on protected
+`main` (see [`README.md`](../README.md)). This page keeps every practical iOS,
+Xcode project, build, touch-control and Duo-layout note so the iOS app can be
+resumed later without rediscovery.
 
 The repository does not contain the game, firmware, saves or generated game
 code. Supply your own copy (see [`README.md`](../README.md#game-you-need)).
@@ -13,8 +23,8 @@ code. Supply your own copy (see [`README.md`](../README.md#game-you-need)).
 
 - macOS and iOS do not share an engine build, generated sources, build caches
   or target-specific launch/Xcode settings.
-- The Xcode project `MotorStorm/MotorStorm.xcodeproj` has two targets:
-  **MotorStorm** (macOS) and **MotorStorm iOS**.
+- The Xcode project `MotorStorm/MotorStorm.xcodeproj` now has only the
+  **MotorStorm** (macOS) target; the **MotorStorm iOS** target is in history.
 - The Xcode macOS target builds an independent snapshot of the revision pinned
   in `port/macos-baseline.json` via `tools/build_macos_runtime.py`
   (`build/macos-stable/`, local only). The iOS target builds the working tree.

@@ -137,9 +137,9 @@ def main():
             run('sh', 'tools/build_port.sh', cwd=SOURCE, env=env)
             return
         if env.get('PLATFORM_NAME') != 'macosx':
-            raise RuntimeError('This build phase is for macOS only; iOS uses build_xcode_runtime.py')
-        # Use the original builder too, so flags and library selection cannot
-        # silently inherit changes made to the iOS build helper.
+            raise RuntimeError('This build phase is for macOS only')
+        # Use the pinned snapshot's original builder, so flags and library
+        # selection cannot silently inherit working-tree changes.
         run(sys.executable, 'tools/build_xcode_runtime.py', cwd=SOURCE, env=env)
         response = SOURCE / 'build/game/xcode-link.rsp'
         (CACHE / 'xcode-link.rsp').write_bytes(response.read_bytes())

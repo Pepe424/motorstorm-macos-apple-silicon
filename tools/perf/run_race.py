@@ -18,7 +18,7 @@ if not OCR.exists():
     OCR.parent.mkdir(exist_ok=True)
     subprocess.run(['swiftc', '-O', str(ROOT / 'tools/ocr_frame.swift'), '-o', str(OCR)], check=True)
 
-# Menu script mirrors .codex-hud-capture.py (selects Bike + The Grizzly).
+# Menu script selects Bike + The Grizzly.
 MENU_SCRIPT = (
     '18:0x4000,26:0x4000,35:0x4000,45:0x4000,49:0x4000,'
     '53:0x4000,57:0x20,61:0x20,65:0x4000,80:0x4000,100:0x4000'
