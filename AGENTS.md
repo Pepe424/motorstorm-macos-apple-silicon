@@ -85,10 +85,10 @@ One repo, fixed paths, so every agent works in the same space.
 - Remotes: `fork` = `github.com/Pepe424/motorstorm-macos-apple-silicon`
   (the user's public fork; `macos/dev` tracks `fork/macos/dev`), `origin` =
   `github.com/nossramo/motorstorm-ps3` (upstream, read-only for us).
-- Push: `macos/dev` to `fork` after each finished step; nothing else (no other
-  branches, no pushes to `origin`) without the user's go-ahead. The fork is
-  public: never push secrets, game files or game-derived data. Never
-  force-push, rewrite pushed history, or delete branches/tags without asking.
+- Only the orchestrator pushes `macos/dev` to `fork`, when the user asks.
+  Executors never merge or push. Never push to `origin` or publish secrets,
+  game files or game-derived data. Never force-push, rewrite pushed history,
+  or delete branches/tags without asking.
 - Never discard uncommitted work you did not create: commit it as found (say
   so in the message) or ask.
 
@@ -106,6 +106,8 @@ One repo, fixed paths, so every agent works in the same space.
   what you checked.
 - New options follow the settings table and compatibility matrix
   (`MACOS-TODO.md` Phase 1): env override, saved preference, runtime fallback.
+- Never return made-up success from an unimplemented HLE or syscall stub;
+  log it loudly and open a GitHub issue.
 - Every new non-trivial piece of logic gets a small test or self-check.
 - Match the surrounding code's style and comment density; comments explain
   why, not what.
@@ -114,11 +116,9 @@ One repo, fixed paths, so every agent works in the same space.
 
 - Run the game only through `tools/perf/` or `tools/play-1080p60.command`;
   automated runs always with `PS3_MUTE=1` (the runners set it).
-- Never leave `MotorStormRecomp` running: `pkill -x MotorStormRecomp` after
-  every test. With parallel sessions: start the game only when
-  `pgrep -x MotorStormRecomp` is empty (another session's run or benchmark
-  is in progress otherwise; wait with one blocking call), and stop only your
-  own process.
+- Check `pgrep -x MotorStormRecomp` before every game run. If another run is
+  active, wait for it to finish. Stop only the game process you started, by
+  PID, after each test. Never kill a process you did not start.
 - Standard benchmarks: `tools/perf/bench.sh <name> 4k` (1280x720 window, 4K
   render, all GPU settings, Unlimited) and `tools/perf/bench.sh <name> cpu`.
   Two runs each, same race point, idle machine (`uptime`; never right after a
@@ -141,8 +141,9 @@ mostly 45 s sleep polls and 30 screenshots kept in a 325K context).
   compact when the context passes ~150K tokens. Before ending a session,
   leave the state in the issue (comment), `MACOS-TODO.md` / `MACOS-SUMMARY.md` so the next one
   needs no history.
-- No sub-agents, parallel agents or orchestrator/worker setups unless the
-  user asks for them; the work here is sequential (build, run, measure).
+- Multi-agent work follows `~/Developer/motorstorm-ps3/WORKFLOW.md` (v3).
+  Executors started by `run_task.py` work only in their assigned task
+  worktree and branch.
 - Wait for long commands (build ~3-5 min, `bench.sh` ~4 min, a race capture
   ~2.5 min) with one blocking call and a long timeout (up to 10 min). Never
   poll with sleep/wait loops shorter than 5 minutes, never wait on another
