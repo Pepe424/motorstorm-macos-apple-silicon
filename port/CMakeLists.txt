@@ -101,6 +101,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND EXISTS "${RECOMP_DIR}/ppu_recomp_060.
     list(APPEND ppu_hook_units 060)
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND EXISTS "${RECOMP_DIR}/ppu_recomp_035.cpp")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(FOV_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/fov/ppu_recomp_035.cpp")
+    add_custom_command(OUTPUT "${FOV_SOURCE}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_fov.py"
+            --input "${RECOMP_DIR}/ppu_recomp_035.cpp" --output "${FOV_SOURCE}"
+        DEPENDS "${RECOMP_DIR}/ppu_recomp_035.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_fov.py"
+        VERBATIM)
+    set(PPU_HOOK_OUT_035 "${FOV_SOURCE}")
+    list(APPEND ppu_hook_units 035)
+endif()
+
 # Four sampled functions, with original bodies retained for process-level A/B.
 # The pass writes only into this platform's build tree; RECOMP_DIR is immutable.
 option(MOTORSTORM_PPU_LOCALS "Conservative PPU register-local pilot on iOS" OFF)
@@ -1010,14 +1023,16 @@ foreach(unit IN LISTS ppu_option_copy_units)
     endforeach()
 endforeach()
 
-if(DETAIL_DISTANCE_SOURCE AND DETAIL_DISTANCE_SOURCE IN_LIST RECOMP_SOURCES)
-    foreach(property COMPILE_OPTIONS COMPILE_DEFINITIONS)
-        get_source_file_property(value "${RECOMP_DIR}/ppu_recomp_060.cpp" ${property})
-        if(value)
-            set_property(SOURCE "${DETAIL_DISTANCE_SOURCE}" APPEND PROPERTY ${property} "${value}")
-        endif()
-    endforeach()
-endif()
+foreach(unit IN ITEMS 060 035)
+    if(PPU_HOOK_OUT_${unit} IN_LIST RECOMP_SOURCES)
+        foreach(property COMPILE_OPTIONS COMPILE_DEFINITIONS)
+            get_source_file_property(value "${RECOMP_DIR}/ppu_recomp_${unit}.cpp" ${property})
+            if(value)
+                set_property(SOURCE "${PPU_HOOK_OUT_${unit}}" APPEND PROPERTY ${property} "${value}")
+            endif()
+        endforeach()
+    endif()
+endforeach()
 
 if(COUNTING_WAIT_SOURCE)
     foreach(property COMPILE_OPTIONS COMPILE_DEFINITIONS)
@@ -1067,7 +1082,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
     foreach(unit IN ITEMS 090 075 092 091 082 002 065 076 035 060 064 063 070 055 074 068 056 029 081 089 062 079 030 057 083)
         foreach(cand IN ITEMS
             "${CMAKE_CURRENT_BINARY_DIR}/counting_wait/ppu_recomp_${unit}.cpp"
-            "${CMAKE_CURRENT_BINARY_DIR}/detail_distance/ppu_recomp_${unit}.cpp"
+            "${PPU_HOOK_OUT_${unit}}"
             "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp"
             "${PPU_MENU_TIMING_OUT_${unit}}"
             "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")

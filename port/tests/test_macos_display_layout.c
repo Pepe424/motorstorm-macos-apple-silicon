@@ -93,8 +93,15 @@ static void test_graphics_quality_options(void)
     assert(rsx_metal_resolve_detail_distance("", "1.5", &from_env) == 1 && from_env == 0);
     assert(rsx_metal_resolve_detail_distance("1.5", "1", &from_env) == 1 && from_env == 1);
     assert(rsx_metal_resolve_detail_distance("1", "1.5", &from_env) == 0 && from_env == 1);
-    assert(rsx_metal_resolve_detail_distance("2", "1.5", &from_env) == 0 && from_env == 1);
+    assert(rsx_metal_resolve_detail_distance("2", "1.5", &from_env) == 2 && from_env == 1);
     assert(rsx_metal_resolve_detail_distance(NULL, "bogus", NULL) == 0);
+
+    assert(rsx_metal_resolve_detail_distance(NULL, "2.0", &from_env) == 2 && from_env == 0);
+    for (int tier = 0; tier <= 2; tier++) {
+        assert(rsx_metal_resolve_detail_distance(NULL, rsx_metal_detail_distance_pref(tier), NULL) == tier);
+        assert(rsx_metal_detail_distance_scale(tier) == 1.0f + 0.5f * tier);
+    }
+    assert(!strcmp(rsx_metal_detail_distance_label(2), "Far (2x)"));
 
     // Shadow Map Scale (default 2 = High 2048)
     assert(rsx_metal_resolve_shadow_scale(NULL, NULL, &from_env) == 2 && from_env == 0);
@@ -271,6 +278,53 @@ static void test_settings_resolver(void)
     assert(rsx_metal_settings_resolve(&s, &no_inputs, NULL) == 0);
 }
 
+static void test_live_view_options(void)
+{
+    int from_env;
+    for (int pct = 0; pct <= 150; pct += 25)
+        assert(rsx_metal_resolve_motion_blur(NULL, rsx_metal_motion_blur_pref(pct), NULL) == pct);
+    assert(rsx_metal_resolve_motion_blur(NULL, " 25% ", NULL) == 25);
+    assert(rsx_metal_resolve_motion_blur(NULL, " OfF ", NULL) == 0);
+    assert(rsx_metal_resolve_motion_blur(" DEFAULT ", "75", &from_env) == 100 && from_env == 1);
+    assert(rsx_metal_resolve_motion_blur("", "75", &from_env) == 75 && from_env == 0);
+    assert(rsx_metal_resolve_motion_blur("12", NULL, NULL) == 0);
+    assert(rsx_metal_resolve_motion_blur("13", NULL, NULL) == 25);
+    assert(rsx_metal_resolve_motion_blur("151", "0", &from_env) == 100 && from_env == 1);
+    assert(rsx_metal_resolve_motion_blur(NULL, "-25", NULL) == 100);
+    assert(rsx_metal_resolve_motion_blur(NULL, "50garbage", NULL) == 100);
+    assert(rsx_metal_resolve_motion_blur(NULL, NULL, NULL) == 100);
+
+    const int fov_presets[] = {0, 70, 75, 80, 85, 90, 100, 110, 120};
+    for (size_t i = 0; i < sizeof fov_presets / sizeof fov_presets[0]; i++) {
+        const int deg = fov_presets[i];
+        assert(rsx_metal_resolve_fov(NULL, rsx_metal_fov_pref(deg), NULL) == deg);
+    }
+    assert(rsx_metal_resolve_fov(" 70° ", "90", &from_env) == 70 && from_env == 1);
+    assert(rsx_metal_resolve_fov(NULL, "95 DEG ", &from_env) == 95 && from_env == 0);
+    assert(rsx_metal_resolve_fov("DEFAULT", "120", &from_env) == 0 && from_env == 1);
+    assert(rsx_metal_resolve_fov(NULL, "130", NULL) == 130);
+    assert(rsx_metal_resolve_fov(NULL, "131", NULL) == 0);
+    assert(rsx_metal_resolve_fov(NULL, "90.5", NULL) == 0);
+    assert(rsx_metal_resolve_fov(NULL, "bogus", NULL) == 0);
+    const float base = RSX_MOTORSTORM_BASE_HFOV_DEG;
+    const float stock = 39.0f;
+    const float unchanged = rsx_metal_scale_vfov_deg(stock, 0, base);
+    assert(!memcmp(&unchanged, &stock, sizeof stock));
+    const float v70 = rsx_metal_scale_vfov_deg(stock, 70, base);
+    const float v90 = rsx_metal_scale_vfov_deg(stock, 90, base);
+    const float v120 = rsx_metal_scale_vfov_deg(stock, 120, base);
+    assert(stock < v70 && v70 < v90 && v90 < v120);
+    const float boost = rsx_metal_scale_vfov_deg(49.0f, 90, base);
+    const float half_rad = 3.14159265358979323846f / 360.0f;
+    assert(boost > v90);
+    assert(fabsf(tanf(boost * half_rad) / tanf(v90 * half_rad) -
+                 tanf(49.0f * half_rad) / tanf(stock * half_rad)) < 1e-5f);
+    assert(rsx_metal_scale_vfov_deg(139.0f, 120, base) == 140.0f);
+    assert(rsx_metal_scale_vfov_deg(0.5f, 50, base) == 2.0f);
+    assert(rsx_metal_scale_vfov_deg(stock, 90, INFINITY) == stock);
+    assert(isnan(rsx_metal_scale_vfov_deg(NAN, 90, base)));
+}
+
 int main(void)
 {
     const RsxTemporalJitter jitter = rsx_metal_temporal_jitter(2);
@@ -281,6 +335,7 @@ int main(void)
     assert(fabsf(-offset[1] * 640 - jitter.x) < 1e-6f);
     test_resolution_presets();
     test_graphics_quality_options();
+    test_live_view_options();
     test_aspect_fit_viewport();
     test_startup_window_size();
     test_settings_resolver();

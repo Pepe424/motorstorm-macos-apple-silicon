@@ -39,6 +39,7 @@ failure reopens or creates a bug.
 - [M18](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/66) Manual test - Menu and vehicle-select animation speed at Unlimited
 - [M19](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/67) Manual test - MetalFX Temporal image quality while racing
 - [M4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/16) Manual test - Graphics settings persistence after restart
+- [M20](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/93) Manual test - Far (2x) Detail Distance, Motion Blur %, and Field of View
 
 ## Bugs
 
@@ -75,7 +76,6 @@ failure reopens or creates a bug.
 - [2.3](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/39) Use memoryless MSAA where only resolved output is needed
 - [2.5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/41) Translate RSX half-precision shader math to native FP16
 - [2.8](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/44) Extend draw distance controls to stones and small props
-- [2.11](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/70) Add a 2x Detail Distance preset
 - [2.12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/71) Sharpen the boost gauge and remaining soft HUD elements at 4K
 
 ## Phase 3: MetalFX

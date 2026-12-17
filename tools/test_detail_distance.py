@@ -3,7 +3,10 @@
 from pathlib import Path
 import unittest
 
-from patch_detail_distance import patch
+if __package__:
+    from .patch_detail_distance import patch
+else:
+    from patch_detail_distance import patch
 
 
 class DetailDistanceHookTest(unittest.TestCase):

@@ -6,9 +6,10 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 ## Handoff (state on 2026-12-17)
 
 - Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed PGO build
-  `build/rsx412` (Xcode 27.3, runtime with `4.12` Option A: `M5a` `rsx_prework.{h,c}` + mode-0 thread/fence fixes #89–#92) is installed as
-  `build/game/MotorStormRecomp`; previous build in `~/Developer/motorstorm-work/backups/pre-rsx412-opta-MotorStormRecomp`. See "Manual tests
+  `build/vo-pgo` (Xcode 27.3, runtime `6c8d6e31`: `4.12` Option A + Phase 2 View Options `2.11` Far `2x`, live `Motion Blur %`, live `Field of View`) is installed as
+  `build/game/MotorStormRecomp`; previous build in `~/Developer/motorstorm-work/backups/pre-view-options-MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
+- Phase 2 View Options 2026-12-17: Added `2.11` (#70) `Far (2x)` Detail Distance preset, live `Motion Blur` (`Off (0%)`–`150%`, via deferred post-MetalFX packed-`half2` velocity `rt[1]` clear/scale; `c465` excluded after `1/c465.x` + `sin/cos` audit), and live `Field of View` (`Default`, `70°`–`120°`, SHA-256-guarded `patch_fov.py` hook on `func_0027AE30` bounds-checked path). Warm/idle `bench.sh cpu`: **83.22 FPS** (`83.44`/`83.00`, min `75.87`/`78.13`) vs `opta` `78.78`; idle `4K` default: **64.17 FPS** (`min 61.95`); `DD=2x 4K`: **63.78 FPS**; `MB=0% 4K`: **61.50 FPS**; `multi_race.py 2` passed cleanly with all 3 active.
 - 4.12 (#86) Option A 2026-12-17: M0/M0b profiling showed pure FIFO parse is 9.8% active (below 10% gate) and Main PPU (11.04 ms/f) + Metal GPU (9.89 ms/f) cap 1080p headroom. Per `review-v3` and user decision (Opt A), Boundary B (`M1–M4`) and Mode 2 (`M5b–d`) are on hold; landed `M5a` single-owner draw pre-work extraction (`rsx_prework.{h,c}`, `test_rsx_prework.c`) and 4 pre-existing mode-0 fixes (`#89` nil-fence overwrite + atomic `s_eng_encoding_failed`, `#90` `s_report_data` sync, `#91` `gcm_note_spu_put` lock+wake order, `#92` `display_buffers`/`last_flip_buffer` sync). Warm A/B (`bench.sh cpu` 720p): 78.78 FPS (`78.95`/`78.60`) vs baseline 75.03 FPS (`74.89`/`75.17`); warm `4k`: 65.16 FPS (`opta-4k-r2`, `r1` had a 17.02 FPS warmup dip, avg 61.44) vs baseline 62.77/63.94 FPS; `multi_race.py 6` passed all 6 races.
 - B8 (#68) 2026-12-11 (runtime 87954f2b, ef21701a, c9cbc343, 83fe6b6f; PGO build `build/b8pgo`, installed as `build/game` 2026-12-11): 4K dusty start 58-59 FPS vs 51-56 for `build/game`. Main cause: the guest reads a 64x64 RGBA16F target every frame; with the GPU ~2 frames behind at 4K both async copies were in flight, so every read did a ~17 ms submit_and_wait (now 3 copies). Also particle chain capped at 1080p-equivalent (-0.7 ms GPU) and depth resolves hoisted out of the 4K scene pass (-1.6 ms GPU, Codex patch). Benchmark note: frame dumps (`--every`) cause ~280 ms hitches at 4K; use `--every 600` and drop dump seconds.
 - 2026-12-11 user play-tests of the B8 build: dust edges fixed; mud and smoke still wrong (B11 #74); track-select menu still too fast (4b.1); FPS in real play not clearly higher (windowed A/B within noise: new 58.1/49.9, old 55.9/51.3). Closed B7 (#23) and M16 (#15) after the audio play-test.
@@ -66,7 +67,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binaries | `build/game/MotorStormRecomp` = signed PGO build (`build/rsx412`, 2026-12-17, Xcode 27.3, runtime `782847a2`, `4.12` Option A `M5a` + `#89–#92` fixes, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-rsx412-opta-MotorStormRecomp`, `pre-msaa-default-macos272-MotorStormRecomp`, `pre-macos27-4a4978a3-MotorStormRecomp` (macOS 15), `pre-b8-MotorStormRecomp`. |
+| Current binaries | `build/game/MotorStormRecomp` = signed PGO build (`build/vo-pgo`, 2026-12-17, Xcode 27.3, runtime `6c8d6e31`, `4.12` Option A + Phase 2 View Options `2.11 Far (2x)`, live `Motion Blur %`, live `FOV`, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-view-options-MotorStormRecomp`, `pre-rsx412-opta-MotorStormRecomp`, `pre-msaa-default-macos272-MotorStormRecomp`, `pre-macos27-4a4978a3-MotorStormRecomp` (macOS 15), `pre-b8-MotorStormRecomp`. |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -243,7 +244,9 @@ the env var overrides the saved value. "Off" switches exist for A/B tests.
 | Upscaler (restart), `PS3_UPSCALER=off\|spatial[:ratio]` | MetalFX Spatial, HUD at output res | off |
 | Sharper HUD Text, `PS3_HUD_SHARP` | upscaled HUD textures | on |
 | VSync (No Tearing), `PS3_VSYNC` | displaySync also at Unlimited | on |
-| Detail Distance (restart), `MOTORSTORM_DETAIL_DISTANCE` | GroundRush range, Original (`1`) or Extended (`1.5`) | Original |
+| Detail Distance (restart), `MOTORSTORM_DETAIL_DISTANCE` | GroundRush range, Original (`1`), Extended (`1.5`), or Far (`2`) | Original |
+| Motion Blur (live), `PS3_MOTION_BLUR` / `MOTORSTORM_MOTION_BLUR` | Scales/clears packed half2 velocity `rt[1]` post-MetalFX (`0`–`150%`, 25% steps; `100%` skips dispatch) | 100% |
+| Field of View (live), `PS3_FOV` / `MOTORSTORM_FOV` | Tangent-ratio PPU `func_0027AE30` bounds-checked hook (`0` Default or `70°`–`120°` presets; `50`–`130` custom, `63.28°` base HFOV; `MOTORSTORM_FOV_LOG=1` logs) | Default |
 | `PS3_AUDIO_CHANNELS=2\|6\|8` (no menu) | LPCM channels offered to the game | 2 |
 | `PS3_AUDIO_LIMIT=0` (no menu) | disables the final-mix peak limiter | on |
 | 10-bit Output (restart), `PS3_10BIT` | BGR10A2 drawable | off |

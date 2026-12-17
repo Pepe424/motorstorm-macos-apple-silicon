@@ -58,6 +58,7 @@
 #endif
 #define MOTORSTORM_PLAYER_OPTIONS_SYNC_RUNTIME 1
 #include "player_options_sync.h"
+#include "rsx_metal_display_layout.h"
 #endif
 #endif
 
@@ -277,6 +278,7 @@ typedef void (*rsx_metal_fps_cap_cb)(int cap_preset, double vblank_hz);
 extern "C" void rsx_metal_set_fps_cap_handler(rsx_metal_fps_cap_cb cb);
 extern "C" int  rsx_metal_macos_saved_fps_cap(double* out_vblank_hz);
 extern "C" float rsx_metal_macos_detail_distance_scale(void);
+extern "C" int rsx_metal_macos_fov_deg(void);
 #endif
 #  define rsx_backend_init    rsx_metal_backend_init
 #  define rsx_backend_present rsx_metal_backend_present
@@ -605,6 +607,26 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
 }
 
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
+extern "C" float motorstorm_adjust_fov_deg(float game_vfov_deg)
+{
+    const int target = rsx_metal_macos_fov_deg();
+    const float adjusted = rsx_metal_scale_vfov_deg(game_vfov_deg, target, RSX_MOTORSTORM_BASE_HFOV_DEG);
+    static const bool log = [] {
+        const char* env = getenv("MOTORSTORM_FOV_LOG");
+        return env && strcmp(env, "1") == 0;
+    }();
+    if (log) {
+        using namespace std::chrono;
+        static std::atomic<int64_t> next_log_ms{0};
+        const int64_t now = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+        int64_t next = next_log_ms.load(std::memory_order_relaxed);
+        if (now >= next && next_log_ms.compare_exchange_strong(next, now + 1000, std::memory_order_relaxed))
+            fprintf(stderr, "[FOV] game_vfov=%.2f -> adjusted=%.2f (target_hfov=%d)\n",
+                    game_vfov_deg, adjusted, target);
+    }
+    return adjusted;
+}
+
 extern "C" void motorstorm_scale_detail_distance(uint32_t resource)
 {
     const float scale = rsx_metal_macos_detail_distance_scale();
