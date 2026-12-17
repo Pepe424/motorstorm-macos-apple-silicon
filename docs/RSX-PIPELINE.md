@@ -211,14 +211,23 @@ capture: longest vertical colour run 6 -> 4 px.
 
 Translated shaders are cached by exact HLSL-to-MSL key under
 `PS3RECOMP_MSL_CACHE` (`logs/msl-translation-cache` in `port/macos-launch.json`)
-as `<fnv1a64>.mslcache` files with a 5-word header (magic `0x314c534d585352`,
-key length, MSL length, two hashes; `rsx_msl_disk_cache.h`). At boot,
-`prebuild_guest_libraries()` compiles every `.mslcache` it finds. Debug dumps
-(`RSX_ENGINE_SHADER_DUMP=<dir>`) are separate `vp_*.msl` / `fp_*.msl` files and
-are never loaded. B18 records that boot pre-warm loaded nothing (a `.mslcache`
-vs `.msl` mismatch), causing first-use compile stutters mid-race; it is open in
-Stage 1 of `MACOS-TODO.md`. Rule for any backend: count pre-warmed pipelines at
-boot and log the number, so a silent zero is caught.
+as `<fnv1a64>.msl` files written by `rsx_shader_msl.cpp` (16-word header:
+magic `RMSL`, format, glslang and spirv-cross versions, translator build id, key
+and MSL lengths; then key and MSL). At boot, `prebuild_guest_libraries()` reads
+each `.msl` through `rsx_hlsl_to_msl_cache_file()`, which returns the MSL only
+when the header matches this translator and the key matches the current
+`PS3RECOMP_MSL_FAST` / `PS3RECOMP_MSL_INVARIANT` switches, and compiles it on
+Metal's threads. Stale, truncated or damaged files are skipped and counted in
+the boot line `pre-compiling N cached guest shader libraries (M stale or
+damaged skipped)`. A render-thread compile that misses the pre-warm logs
+`<program>: compiled on demand in N ms`. The translator id is a hash of
+`rsx_shader_msl.{cpp,h}`, so editing either retires the whole cache once.
+Debug dumps (`RSX_ENGINE_SHADER_DUMP=<dir>`) use the same
+`.msl` suffix in their own directory and fail the magic check if mixed in.
+B18 (#83): an older `.mslcache` reader (`rsx_msl_disk_cache.h`, now removed)
+never matched the translator's `.msl` files, so every boot logged
+`pre-compiling 0`. Rule for any backend: count pre-warmed pipelines at boot and
+log the number, so a silent zero is caught.
 
 ## 4. Diagnostics
 
