@@ -284,7 +284,7 @@ Tests: `sh tools/test_macos_display_layout.sh` (settings resolver),
   per-draw lines), `RSX_ENGINE_SHADER_DUMP=<dir>` (translated shaders).
 
 - In-race speed: `motorstorm_fixed_delta` rescales the game's 33.3 ms step to
-  the real frame time (smoothed 1/8 per frame); the countdown uses
+  the real frame time (capped at 33.3 ms, smoothed 1/8 per flip); the countdown uses
   `motorstorm_frame_ticks` (`port/main.cpp`).
 - The "MSAA" option is the game's own RSX 2x diagonal MSAA mapped to real
   2-sample textures that the game's shaders read back (not memoryless).

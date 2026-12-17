@@ -106,8 +106,10 @@ in vblanks would now run 2x fast, so game time is corrected explicitly:
   `tools/patch_frame_step.py`). Game timers copy a fixed step from their config,
   `1000000 * vblanks / rate * scale` us (33,333 us at 30 FPS). The hook measures
   the real flip-to-flip interval (ignoring gaps of more than 2 flips), clamps
-  it to 2-50 ms (500-20 FPS), smooths it with a 1/8 running average
-  (`MOTORSTORM_DT_SMOOTH=0` disables), and rewrites the step as
+  it to 2-33.3 ms (500-30 FPS, so slow frames slow the game like a PS3
+  instead of taking oversized steps), smooths it with a 1/8 running average
+  updated once per displayed flip (`MOTORSTORM_DT_SMOOTH=0` disables), and
+  rewrites the step as
   `step * real_us * rate / (1000000 * vblanks)`. Slow-motion scale is kept.
   Smoothing matters: frames release on an 8.3 ms vblank grid, so the raw
   interval jumps between 16.7/25/33 ms, and controllers tuned to a fixed step
@@ -119,7 +121,8 @@ in vblanks would now run 2x fast, so game time is corrected explicitly:
 - **Menus.** Menus advance by fixed increments per frame. **macOS**:
   `motorstorm_frame_step_scale()` scales those increments by the measured
   frame interval against 16,683 us (exact within +-300 us, clamped 0.25-4x),
-  so menu pacing is off by default. `MOTORSTORM_MENU_REALTIME=0` restores the
+  so menu pacing is off by default. `func_006E58A4` also runs in races and
+  adds a 1/30 s step per 30 FPS race frame, so it takes half that scale. `MOTORSTORM_MENU_REALTIME=0` restores the
   old behaviour; `MOTORSTORM_MENU_PACE=1|0` forces or disables pacing menus to
   60 FPS (`paced_frame_vblanks()`, which keeps the race interval if a lobby
   update happened within the last two flips). Real-time menus at Unlimited are

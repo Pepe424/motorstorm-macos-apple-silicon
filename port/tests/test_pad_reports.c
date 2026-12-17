@@ -47,6 +47,28 @@ uint64_t rsx_metal_keyboard_keys(unsigned word)
 static MacKeyboardContext keyboard_context = MAC_KEYBOARD_CONTEXT_UNKNOWN;
 int motorstorm_keyboard_context(void) { return keyboard_context; }
 SDL_bool SDL_IsGameController(int i) { (void)i; return SDL_FALSE; }
+/* Link stubs for cellPad paths that never run without a controller or app. */
+const char* SDL_GetError(void) { return ""; }
+const char* SDL_GameControllerName(SDL_GameController* c) { (void)c; return ""; }
+SDL_bool SDL_GameControllerHasRumble(SDL_GameController* c) { (void)c; return SDL_FALSE; }
+SDL_bool SDL_GameControllerHasSensor(SDL_GameController* c, SDL_SensorType t) { (void)c; (void)t; return SDL_FALSE; }
+int SDL_GameControllerSetSensorEnabled(SDL_GameController* c, SDL_SensorType t, SDL_bool e)
+{ (void)c; (void)t; (void)e; return -1; }
+int SDL_GameControllerGetSensorData(SDL_GameController* c, SDL_SensorType t, float* d, int n)
+{ (void)c; (void)t; (void)d; (void)n; return -1; }
+SDL_JoystickGUID SDL_JoystickGetDeviceGUID(int i) { (void)i; SDL_JoystickGUID g = {{0}}; return g; }
+SDL_JoystickID SDL_JoystickGetDeviceInstanceID(int i) { (void)i; return -1; }
+int SDL_PeepEvents(SDL_Event* e, int n, SDL_eventaction a, Uint32 lo, Uint32 hi)
+{ (void)e; (void)n; (void)a; (void)lo; (void)hi; return 0; }
+unsigned char CGEventSourceKeyState(int s, unsigned short k) { (void)s; (void)k; return 0; }
+void* objc_getClass(const char* n) { (void)n; return NULL; }
+void* sel_registerName(const char* n) { (void)n; return NULL; }
+void objc_msgSend(void) {}
+volatile int ps3_boot_confirm_done = 1;
+uint64_t rsx_metal_keyboard_latched(unsigned w) { (void)w; return 0; }
+void rsx_metal_keyboard_consume_latched(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; }
+uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; return 0; }
+void spu_lockline_release_mask(uint64_t mask) { (void)mask; }
 static int failures;
 static void check(int ok, const char* what) {
     printf("[%s] %s\n", ok ? "PASS" : "FAIL", what); failures += !ok;
@@ -55,6 +77,12 @@ static void get(u32 port) { check(cellPadGetData(port, (CellPadData*)(uintptr_t)
 static u16 button(u32 n) { return vm_read16(0x104 + n * 2); }
 static uint64_t key(unsigned code) { return UINT64_C(1) << (code % 64); }
 int main(int argc, char** argv) {
+    int monotonic = 1;
+    for (int raw = -32767; raw <= 32767; ++raw)
+        monotonic &= pad_sdl_axis_to_u8(raw) >= pad_sdl_axis_to_u8(raw - 1);
+    check(pad_sdl_axis_to_u8(-32768) == 0 && pad_sdl_axis_to_u8(0) == 128 &&
+          pad_sdl_axis_to_u8(32767) == 255 && monotonic,
+          "SDL stick maps min/center/max to 0/128/255 monotonically");
     MacKeyboardPadState mapped = mac_keyboard_pad_state(key(13) | key(40) | key(37) |
         key(49) | key(56) | key(8) | key(48) |
         key(15) | key(3), key(126) | key(125) | key(124),
@@ -114,12 +142,13 @@ int main(int argc, char** argv) {
     check((mapped.buttons & 0x4008) == 0x4008,
           "Enter confirms and Escape resumes from pause");
     MacKeyboardContext previous = MAC_KEYBOARD_CONTEXT_FRONTEND;
-    uint64_t transition_keys[2] = {0, key(126)}, blocked[2] = {0, 0};
+    uint64_t transition_keys[2] = {key(49), key(126)}, blocked[2] = {0, 0};
     mac_keyboard_context_transition(MAC_KEYBOARD_CONTEXT_GAMEPLAY, &previous,
                                     transition_keys, blocked);
     mapped = mac_keyboard_pad_state(transition_keys[0] & ~blocked[0],
         transition_keys[1] & ~blocked[1], MAC_KEYBOARD_CONTEXT_GAMEPLAY);
-    check(!mapped.buttons, "menu key held during transition cannot become throttle");
+    check(mapped.buttons == 0x0200,
+          "held menu key is blocked into gameplay; held Up arrow throttles at once");
     transition_keys[1] = 0;
     mac_keyboard_context_transition(MAC_KEYBOARD_CONTEXT_GAMEPLAY, &previous,
                                     transition_keys, blocked);
@@ -150,7 +179,8 @@ int main(int argc, char** argv) {
         keyboard_context = MAC_KEYBOARD_CONTEXT_GAMEPLAY;
         test_ms += 4; get(0);
         check(!(button(CELL_PAD_BTN_OFFSET_DIGITAL1) & 0x10) &&
-              !(button(CELL_PAD_BTN_OFFSET_DIGITAL2) & 2), "context change blocks a held menu key in guest packet");
+              (button(CELL_PAD_BTN_OFFSET_DIGITAL2) & 2),
+              "held Up arrow becomes throttle, not menu Up, after the gameplay switch");
         keyboard_keys[1] = 0; test_ms += 4; get(0);
         keyboard_keys[1] = key(126); test_ms += 4; get(0);
         check((button(CELL_PAD_BTN_OFFSET_DIGITAL2) & 2) &&
