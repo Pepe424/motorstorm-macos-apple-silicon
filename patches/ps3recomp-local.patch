@@ -14982,7 +14982,7 @@ index f10654eb..f73be872 100644
  
  /* The clear colour most recently set via NV4097_SET_COLOR_CLEAR_VALUE, in the
 diff --git a/libs/video/rsx_metal_backend.m b/libs/video/rsx_metal_backend.m
-index 5dc2cfdd..9187e003 100644
+index 5dc2cfdd..d0e506bb 100644
 --- a/libs/video/rsx_metal_backend.m
 +++ b/libs/video/rsx_metal_backend.m
 @@ -47,32 +47,19 @@
@@ -15505,7 +15505,7 @@ index 5dc2cfdd..9187e003 100644
 +
 +static NSString* rsx_macos_fov_label(int deg)
 +{
-+    return deg ? [NSString stringWithFormat:@"%d°", deg] : @"Default";
++    return deg ? [NSString stringWithFormat:@"%d°", deg] : @"63° (Default)";
 +}
 +
 +static void rsx_macos_load_fov(void)
@@ -16157,7 +16157,7 @@ index 5dc2cfdd..9187e003 100644
 +
 +    NSMenuItem* blurParent = [[NSMenuItem alloc] initWithTitle:@"Motion Blur" action:nil keyEquivalent:@""];
 +    s_motion_blur_submenu = [[NSMenu alloc] initWithTitle:@"Motion Blur"];
-+    for (int pct = 0; pct <= 150; pct += 25) {
++    for (int pct = 0; pct <= 200; pct += 25) {
 +        NSString* title = pct == 0 ? @"Off (0%)" : pct == 100 ? @"100% (Default)" :
 +                          [NSString stringWithFormat:@"%d%%", pct];
 +        NSMenuItem* mi = [[NSMenuItem alloc] initWithTitle:title
@@ -16171,7 +16171,7 @@ index 5dc2cfdd..9187e003 100644
 +
 +    NSMenuItem* fovParent = [[NSMenuItem alloc] initWithTitle:@"Field of View" action:nil keyEquivalent:@""];
 +    s_fov_submenu = [[NSMenu alloc] initWithTitle:@"Field of View"];
-+    const int fov_choices[] = {0, 70, 75, 80, 85, 90, 100, 110, 120};
++    const int fov_choices[] = {50, 55, 60, 0, 70, 75, 80, 85, 90, 100, 110, 120};
 +    for (size_t i = 0; i < sizeof fov_choices / sizeof fov_choices[0]; i++) {
 +        const int deg = fov_choices[i];
 +        NSMenuItem* mi = [[NSMenuItem alloc] initWithTitle:rsx_macos_fov_label(deg)
@@ -42590,10 +42590,10 @@ index 00000000..6d6dd175
 +#endif
 diff --git a/libs/video/rsx_metal_display_layout.h b/libs/video/rsx_metal_display_layout.h
 new file mode 100644
-index 00000000..d2051d3f
+index 00000000..e09908d5
 --- /dev/null
 +++ b/libs/video/rsx_metal_display_layout.h
-@@ -0,0 +1,603 @@
+@@ -0,0 +1,606 @@
 +/* Pure macOS display layout, aspect-fit viewport, and render resolution
 + * preset helpers shared by rsx_metal_backend.m and its unit tests. */
 +#ifndef PS3RECOMP_RSX_METAL_DISPLAY_LAYOUT_H
@@ -42940,7 +42940,7 @@ index 00000000..d2051d3f
 +
 +    /* Keep custom integer FOVs. Round intermediate blur percentages to the nearest preset. */
 +    if (is_fov) return value >= 50 && value <= 130 ? (int)value : 0;
-+    return value <= 150 ? ((int)value + 12) / 25 * 25 : 100;
++    return value <= 200 ? ((int)value + 12) / 25 * 25 : 100;
 +}
 +
 +static inline int rsx_metal_resolve_motion_blur(const char* env_val, const char* saved_val,
@@ -42951,8 +42951,8 @@ index 00000000..d2051d3f
 +
 +static inline const char* rsx_metal_motion_blur_pref(int pct)
 +{
-+    static const char* const prefs[] = {"0", "25", "50", "75", "100", "125", "150"};
-+    return pct >= 0 && pct <= 150 && pct % 25 == 0 ? prefs[pct / 25] : "100";
++    static const char* const prefs[] = {"0", "25", "50", "75", "100", "125", "150", "175", "200"};
++    return pct >= 0 && pct <= 200 && pct % 25 == 0 ? prefs[pct / 25] : "100";
 +}
 +
 +/* Probed 16:9 resting camera: cap3 p063 38.22° V (63.28° H), live vo-wreck grid 37.85° V (62.73° H). */
@@ -42966,6 +42966,9 @@ index 00000000..d2051d3f
 +static inline const char* rsx_metal_fov_pref(int deg)
 +{
 +    switch (deg) {
++    case 50: return "50";
++    case 55: return "55";
++    case 60: return "60";
 +    case 70: return "70";
 +    case 75: return "75";
 +    case 80: return "80";

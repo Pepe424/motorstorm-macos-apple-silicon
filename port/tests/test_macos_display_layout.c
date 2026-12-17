@@ -281,7 +281,7 @@ static void test_settings_resolver(void)
 static void test_live_view_options(void)
 {
     int from_env;
-    for (int pct = 0; pct <= 150; pct += 25)
+    for (int pct = 0; pct <= 200; pct += 25)
         assert(rsx_metal_resolve_motion_blur(NULL, rsx_metal_motion_blur_pref(pct), NULL) == pct);
     assert(rsx_metal_resolve_motion_blur(NULL, " 25% ", NULL) == 25);
     assert(rsx_metal_resolve_motion_blur(NULL, " OfF ", NULL) == 0);
@@ -289,12 +289,12 @@ static void test_live_view_options(void)
     assert(rsx_metal_resolve_motion_blur("", "75", &from_env) == 75 && from_env == 0);
     assert(rsx_metal_resolve_motion_blur("12", NULL, NULL) == 0);
     assert(rsx_metal_resolve_motion_blur("13", NULL, NULL) == 25);
-    assert(rsx_metal_resolve_motion_blur("151", "0", &from_env) == 100 && from_env == 1);
+    assert(rsx_metal_resolve_motion_blur("201", "0", &from_env) == 100 && from_env == 1);
     assert(rsx_metal_resolve_motion_blur(NULL, "-25", NULL) == 100);
     assert(rsx_metal_resolve_motion_blur(NULL, "50garbage", NULL) == 100);
     assert(rsx_metal_resolve_motion_blur(NULL, NULL, NULL) == 100);
 
-    const int fov_presets[] = {0, 70, 75, 80, 85, 90, 100, 110, 120};
+    const int fov_presets[] = {50, 55, 60, 0, 70, 75, 80, 85, 90, 100, 110, 120};
     for (size_t i = 0; i < sizeof fov_presets / sizeof fov_presets[0]; i++) {
         const int deg = fov_presets[i];
         assert(rsx_metal_resolve_fov(NULL, rsx_metal_fov_pref(deg), NULL) == deg);
@@ -310,10 +310,11 @@ static void test_live_view_options(void)
     const float stock = 39.0f;
     const float unchanged = rsx_metal_scale_vfov_deg(stock, 0, base);
     assert(!memcmp(&unchanged, &stock, sizeof stock));
+    const float v55 = rsx_metal_scale_vfov_deg(stock, 55, base);
     const float v70 = rsx_metal_scale_vfov_deg(stock, 70, base);
     const float v90 = rsx_metal_scale_vfov_deg(stock, 90, base);
     const float v120 = rsx_metal_scale_vfov_deg(stock, 120, base);
-    assert(stock < v70 && v70 < v90 && v90 < v120);
+    assert(v55 < stock && stock < v70 && v70 < v90 && v90 < v120);
     const float boost = rsx_metal_scale_vfov_deg(49.0f, 90, base);
     const float half_rad = 3.14159265358979323846f / 360.0f;
     assert(boost > v90);

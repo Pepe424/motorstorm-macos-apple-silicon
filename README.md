@@ -70,8 +70,8 @@ Environment variables override them for one launch:
 | Anisotropic filtering | `PS3_ANISO` | 1-16 |
 | Shadow map resolution | `PS3_SHADOW_SCALE` | 1, 2, 4 (1024-4096) |
 | Detail Distance (restart) | `MOTORSTORM_DETAIL_DISTANCE` | 1 (Original, default), 1.5 (Extended), 2 (Far ground detail) |
-| Motion Blur (live) | `PS3_MOTION_BLUR`, `MOTORSTORM_MOTION_BLUR` | 0 (Off), 25, 50, 75, 100 (Default), 125, 150 (%) |
-| Field of View (live) | `PS3_FOV`, `MOTORSTORM_FOV` | 0 (Default), 70–120 (horizontal ° presets; 50–130 custom) |
+| Motion Blur (live) | `PS3_MOTION_BLUR`, `MOTORSTORM_MOTION_BLUR` | 0 (Off) to 200% in 25% steps (100% = Default) |
+| Field of View (live) | `PS3_FOV`, `MOTORSTORM_FOV` | 0 (`63° (Default)`), `50°`–`120°` presets (`50`–`130` custom) |
 | Sharpening | `PS3_SHARPEN` | 0-1 |
 | Window size | `PS3RECOMP_METAL_WINDOW` | e.g. `1280x720` |
 
