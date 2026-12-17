@@ -9,16 +9,17 @@ Git LFS is not required.
 
 - `port/`: authored runner, platform adapters, native optimization helpers,
   CMake build configuration and tests.
-- `MotorStorm/`: the Xcode project, macOS app entry point and app icons. The
-  macOS and iOS entries link separate engine builds. iOS also preserves its
-  touch controls, dependency manifest and reproducible cross-build scripts.
+- `MotorStorm/`: the Xcode project (macOS target only), macOS app entry point
+  and app icons. The iOS app, target and cross-build scripts were removed from
+  `main`; they remain in Git history and the `ios-*` tags below (see
+  `docs/IOS.md`).
 - `tools/` and `tests/`: source generation, launch, capture, analysis and
   verification tools.
 - `patches/ps3recomp-local.patch`: tracked changes **and new source files** from
   our modified runtime/recompiler, against the exact commit in
   `research/ps3recomp-commit.txt`.
-- `research/`: input hashes, pinned upstream versions, small authored control
-  plans and the original resolution experiment.
+- `research/`: input hashes, pinned upstream versions and small authored
+  control plans.
 - `docs/`: engine documentation (`ARCHITECTURE.md`, `RSX-PIPELINE.md`,
   `CPU-SPU-PERFORMANCE.md`, `GAME-PATCHES.md`) and the preserved iOS option
   with its research history and measured limitations (`IOS.md`). References to
@@ -93,11 +94,11 @@ Xcode's normal Derived Data location outside iCloud Drive for app products.
 The macOS target now builds an independent snapshot of the revision recorded
 in `port/macos-baseline.json`, via `tools/build_macos_runtime.py`. Keep that
 commit in Git history: its runtime patch and generators reconstruct the macOS
-version even while the working tree's sources and patch evolve for iOS.
+version even while the working tree's sources and patch evolve.
 The generated snapshot and compiled files in `build/macos-stable/` are local
-only. The game assets are referenced, not copied or uploaded. The iOS target
-continues building the working tree; changing iOS source cannot change the
-pinned macOS source. Do not edit the generated macOS snapshot in place.
+only. The game assets are referenced, not copied or uploaded. Changing the
+working tree cannot change the pinned macOS source. Do not edit the generated
+macOS snapshot in place.
 
 ## Saved Duo iOS build: 2026-10-25
 

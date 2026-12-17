@@ -51,7 +51,7 @@ export RSX_ENGINE_ASYNC_READBACK_SIZES="${RSX_ENGINE_ASYNC_READBACK_SIZES:-2048x
 # B15 (#80): keep the draws that update the rut map (they sample the map they
 # write). Needs the 4096x4096 async size above; =0 restores dropping them.
 export RSX_B8_SURFACE_FEEDBACK="${RSX_B8_SURFACE_FEEDBACK:-1}"
-# Runtime options validated on iOS (port/ios/runtime-options.json). CELL_SYNC_MUTEX_SPIN:
+# Runtime options validated on iOS (former port/ios/runtime-options.json). CELL_SYNC_MUTEX_SPIN:
 # Havok's job-queue lock is contended by both Havok threads; spinning instead of
 # parking cut the physics wait from ~8 to ~4 ms per frame (race start 29 -> 39 FPS).
 # SPU_LOCKLINE_HOST=1: use os_unfair_lock on PPU/SPU atomic-line locks so

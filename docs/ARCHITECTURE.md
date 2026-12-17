@@ -172,8 +172,9 @@ threads between cores; use `sample` or `tools/perf/thread_self.py`.
   the Xcode macOS target (`tools/build_macos_runtime.py` -> `build/macos-stable/`).
   It is immutable unless a baseline promotion is the explicit task. The active
   development binary is built by `tools/build_macos_1080p60.sh`.
-- iOS keeps its own launch defaults (`port/ios/runtime-options.json`), build
-  directory (`build/ios-game/<sdk>/`) and experiments. See [`IOS.md`](IOS.md).
+- The iOS app, launch defaults and build tooling were removed from macOS
+  `main` (kept in git history); the guards above and [`IOS.md`](IOS.md)
+  preserve iOS as a future option.
 - Checks: `python3 tools/build_macos_runtime.py --check` and
   `python3 tools/test_macos_isolation.py --compiled`.
 

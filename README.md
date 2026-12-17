@@ -2,13 +2,17 @@
 
 The standalone Apple Silicon macOS port of **MotorStorm Complete Edition**
 (PS3, `BCES00006` v03.10). The game's PowerPC (PPU) and SPU code is statically
-recompiled to ARM64 with the [ps3recomp](https://github.com/sp00nznet/ps3recomp)
-runtime and rendered with Metal.
+recompiled to ARM64 and rendered with Metal. It is built on
+[`nossramo/motorstorm-ps3`](https://github.com/nossramo/motorstorm-ps3), the
+original MotorStorm PS3 static recompilation project, and
+[`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp), the PS3 static
+recompilation toolkit and runtime.
 
 This repository contains no game files, firmware, saves or generated game
 code. You need your own copy of the game.
 
-An iOS build is preserved as a documented future option: [`docs/IOS.md`](docs/IOS.md).
+iOS build and app files are not kept in this macOS repository;
+[`docs/IOS.md`](docs/IOS.md) preserves the technical notes as a future option.
 
 ## Status (2026-12-17, MacBook Pro M1 Max, macOS 27.3)
 
@@ -117,7 +121,7 @@ it directly. Every constant, hash and path is checked against source.
 | [`docs/RSX-PIPELINE.md`](docs/RSX-PIPELINE.md) | race-frame passes, render-target formats, rut-map feedback, readback stalls, surface eviction, particle chain, draw-engine state, MSAA/TBDR, sky dither, motion blur, shader pre-warm |
 | [`docs/CPU-SPU-PERFORMANCE.md`](docs/CPU-SPU-PERFORMANCE.md) | render-thread findings (4.11, 4.12), lockline coherency, SPURS handoff, spin vs park, NEON/native-copy codegen, PGO, benchmark method |
 | [`docs/GAME-PATCHES.md`](docs/GAME-PATCHES.md) | FOV, Detail Distance, Motion Blur, frame-time and audio hooks; settings precedence |
-| [`docs/IOS.md`](docs/IOS.md) | preserved iOS app: Xcode project, build options, touch/Duo layout, experiments, diagnostics |
+| [`docs/IOS.md`](docs/IOS.md) | iOS future option (files removed from this repo): Xcode project, build options, touch/Duo layout, experiments, diagnostics |
 
 ## Project documentation
 
@@ -140,6 +144,11 @@ issues. Earlier lines of work are kept as `archive/*` tags.
 
 ## Credits and licenses
 
-Built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) (MIT, preserved in
-`port/UPSTREAM-LICENSE`). Third-party notices ship with their code (see
-[`BACKUP.md`](BACKUP.md)).
+- [`nossramo/motorstorm-ps3`](https://github.com/nossramo/motorstorm-ps3): the
+  original MotorStorm PS3 static recompilation project this standalone Apple
+  Silicon macOS port was built on.
+- [`sp00nznet/ps3recomp`](https://github.com/sp00nznet/ps3recomp): the PS3
+  static recompilation toolkit and runtime (MIT, preserved in
+  `port/UPSTREAM-LICENSE`).
+
+Third-party notices ship with their code (see [`BACKUP.md`](BACKUP.md)).
