@@ -5,7 +5,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
 ## Handoff (state on 2026-12-17)
 
-- Branch `macos/dev` (repo and `vendor/ps3recomp`). The signed PGO build
+- Branch `main` (repo, protected; topic branches + PRs) and local `main` in `vendor/ps3recomp`. The signed PGO build
   `build/vo-pgo` (Xcode 27.3, runtime `6c8d6e31`: `4.12` Option A + Phase 2 View Options `2.11` Far `2x`, live `Motion Blur %`, live `Field of View`) is installed as
   `build/game/MotorStormRecomp`; previous build in `~/Developer/motorstorm-work/backups/pre-view-options-MotorStormRecomp`. See "Manual tests
   pending (user)" in `MACOS-TODO.md` for play-test checks.
@@ -55,7 +55,9 @@ M1 Max, macOS 27.2.1 / Darwin 27.2.0, Xcode 27.2):
 ## Rules
 
 All rules are in `AGENTS.md` (the one rules file for every agent; `CLAUDE.md`
-and `GEMINI.md` link to it).
+and `GEMINI.md` link to it). Engine write-ups for porters: `docs/ARCHITECTURE.md`,
+`docs/RSX-PIPELINE.md`, `docs/CPU-SPU-PERFORMANCE.md`, `docs/GAME-PATCHES.md`;
+iOS (future option): `docs/IOS.md`.
 
 ## Where things are
 
@@ -64,8 +66,8 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | What | Where |
 |---|---|
 | macOS work tree | `~/Developer/motorstorm-worktrees/macos` (git worktree of the main repo) |
-| Branch | `macos/dev`, pushed to remote `fork` = github.com/Pepe424/motorstorm-macos-apple-silicon (public); `origin` = nossramo/motorstorm-ps3 (upstream). Formerly `upstream/ps3recomp-latest` |
-| Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, branch `macos/dev`, on top of upstream `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
+| Branch | `main` (protected default branch) on `origin` = github.com/Pepe424/motorstorm-macos-apple-silicon (public, standalone); changes land via `<type>/<topic>` branches and PRs |
+| Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, local branch `main`, on top of upstream ps3recomp `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
 | Current binaries | `build/game/MotorStormRecomp` = signed PGO build (`build/vo-pgo`, 2026-12-17, Xcode 27.3, runtime `6c8d6e31`, `4.12` Option A + Phase 2 View Options `2.11 Far (2x)`, live `Motion Blur %`, live `FOV`, CPU-race PGO profile). Previous builds: `~/Developer/motorstorm-work/backups/pre-view-options-MotorStormRecomp`, `pre-rsx412-opta-MotorStormRecomp`, `pre-msaa-default-macos272-MotorStormRecomp`, `pre-macos27-4a4978a3-MotorStormRecomp` (macOS 15), `pre-b8-MotorStormRecomp`. |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |

@@ -1,0 +1,233 @@
+# RSX pipeline: MotorStorm rendering for backend authors
+
+What MotorStorm's RSX command stream does in a race, and every pitfall we hit
+translating it to a modern API. The runtime's draw engine
+(`libs/video/rsx_draw_engine.c`) is API-neutral and calls a backend through a
+function table; the Metal backend is `libs/video/rsx_metal_backend.m`. The same
+runtime also carries Vulkan (`rsx_vulkan_backend.c`) and D3D12
+(`rsx_d3d12_backend.c`) backends, so every rule below applies to them.
+
+Paths are relative to `vendor/ps3recomp` unless they start with `tools/` or
+`port/`. Issue IDs (`B15`, `4.11`, ...) are GitHub issues listed in
+[`MACOS-TODO.md`](../MACOS-TODO.md); numbers are from the M1 Max dev Mac.
+
+## 1. A race frame
+
+```
+shadow map -> depth prepass -> main MRT pass -> lighting pass
+  -> 320x180 soft particles (own downsampled depth) -> FP16 bloom chain
+  -> composite into the display surface (one opaque draw sampling render targets)
+  -> HUD draws (guest textures only)
+```
+
+- **Transposed scene.** The 3D scene is rendered in portrait: a 720x1280 guest
+  target, with the game's own 2x AA stored as a double-width 1440x1280 surface.
+  The composite rotates it back by sampling `tc0.zx`. Anything screen-space you
+  add before the composite (jitter, upscaler inputs, dithering) must use
+  portrait coordinates (`rsx_metal_temporal_clip_offset()`).
+- **Camera constants** (scene vertex program): `clip = M(c64..c67) x (world - c68)`,
+  object matrix `c256..c259`, `vp_posoffset` is `c513`.
+- **Render scale applies to every guest target**, including the backbuffer.
+  The HUD is drawn from 720p textures, so it is soft at 4K unless upscaled
+  (`PS3_HUD_SHARP`).
+- **Why 4K is heavy.** 4K native means scale 3, so the 2x AA scene shades
+  4320x3840 (16.6 MP, twice a 4K screen). The scene splits into about 9 render
+  passes per frame (MRT changes, 4 depth resolves, a cube snapshot, MSAA to
+  packed transfers), each reloading and storing colour and depth. Heavy-dust
+  frames needed ~25 ms GPU before the B8 fixes.
+- GPU setting costs at 4K (ablation before the rescale fix): MSAA ~10%,
+  16x aniso ~5%, 4096 vs 2048 shadows ~5%, FXAA ~0.
+
+## 2. Render targets and formats
+
+| Target | Guest size | Format | Notes |
+|---|---|---|---|
+| Scene colour / depth | 720x1280 (x2 AA = 1440x1280) | RGBA8 / D24S8 | portrait, scaled by render scale |
+| Motion (MRT t1) | scene size | RGBA8 carrying a packed `half2` velocity | read by motion blur and MetalFX Temporal |
+| Soft particles | 320x180 (1280x720 / 4) | colour + own depth | B5, B11 |
+| Auto-exposure reduction | 64x64 | RGBA16F | CPU reads it every frame (B8) |
+| Track deformation (rut) map | 4096x4096 (+2048x2048) | `B8` (8-bit) | self-sampling feedback (B15), CPU reads (B19) |
+| Motion-blur noise tile | 32x32 | R8 | B4 |
+| Per-vehicle targets | 32x32, ~18 per race | | addresses move every race (B10) |
+
+## 3. Pitfalls and fixes
+
+### 3.1 Rut map: B8 self-sampling feedback and R8 mirror (B15)
+
+The 4096x4096 `B8` track map records ruts. Draws that update it **sample the
+map they are writing**. Binding the target as both attachment and texture is
+undefined on modern APIs, and dropping those draws loses the ruts.
+
+The engine supports it behind `RSX_B8_SURFACE_FEEDBACK=1` (runtime default
+off; `tools/play-1080p60.command` turns it on and requires `4096x4096` in
+`RSX_ENGINE_ASYNC_READBACK_SIZES`):
+
+- A sampled unit counts as own-target feedback only if the layouts match
+  exactly (`eng_b8_surface_compatible()`: host RGBA8 surface, `color_format` 9,
+  linear raster, no AA, 2D, not cube, same pitch). Swizzled, mipmapped,
+  reinterpreted or sub-rectangle aliases are rejected, never sampled stale.
+- Feedback reads a **persistent R8 mirror** updated only for the texels written
+  since the last read (`eng_b8_mark_dirty()`, `eng_b8_update_mirror()`), not a
+  full 4096x4096 copy per draw.
+- The map's draws are recognised by their vertex program (writes clip XY
+  straight from `ATTR0` and W from `c467.y`; body hash `0x239b4a38ab3d7304`,
+  `eng_b8_position_vp()`), which bounds their dirty rectangles.
+- CPU publication of the written area comes from the R8 mirror (1 byte per
+  texel instead of 4).
+
+Status: open. `MACOS-TODO.md` records the first opt-in path as costing 3x FPS;
+the mirror, dirty rectangles and async publication are the mitigations now in
+the runtime. Porter rule: never alias a render target as its own texture; keep
+a dirty-tracked copy in the native single-channel format.
+
+### 3.2 CPU readback stalls: stuck car 24 -> 84 FPS (B19)
+
+When a car is stuck, the game reads the rut map from the CPU every frame. A
+synchronous readback per request (submit, wait for the GPU, copy) dropped the
+game to about 24 FPS. Fixes (runtime commits recorded 2026-12-13):
+
+1. One flush per frame for rut-map reads instead of one per request.
+2. Present never waits for the GPU: it publishes from the newest **completed**
+   async copy; without one the rectangle stays pending for a later present. A
+   per-present flush had cost ~9 ms/frame (`rsx_draw_engine.c`, present path).
+3. Result: stuck car 24 -> 84 FPS.
+
+Async readback eligibility (`eng_async_read_size()`): tiny targets
+(<= 4096 texels) always; larger ones only when listed in
+`RSX_ENGINE_ASYNC_READBACK_SIZES` (launcher: `2048x2048,4096x4096`).
+`RSX_ENGINE_ASYNC_READBACK=1` serves the per-frame auto-exposure read from the
+previous frame instead of draining the GPU.
+
+The same class of bug caused the B8 4K dust drop: the guest reads the 64x64
+RGBA16F target every frame; with the GPU ~2 frames behind at 4K both async
+copies were in flight, so every read did a ~17 ms `submit_and_wait`. Three
+copies in flight fixed it (4K dusty start 58-59 FPS vs 51-56). Rule: size the
+readback ring to the real GPU latency, and accept one frame of latency for
+data the game tolerates.
+
+### 3.3 Surface/zeta table eviction and pinned display buffers (B10, B14)
+
+The engine keeps 256-entry surface and zeta tables (`ENG_MAX_SURFACES`,
+`ENG_MAX_ZDEPTHS`). Each race leaves ~18 per-vehicle 32x32 targets at new
+addresses. Without eviction the tables filled by race 4, target setup failed,
+and every vehicle draw sampling them was dropped (`RSX_ENGINE_SINK_DROPS=1`
+shows drops). Upstream LRU eviction (upstream commit `3caa2509`) had been lost
+in a merge.
+
+`eng_oldest_slot()` now evicts the least recently used entry, never one used
+this frame or the last (`ENG_EVICT_MIN_AGE 2`) and never a registered display
+buffer (`eng_is_display_surface()`, B14 #79): a later flip may present a buffer
+that was not drawn for a while. Use counts include every sampled span, cube
+face, mip level and CPU/transfer read (`eng_touch_range()`). Evicted contents
+are not written back. Repro: `tools/perf/multi_race.py OUT 6 1.5` (six races in
+one process). B14 remains open for follow-ups (Vulkan snapshot handle).
+
+### 3.4 Soft-particle chain: 320x180 and depth reads (B5, B11)
+
+Dust, mud and smoke draw into 320x180 targets with their own downsampled
+depth. At high render scale the guest-size chain gives blocky edges against
+cars and terrain. The Metal backend recognises the chain by fragment program
+hash (`eng_particle_eligible()`):
+
+| FP hash | Role |
+|---|---|
+| `0xc9c93465ffd0e041` | accumulation target, paired with its own depth |
+| `0xaa4067fc4ebc4612` | packed target |
+
+When the target is exactly 1/4 of the 1280x720 output and render scale is not
+1, colour and depth are recreated at full scene resolution up to scale 2, and
+half of it above scale 2 (an exact 2x upsample; at 4K the full chain cost
+~3 ms GPU per dusty frame). A non-integer ratio left stair-stepped edges.
+Switches: `RSX_METAL_PARTICLE_FULLRES=0`, `RSX_METAL_PARTICLE_MAX_SCALE=<f>`.
+The particle depth must not round-trip through guest memory, which would
+downsample it again (`particle_fullres` in `rsx_draw_engine.c`).
+
+Status: dust edges fixed; artifacts around rider legs remain (M17 partial
+fail, B5); mud and smoke still wrong (B11).
+
+### 3.5 Draw-engine state the backend must honour (B16)
+
+The MotorStorm patch had carried `rsx_draw_engine.c` as a whole file from an
+older engine, so upstream fixes were missing. Ported (2026-12-12):
+
+- **Scissor**: intersect the guest scissor with the surface in sample
+  coordinates (`eng_scissor_rect()`); a zero rectangle means "no scissor".
+- **Polygon offset**: per topology enable (fill/line/point), factor and bias
+  from `M_POLY_OFFSET_FACTOR`/`M_POLY_OFFSET_BIAS`, NaN treated as 0, bias in
+  16- or 24-bit depth units (`set_depth_bias`). `PS3RECOMP_ENG_POLY_OFFSET=0`
+  disables.
+- **AA surface reuse and `WPOS`**: the viewport spans stored samples, but
+  `WPOS` still counts guest pixels. Shaders that read `WPOS` on an AA target
+  get a grid scale (`aa_sx`, `aa_sy`) patched in (`rsx_fp_apply_wpos_grid()`),
+  and the pipeline key includes the grid.
+- **Depth refill handle**, **tiled main memory** (`rsx_tiling.c`) and churn
+  counters.
+
+### 3.6 Native 2x MSAA and TBDR compression
+
+- The game's own 2x diagonal AA is mapped to real 2-sample textures that its
+  shaders read back (not memoryless). This shades once per pixel instead of
+  once per packed sample, and is the default (`RSX_METAL_NATIVE_MSAA`,
+  `rsx_metal_resolve_native_msaa()`; 4K ~67 vs ~55-65 FPS; user play-test
+  2026-12-14: better image, higher FPS).
+- Keep MSAA copies synced after a flush, resolve depth/colour by reading MSAA
+  in place, and give depth-less passes memoryless depth. Together these cut
+  transfers from 5.7 to 1 per frame and fragment time to 10.7 ms/frame at 4K
+  (switches `RSX_METAL_MSAA_KEEP`, `RSX_METAL_MSAA_DIRECT`,
+  `RSX_METAL_DEPTH_DUMMY`, `RSX_METAL_HOIST_SNAPSHOTS`).
+- **Lossless compression.** On Apple TBDR GPUs, `MTLTextureUsagePixelFormatView`
+  disables lossless compression of a render target: ~15% more GPU time per
+  full-size pass at 4K. RSX texture crossbar swizzles are applied as a
+  same-format view swizzle, which does not need that flag. Vulkan/D3D12
+  equivalents: avoid mutable-format/typeless targets for full-size passes.
+
+### 3.7 8-bit sky banding: per-render-pixel dither (B12)
+
+The sky is one textureless draw (fp hash `0x757ce8c66fa9ba6e`, MRT: t0 colour,
+t1 packed motion) writing a procedural gradient into the RGBA8 scene, about 30
+code values across the sky. Upscaling widens the bands. The fix adds
+interleaved-gradient noise of +-0.5 LSB to t0 only, at render resolution:
+
+```
+_o0.rgb += (frac(52.9829189 * frac(dot(rsx_render_position, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+```
+
+`rsx_render_position` is the raster position before `WPOS` scaling. t1 must
+not be dithered (it is a packed vector). `PS3_SKY_DITHER=0` disables. 1440p
+capture: longest vertical colour run 6 -> 4 px.
+
+### 3.8 Motion-blur grain (B4) and velocity scaling
+
+- The composite jitters blur taps with a 32x32 R8 noise tile addressed in guest
+  pixels. At render scale k each texel covers k x k pixels and shows as coarse
+  grain. The tile is stored `ceil(k)` times finer, filled from the game's own
+  values, so the dither stays per pixel (`RSX_METAL_FINE_NOISE=0` disables).
+- The motion target stores a `half2` velocity in RGBA8 bytes. Scaling blur must
+  decode the bits, scale in velocity space, clamp to +-65504 and re-encode;
+  zero and non-finite encodings pass through unchanged (`kEngMotionBlurMSL`).
+  See [`GAME-PATCHES.md`](GAME-PATCHES.md#motion-blur-0-200).
+
+### 3.9 Shader pre-warm: `.mslcache` vs `.msl` (B18)
+
+Translated shaders are cached by exact HLSL-to-MSL key under
+`PS3RECOMP_MSL_CACHE` (`logs/msl-translation-cache` in `port/macos-launch.json`)
+as `<fnv1a64>.mslcache` files with a 5-word header (magic `0x314c534d585352`,
+key length, MSL length, two hashes; `rsx_msl_disk_cache.h`). At boot,
+`prebuild_guest_libraries()` compiles every `.mslcache` it finds. Debug dumps
+(`RSX_ENGINE_SHADER_DUMP=<dir>`) are separate `vp_*.msl` / `fp_*.msl` files and
+are never loaded. B18 records that boot pre-warm loaded nothing (a `.mslcache`
+vs `.msl` mismatch), causing first-use compile stutters mid-race; it is open in
+Stage 1 of `MACOS-TODO.md`. Rule for any backend: count pre-warmed pipelines at
+boot and log the number, so a silent zero is caught.
+
+## 4. Diagnostics
+
+- `PS3RECOMP_METAL_LABELS=1` names encoders
+  `pass WxH xSAMPLES rtN cFMT:<load><store> z<load><store>`; record with
+  `xcrun xctrace record --template 'Metal System Trace'` and split per pass with
+  `tools/perf/gpu_passes.py X.trace`.
+- `RSX_ENGINE_PASS_DUMP*` dumps per-pass images and per-draw lines;
+  `RSX_ENGINE_SHADER_DUMP=<dir>` dumps translated shaders.
+- `PS3RECOMP_METAL_GPU_TIME=1` logs `[gpu time] busy=NN%`.
+- Frame dumps stall ~280 ms at 4K; keep them out of timed windows
+  (`tools/perf/wreck_capture.py --every 600`).
