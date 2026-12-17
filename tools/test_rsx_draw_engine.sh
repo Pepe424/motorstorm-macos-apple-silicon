@@ -14,7 +14,7 @@ V=libs/video
 clang -O1 -g -w -Iinclude -I$V -Iruntime -Ithird_party "$@" \
     $V/tests/test_rsx_draw_engine.c $V/rsx_draw_engine.c $V/rsx_dispatch.c \
     $V/rsx_fp_decompiler.c $V/rsx_vp_decompiler.c $V/rsx_texture_layout.c \
-    $V/rsx_vertex_fetch.c $V/rsx_vertex_packed.c $V/rsx_vertex_compact.c "$stub" -o "$out"
+    $V/rsx_prework.c $V/rsx_vertex_fetch.c $V/rsx_vertex_packed.c $V/rsx_vertex_compact.c "$stub" -o "$out"
 status=0
 "$out" || status=$?
 rm -f "$out" "$stub"; rm -rf "$out.dSYM"

@@ -17,6 +17,6 @@ clang -std=gnu17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
     -Iinclude -I"$V" -Iruntime -Ithird_party "$@" \
     "$V/tests/test_surface_seed.c" "$V/rsx_dispatch.c" \
     "$V/rsx_fp_decompiler.c" "$V/rsx_vp_decompiler.c" "$V/rsx_texture_layout.c" \
-    "$V/rsx_vertex_fetch.c" "$V/rsx_vertex_packed.c" "$V/rsx_vertex_compact.c" \
+    "$V/rsx_prework.c" "$V/rsx_vertex_fetch.c" "$V/rsx_vertex_packed.c" "$V/rsx_vertex_compact.c" \
     "$test_dir/guest_read_sync_stub.c" -lm -o "$test_dir/test"
 "$test_dir/test"
