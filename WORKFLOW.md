@@ -1,0 +1,109 @@
+workflow_version: 3
+
+# Multi-agent workflow
+
+## Roles
+
+Antigravity is the orchestrator. It alone talks with the user, plans work, assigns tasks, reviews outcomes, pushes topic branches to `origin`, and merges PRs into protected `main`.
+
+Executors (Codex Sol, Claude Opus/Sonnet/Haiku, and Gemini via `agy`) run tasks headless inside their assigned task branch and worktree only. Executors never merge or push.
+
+When the orchestrator merges or squashes an executor branch, it preserves every `Co-Authored-By:` trailer from all AIs that designed, implemented, or reviewed the work so GitHub shows full team attribution.
+
+## Quality gates
+
+Every change passes the same quality gates regardless of which model produced it:
+
+1. Relevant unit and runtime tests pass.
+2. Independent review by a different agent in a fresh session (fixes resume the original executor session so the author fixes its own findings).
+3. Performance changes require a fair interleaved A/B benchmark under matching conditions.
+
+## Sessions
+
+Reuse an existing session (`--session reuse:<id>`) only when the next task touches the same code area, the session is below roughly half its context window, and its last task did not fail. Otherwise start `--session new`.
+
+Always compact before reusing a session. `run_task.py` runs headless `/compact` automatically for `claude` and `agy`. Because `codex exec` does not support headless compaction, `run_task.py` falls back to starting a new Codex session seeded with `result.md`.
+
+## Orchestrator context budget
+
+Every orchestrator turn re-sends its whole conversation, so its cost grows with the square of its length. Keep the orchestrator a thin dispatcher in one long-lived session (the one with Remote Control):
+
+- Never build, benchmark, capture, debug or investigate code inline. Delegate all of it through `run_task.py`; each run is a fresh headless process.
+- Read only `result.md` and short excerpts of output (`tail -20`, `grep FAIL`). Never read whole transcripts, `<run_id>.out` files or build logs. Use no screenshots or images.
+- Send long command output to a file (`> log 2>&1`) and read only the excerpt.
+- Do not poll. Wait for the run to exit, or check once with a long timeout.
+- Run at medium effort. Follow the executor defaults below when dispatching.
+- After each finished task, update `HANDOFF.md`, then `/compact`. This keeps Remote Control connected. Antigravity prints no confirmation after /compact; re-read HANDOFF.md afterwards.
+- Hard cap: auto-compaction at 150k tokens; if it is off, `/compact` manually past 150k.
+- Keep one long-lived orchestrator chat in a terminal with Remote Control, no background daemon: `AGY_CLI_AUTO_COMPACT_OVERRIDE=150K agy -c --remote-control` (`-c` continues the same chat). Auto-compaction caps it at 150k tokens.
+
+## Defaults
+
+| Model or harness | Default |
+| --- | --- |
+| Codex Sol (`gpt-6.2-sol`) | `low` for small, bounded tasks. `medium` for medium or complex tasks. Never `high`. |
+| Claude (`opus`) | `medium` for performance, regressions, design, and review. |
+| Antigravity (`agy`) | `medium`. |
+| Gemini | Long-context reading of generated C, Ghidra exports, and traces. |
+
+Never pass `--max-wall` unless the user explicitly asks for it.
+
+## Running a task
+
+Task files, result notes, logs, and the global lock live outside the repository under `~/Developer/motorstorm-work/`:
+
+- Task files, outputs, and notes: `~/Developer/motorstorm-work/agent-tasks/<task-id>/task.md`, `<run_id>.out`, and `result.md`
+- Append-only log: `~/Developer/motorstorm-work/agent-log/runs.jsonl`
+- Global hardware lock: `~/Developer/motorstorm-work/agent-lock`
+
+Launch an executor run:
+
+```sh
+python3 tools/agents/run_task.py \
+  --task <task-id> --step <step> --task-type <type> \
+  --agent codex|claude|agy --model <model> --effort <effort> \
+  [--session new|reuse:<id>] [--worktree <path>] [--needs-lock]
+```
+
+Pass `--needs-lock` for builds, game runs, benchmarks, and Metal tests so GPU/benchmark runs never overlap builds or concurrent runs on this Mac.
+
+Repeat `--add-dir <path>` for extra workspace directories on Claude, Codex, or Antigravity. Treat paths listed as read-only in the task as read-only even when the harness grants write access. Repeat `--allow-tools <spec>` on Claude to allow tool permission specs such as `'Bash(git diff *)'`. Other harnesses reject `--allow-tools`.
+
+Record orchestrator token counts in `runs.jsonl` with `--orchestrator-usage`. Supply a task ID and non-negative integer counts:
+
+```sh
+python3 tools/agents/run_task.py --orchestrator-usage --task <task-id> \
+  --tokens-in <int> --tokens-out <int> [--model <name>] [--note <text>]
+```
+
+After reading `result.md` and decisive excerpts from `<run_id>.out`, record the outcome in `runs.jsonl`:
+
+```sh
+python3 tools/agents/run_task.py --mark <run_id> --outcome kept|fixed|rejected|escalated|limit [--cause "<reason>"]
+```
+
+Provide `--cause` for every outcome other than `kept` (`fixed`, `rejected`, `escalated`, `limit`).
+
+## Standing rules
+
+- Never run `lldb` (or other macOS Developer Tools attach/profile commands that can trigger a password prompt) inside a headless executor session. If debugging needs `lldb`, stop and record the exact command in `result.md` so the orchestrator notifies the user before running it.
+- Run `pgrep -x MotorStormRecomp` before any game run, and never kill a game process you did not start.
+- Never commit or push secrets, game files, or game-derived data (including Ghidra outputs, local task files, or run logs).
+- Leave iOS work and the `port/macos-baseline.json` / `build/macos-stable` macOS snapshot untouched unless explicitly tasked.
+- Open one standalone GitHub issue per finding from work or review. Include context, label guesses, pass the body via `gh --body-file`, and read the posted issue back.
+- Keep performance changes only for a real gain on the same machine and scene. Alternate A/B/A/B with at least two runs each. Discard disturbed runs and explain why. Probes and bisects provide evidence and cannot alone prove a single-line cause.
+- Keep output short with `tail`, `grep`, or line ranges. Never dump logs, traces, or generated code. Compare images by numbers first and use at most two crops of 768 px or less per side. Wait with one blocking call and never short-poll.
+- A still capture proves neither a hang nor progress. Check frame and present counters and logs first. Keep screenshots outside timed benchmark windows.
+- A green exit code alone proves nothing. Grep both baseline and change logs for failure signatures, report checks not run, and treat `SKIPPED` as not a pass.
+- Use `graphify` for repository navigation, `ponytail` for minimal complete edits, and `caveman` for agent-to-agent chat. Write task files and result notes in plain sentences.
+- Executors never merge or push; only the orchestrator pushes topic branches to `origin` and merges via PR into protected `main`.
+- Add `Co-Authored-By:` trailers on every commit for every participating AI so GitHub shows solo or multi-AI attribution: `Co-Authored-By: Antigravity <noreply@antigravity.google>`, `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (or exact Claude model `Claude Sonnet 5.5` / `Claude Haiku 5.5`), and `Co-Authored-By: Codex <codex@openai.com>`. Include every AI that designed, implemented, or reviewed the commit.
+
+## Later (off in v1)
+
+The following additions are deferred until enough logged runs exist to evaluate them from measurements:
+
+- Periodic log review every N tasks to propose workflow or routing updates for user approval.
+- Head-to-head runs on small bounded tasks.
+- Evaluating `rtk` output compression.
+- Model routing table derived from measured run outcomes.

@@ -1,0 +1,1104 @@
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+AGENTS_DIR = Path(__file__).resolve().parent
+if str(AGENTS_DIR) not in sys.path:
+    sys.path.insert(0, str(AGENTS_DIR))
+
+import run_task  # noqa: E402
+
+
+EXPECTED_RECORD_KEYS = {
+    "type",
+    "run_id",
+    "ts",
+    "workflow_version",
+    "task_id",
+    "step",
+    "task_type",
+    "agent",
+    "model",
+    "effort",
+    "session_id",
+    "session_mode",
+    "tokens_in",
+    "tokens_out",
+    "cost",
+    "wall_s",
+    "exit",
+    "outcome",
+    "failure_cause",
+}
+
+
+class TestRecordLogMark(unittest.TestCase):
+    def test_build_record_fields(self):
+        rec = run_task.build_record(
+            task_id="t-100",
+            step="implement",
+            task_type="code",
+            agent="claude",
+            model="haiku",
+            effort="low",
+            session_id="sess-abc",
+            session_mode="new",
+            usage={
+                "tokens_in": 120,
+                "tokens_out": 34,
+                "cost": 0.0012,
+                "limit_hit": False,
+                "extra_prompt_leak": "secret",
+            },
+            wall_s=1.25,
+            exit=0,
+            workflow_version="1",
+        )
+        self.assertEqual(set(rec.keys()), EXPECTED_RECORD_KEYS)
+        self.assertEqual(rec["type"], "run")
+        self.assertRegex(rec["run_id"], r"^r-[0-9a-f]{12}$")
+        parsed_ts = datetime.fromisoformat(rec["ts"].replace("Z", "+00:00"))
+        self.assertIsNotNone(parsed_ts.tzinfo)
+        self.assertEqual(rec["workflow_version"], "1")
+        self.assertEqual(rec["tokens_in"], 120)
+        self.assertEqual(rec["tokens_out"], 34)
+        self.assertEqual(rec["cost"], 0.0012)
+        self.assertEqual(rec["wall_s"], 1.25)
+        self.assertEqual(rec["exit"], 0)
+        self.assertIsNone(rec["outcome"])
+        self.assertIsNone(rec["failure_cause"])
+        self.assertNotIn("extra_prompt_leak", rec)
+        self.assertNotIn("limit_hit", rec)
+
+    def test_append_is_one_line_each(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "sub" / "runs.jsonl"
+            errors = []
+
+            def worker(tid: int):
+                try:
+                    for i in range(50):
+                        rec = run_task.build_record(
+                            task_id=f"t-{tid}",
+                            step=f"s-{i}",
+                            task_type="code",
+                            agent="claude",
+                            model="haiku",
+                            effort="low",
+                            session_id=None,
+                            session_mode="new",
+                            usage={"tokens_in": i, "tokens_out": 1, "cost": None},
+                            wall_s=0.1,
+                            exit=0,
+                            workflow_version="1",
+                        )
+                        run_task.append_record(log, rec)
+                except BaseException as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(t,)) for t in range(4)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+
+            self.assertEqual(errors, [])
+            lines = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 200)
+            parsed = [json.loads(line) for line in lines]
+            self.assertEqual(len({p["run_id"] for p in parsed}), 200)
+
+    def test_mark_appends_mark_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "runs.jsonl"
+            rec = run_task.build_record(
+                task_id="t-1",
+                step="test",
+                task_type="code",
+                agent="codex",
+                model="m",
+                effort="low",
+                session_id="s-1",
+                session_mode="new",
+                usage={"tokens_in": 10, "tokens_out": 5, "cost": None},
+                wall_s=0.5,
+                exit=0,
+                workflow_version="1",
+            )
+            run_task.append_record(log, rec)
+            run_task.mark(log, rec["run_id"], "rejected", "failed unit tests")
+
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lines), 2)
+            mark_rec = lines[1]
+            self.assertEqual(
+                set(mark_rec.keys()),
+                {"type", "run_id", "outcome", "failure_cause", "ts"},
+            )
+            self.assertEqual(mark_rec["type"], "mark")
+            self.assertEqual(mark_rec["run_id"], rec["run_id"])
+            self.assertEqual(mark_rec["outcome"], "rejected")
+            self.assertEqual(mark_rec["failure_cause"], "failed unit tests")
+            self.assertTrue(re.match(r"^\d{4}-\d{2}-\d{2}T", mark_rec["ts"]))
+
+    def test_mark_unknown_run_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_log = Path(tmp) / "missing.jsonl"
+            with self.assertRaises(KeyError):
+                run_task.mark(missing_log, "r-000000000000", "kept", None)
+            self.assertFalse(missing_log.exists())
+
+            log = Path(tmp) / "runs.jsonl"
+            rec = run_task.build_record(
+                task_id="t-1",
+                step="s",
+                task_type="code",
+                agent="claude",
+                model="haiku",
+                effort="low",
+                session_id=None,
+                session_mode="new",
+                usage={},
+                wall_s=0.1,
+                exit=0,
+                workflow_version="1",
+            )
+            run_task.append_record(log, rec)
+            before = log.read_text(encoding="utf-8")
+            with self.assertRaises(KeyError):
+                run_task.mark(log, "r-ffffffffffff", "kept", None)
+            self.assertEqual(log.read_text(encoding="utf-8"), before)
+
+    def test_mark_rejects_bad_outcome(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "runs.jsonl"
+            rec = run_task.build_record(
+                task_id="t-1",
+                step="s",
+                task_type="code",
+                agent="claude",
+                model="haiku",
+                effort="low",
+                session_id=None,
+                session_mode="new",
+                usage={},
+                wall_s=0.1,
+                exit=0,
+                workflow_version="1",
+            )
+            run_task.append_record(log, rec)
+            before = log.read_text(encoding="utf-8")
+            with self.assertRaises(ValueError):
+                run_task.mark(log, rec["run_id"], "bogus", "some cause")
+            self.assertEqual(log.read_text(encoding="utf-8"), before)
+
+    def test_mark_non_kept_requires_cause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "runs.jsonl"
+            rec = run_task.build_record(
+                task_id="t-1",
+                step="s",
+                task_type="code",
+                agent="claude",
+                model="haiku",
+                effort="low",
+                session_id=None,
+                session_mode="new",
+                usage={},
+                wall_s=0.1,
+                exit=0,
+                workflow_version="1",
+            )
+            run_task.append_record(log, rec)
+            before = log.read_text(encoding="utf-8")
+            for bad_cause in (None, "", "   "):
+                with self.assertRaises(ValueError):
+                    run_task.mark(log, rec["run_id"], "rejected", bad_cause)
+            self.assertEqual(log.read_text(encoding="utf-8"), before)
+            run_task.mark(log, rec["run_id"], "kept", None)
+            self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_workflow_version_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "WORKFLOW.md"
+            self.assertEqual(run_task.read_workflow_version(missing), "unknown")
+
+            no_header = Path(tmp) / "NOHEADER.md"
+            no_header.write_text("# Workflow\nSome text\n", encoding="utf-8")
+            self.assertEqual(run_task.read_workflow_version(no_header), "unknown")
+
+            valid = Path(tmp) / "VALID.md"
+            valid.write_text("workflow_version: 1\n\n# Workflow\n", encoding="utf-8")
+            self.assertEqual(run_task.read_workflow_version(valid), "1")
+
+
+class TestCLICommandsAndParsing(unittest.TestCase):
+    FIXTURES = AGENTS_DIR / "fixtures"
+
+    def test_parse_claude_fixture(self):
+        raw = (self.FIXTURES / "claude.json").read_text(encoding="utf-8")
+        parsed = run_task.parse_output("claude", raw)
+        self.assertEqual(parsed["session_id"], "11111111-1111-4111-8111-111111111111")
+        self.assertEqual(parsed["tokens_in"], 2 + 23699 + 11370)
+        self.assertEqual(parsed["tokens_out"], 4)
+        self.assertAlmostEqual(parsed["cost"], 0.0048557)
+        self.assertFalse(parsed["limit_hit"])
+
+    def test_parse_codex_fixture(self):
+        raw = (self.FIXTURES / "codex.jsonl").read_text(encoding="utf-8")
+        parsed = run_task.parse_output("codex", raw)
+        self.assertEqual(parsed["session_id"], "33333333-3333-4333-8333-333333333333")
+        self.assertEqual(parsed["tokens_in"], 20440)
+        self.assertEqual(parsed["tokens_out"], 5)
+        self.assertIsNone(parsed["cost"])
+        self.assertFalse(parsed["limit_hit"])
+
+    def test_parse_agy_fixture(self):
+        raw = (self.FIXTURES / "agy.json").read_text(encoding="utf-8")
+        parsed = run_task.parse_output("agy", raw)
+        self.assertEqual(parsed["session_id"], "44444444-4444-4444-8444-444444444444")
+        self.assertEqual(parsed["tokens_in"], 13100)
+        self.assertEqual(parsed["tokens_out"], 2)
+        self.assertIsNone(parsed["cost"])
+        self.assertFalse(parsed["limit_hit"])
+
+    def test_parse_garbage(self):
+        for agent in ("claude", "codex", "agy"):
+            for payload in ("not json", ""):
+                parsed = run_task.parse_output(agent, payload)
+                self.assertEqual(
+                    parsed,
+                    {
+                        "session_id": None,
+                        "tokens_in": None,
+                        "tokens_out": None,
+                        "cost": None,
+                        "limit_hit": False,
+                    },
+                )
+
+    def test_parse_limit_message(self):
+        claude_err = json.dumps(
+            {
+                "type": "result",
+                "is_error": True,
+                "subtype": "error",
+                "api_error_status": 429,
+                "result": "You've hit your usage limit",
+            }
+        )
+        self.assertTrue(run_task.parse_output("claude", claude_err)["limit_hit"])
+
+        codex_err = "\n".join(
+            [
+                '{"type":"thread.started","thread_id":"33333333-3333-4333-8333-333333333333"}',
+                '{"type":"error","message":"You\'ve hit your usage limit for Codex."}',
+                '{"type":"turn.failed","error":{"message":"You\'ve hit your usage limit"}}',
+            ]
+        )
+        parsed_codex = run_task.parse_output("codex", codex_err)
+        self.assertTrue(parsed_codex["limit_hit"])
+        self.assertEqual(parsed_codex["session_id"], "33333333-3333-4333-8333-333333333333")
+
+        agy_err = json.dumps(
+            {
+                "conversation_id": "44444444-4444-4444-8444-444444444444",
+                "status": "ERROR",
+                "error": "Quota exceeded (429 rate limit)",
+            }
+        )
+        self.assertTrue(run_task.parse_output("agy", agy_err)["limit_hit"])
+
+        self.assertTrue(run_task.parse_output("claude", "Error: rate limit exceeded")["limit_hit"])
+
+        benign = json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "session_id": "s-ok",
+                "result": "The code handles rate limit errors properly.",
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }
+        )
+        self.assertFalse(run_task.parse_output("claude", benign)["limit_hit"])
+
+        codex_transient = "\n".join(
+            [
+                '{"type":"thread.started","thread_id":"33333333-3333-4333-8333-333333333333"}',
+                '{"type":"error","message":"429 rate limit exceeded, retrying..."}',
+                '{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":5}}',
+            ]
+        )
+        parsed_transient = run_task.parse_output("codex", codex_transient)
+        self.assertFalse(parsed_transient["limit_hit"])
+        self.assertEqual(parsed_transient["tokens_in"], 100)
+
+    def test_build_cmd_resume_claude(self):
+        task_dir = Path("/tmp/tasks/t-1")
+        cmd_new = run_task.build_cmd("claude", "haiku", "low", "Do work", None, Path("/tmp/wt"), task_dir)
+        self.assertEqual(cmd_new[0], "claude")
+        self.assertIn("--model", cmd_new)
+        self.assertIn("haiku", cmd_new)
+        self.assertIn("--effort", cmd_new)
+        self.assertIn("low", cmd_new)
+        self.assertEqual(cmd_new[cmd_new.index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(cmd_new[cmd_new.index("--add-dir") + 1], str(task_dir))
+        self.assertNotIn("--resume", cmd_new)
+        self.assertEqual(cmd_new[-2:], ["--", "Do work"])
+
+        cmd = run_task.build_cmd("claude", "haiku", "low", "Do work", "sess-1", Path("/tmp/wt"), task_dir)
+        idx = cmd.index("--resume")
+        self.assertEqual(cmd[idx + 1], "sess-1")
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(cmd[-2:], ["--", "Do work"])
+
+    def test_build_cmd_resume_codex(self):
+        task_dir = Path("/tmp/tasks/t-1")
+        cmd_new = run_task.build_cmd("codex", "gpt-6.2-sol", "low", "Do work", None, Path("/tmp/wt"), task_dir)
+        self.assertEqual(cmd_new[:3], ["codex", "exec", "--json"])
+        self.assertIn("-C", cmd_new)
+        self.assertEqual(cmd_new[cmd_new.index("-s") + 1], "workspace-write")
+        self.assertEqual(cmd_new[cmd_new.index("--add-dir") + 1], str(task_dir))
+        self.assertIn("model_reasoning_effort=low", cmd_new)
+        self.assertEqual(cmd_new[-1], "Do work")
+
+        cmd = run_task.build_cmd("codex", "gpt-6.2-sol", "medium", "Do work", "thread-1", Path("/tmp/wt"), task_dir)
+        self.assertEqual(cmd[:4], ["codex", "exec", "resume", "--json"])
+        self.assertNotIn("-C", cmd)
+        self.assertNotIn("-s", cmd)
+        self.assertNotIn("--add-dir", cmd)
+        self.assertIn("model_reasoning_effort=medium", cmd)
+        self.assertEqual(cmd[-2:], ["thread-1", "Do work"])
+
+    def test_build_cmd_resume_agy(self):
+        task_dir = Path("/tmp/tasks/t-1")
+        cmd_new = run_task.build_cmd("agy", "gemini-4-carbon-low", "low", "Do work", None, Path("/tmp/wt"), task_dir)
+        self.assertEqual(cmd_new[0], "agy")
+        self.assertNotIn("-p", cmd_new)
+        self.assertNotIn("--conversation", cmd_new)
+        self.assertEqual(cmd_new[cmd_new.index("--output-format") + 1], "json")
+        self.assertEqual(cmd_new[cmd_new.index("--mode") + 1], "auto")
+        self.assertEqual(cmd_new[cmd_new.index("--add-dir") + 1], str(task_dir))
+        self.assertIn("--effort", cmd_new)
+        self.assertEqual(cmd_new[-1], "-p=Do work")
+
+        cmd = run_task.build_cmd("agy", "gemini-4-carbon-low", "low", "Do work", "conv-1", Path("/tmp/wt"), task_dir)
+        self.assertNotIn("-p", cmd)
+        idx = cmd.index("--conversation")
+        self.assertEqual(cmd[idx + 1], "conv-1")
+        self.assertEqual(cmd[cmd.index("--output-format") + 1], "json")
+        self.assertEqual(cmd[cmd.index("--mode") + 1], "auto")
+        self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(task_dir))
+        self.assertIn("--model", cmd)
+        self.assertIn("--effort", cmd)
+        self.assertEqual(cmd[-1], "-p=Do work")
+
+    def test_compact_cmd(self):
+        c_claude = run_task.compact_cmd("claude", "sess-1")
+        self.assertIsNotNone(c_claude)
+        self.assertEqual(c_claude[:2], ["claude", "-p"])
+        self.assertIn("--resume", c_claude)
+        self.assertIn("sess-1", c_claude)
+        self.assertIn("/compact", c_claude)
+
+        self.assertIsNone(run_task.compact_cmd("codex", "thread-1"))
+
+        c_agy = run_task.compact_cmd("agy", "conv-1")
+        self.assertEqual(c_agy, ["agy", "--output-format", "json", "--conversation", "conv-1", "-p=/compact"])
+
+
+class TestRunnerMain(unittest.TestCase):
+    FIXTURES = AGENTS_DIR / "fixtures"
+
+    def _setup_env(self, tmp: str):
+        root = Path(tmp)
+        tasks_dir = root / "agent-tasks"
+        task_dir = tasks_dir / "t-001"
+        task_dir.mkdir(parents=True)
+        (task_dir / "task.md").write_text("UNIQUE_TASK_SENTINEL Fix thing.\n", encoding="utf-8")
+
+        workflow = root / "WORKFLOW.md"
+        workflow.write_text(
+            "workflow_version: 1\n\n## Roles\nOrchestrator.\n\n"
+            "## Standing rules\nAlways check pgrep -x MotorStormRecomp.\n\n"
+            "## Later\nOff.\n",
+            encoding="utf-8",
+        )
+        log = root / "agent-log" / "runs.jsonl"
+        lock_file = root / "agent-lock"
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        argv_log = root / "argv.log"
+        return root, tasks_dir, workflow, log, lock_file, bin_dir, argv_log
+
+    def _make_fake_cli(self, bin_dir: Path, name: str, script_body: str) -> Path:
+        path = bin_dir / name
+        path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + script_body, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def _run_main(self, argv: list[str], bin_dir: Path | None = None):
+        old_path = os.environ.get("PATH")
+        if bin_dir is not None:
+            os.environ["PATH"] = f"{bin_dir}:{old_path or ''}"
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        try:
+            with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                rc = run_task.main(argv)
+        finally:
+            if bin_dir is not None:
+                if old_path is None:
+                    os.environ.pop("PATH", None)
+                else:
+                    os.environ["PATH"] = old_path
+        return rc, out_buf.getvalue(), err_buf.getvalue()
+
+    def test_executor_flags_reach_supported_harnesses(self):
+        for agent in ("claude", "codex", "agy"):
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as tmp:
+                root, tasks_dir, workflow, log, _, _, _ = self._setup_env(tmp)
+                extra_dirs = [root / "extra source", root / "reference"]
+                for directory in extra_dirs:
+                    directory.mkdir()
+                paths = [str(directory.resolve()) for directory in extra_dirs]
+                tools = ["Bash(git diff *)", "Read"]
+                argv = [
+                    "--task", "t-001", "--step", "impl", "--task-type", "code",
+                    "--agent", agent, "--model", "test", "--effort", "low",
+                    "--worktree", str(root), "--tasks-dir", str(tasks_dir),
+                    "--workflow", str(workflow), "--log", str(log),
+                    "--add-dir", paths[0], "--add-dir", paths[1],
+                ]
+                if agent == "claude":
+                    argv.extend(["--allow-tools", tools[0], "--allow-tools", tools[1]])
+                with mock.patch.object(run_task, "_execute_cli", return_value=(0, "", "", 0)) as execute:
+                    rc, _, err = self._run_main(argv)
+                self.assertEqual(rc, 0, err)
+                cmd = execute.call_args.args[0]
+                task_dir = str((tasks_dir / "t-001").resolve())
+                if agent == "claude":
+                    index = cmd.index("--add-dir")
+                    self.assertEqual(cmd[index + 1:index + 4], [task_dir, *paths])
+                    index = cmd.index("--allowedTools")
+                    self.assertEqual(cmd[index + 1:index + 3], tools)
+                    self.assertEqual(cmd[-2], "--")
+                else:
+                    self.assertEqual(
+                        [cmd[i + 1] for i, val in enumerate(cmd) if val == "--add-dir"],
+                        [task_dir, *paths],
+                    )
+
+    def test_add_dir_is_resolved_relative_to_caller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, _, _, _ = self._setup_env(tmp)
+            caller = root / "caller"
+            extra = caller / "extra"
+            extra.mkdir(parents=True)
+            original_cwd = Path.cwd()
+            try:
+                os.chdir(caller)
+                with mock.patch.object(run_task, "_execute_cli", return_value=(0, "", "", 0)) as execute:
+                    rc, _, err = self._run_main([
+                        "--task", "t-001", "--step", "impl", "--task-type", "code",
+                        "--agent", "codex", "--model", "test", "--effort", "low",
+                        "--worktree", str(root), "--tasks-dir", str(tasks_dir),
+                        "--workflow", str(workflow), "--log", str(log),
+                        "--add-dir", "extra",
+                    ])
+            finally:
+                os.chdir(original_cwd)
+            self.assertEqual(rc, 0, err)
+            cmd = execute.call_args.args[0]
+            self.assertIn(str(extra.resolve()), [cmd[i + 1] for i, val in enumerate(cmd) if val == "--add-dir"])
+
+    def test_add_dir_rejects_missing_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "missing"
+            rc, _, err = self._run_main([
+                "--task", "t-001", "--step", "impl", "--task-type", "code",
+                "--agent", "codex", "--model", "test", "--effort", "low",
+                "--worktree", str(root), "--add-dir", str(missing),
+            ])
+            self.assertEqual(rc, 2)
+            self.assertIn(f"--add-dir directory not found: {missing.resolve()}", err)
+
+    def test_non_executor_modes_reject_executor_flags(self):
+        for mode in (
+            ["--mark", "r-x", "--outcome", "kept"],
+            ["--orchestrator-usage", "--task", "t", "--tokens-in", "1", "--tokens-out", "1"],
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "runs.jsonl"
+                for flag, value in (("--add-dir", tmp), ("--allow-tools", "Read")):
+                    with self.subTest(mode=mode[0], flag=flag):
+                        rc, _, err = self._run_main([*mode, flag, value, "--log", str(log)])
+                        self.assertEqual(rc, 2)
+                        self.assertIn(flag, err)
+                        self.assertFalse(log.exists())
+
+    def test_mark_and_orchestrator_usage_are_mutually_exclusive(self):
+        rc, _, _ = self._run_main(["--mark", "r-x", "--orchestrator-usage"])
+        self.assertEqual(rc, 2)
+
+    def test_add_dir_rejected_by_codex_resume(self):
+        with self.assertRaisesRegex(ValueError, "--add-dir is not supported by codex exec resume"):
+            run_task.build_cmd("codex", "test", "low", "prompt", "thread-1", Path("."), add_dirs=["extra"])
+
+    def test_allow_tools_rejected_by_non_claude_harnesses(self):
+        for agent in ("codex", "agy"):
+            with self.subTest(agent=agent), mock.patch.object(run_task, "_execute_cli") as execute:
+                rc, _, err = self._run_main([
+                    "--task", "t-001", "--step", "impl", "--task-type", "code",
+                    "--agent", agent, "--model", "test", "--effort", "low", "--allow-tools", "Read",
+                ])
+                self.assertEqual(rc, 2)
+                self.assertIn(f"--allow-tools is not supported by {agent}", err)
+                execute.assert_not_called()
+
+    def test_orchestrator_usage_appends_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "runs.jsonl"
+            workflow = Path(tmp) / "WORKFLOW.md"
+            workflow.write_text("workflow_version: 3\n", encoding="utf-8")
+            run_task.append_record(log, {"type": "run"})
+            with mock.patch.object(run_task, "_utc_now", return_value="2026-12-17T00:00:00Z"):
+                rc, _, err = self._run_main([
+                    "--orchestrator-usage", "--task", "t-001", "--tokens-in", "123", "--tokens-out", "0",
+                    "--model", "agy", "--note", "Task finished.", "--workflow", str(workflow), "--log", str(log),
+                ])
+            self.assertEqual(rc, 0, err)
+            self.assertEqual([json.loads(line) for line in log.read_text().splitlines()], [
+                {"type": "run"},
+                {
+                    "type": "orchestrator_usage", "ts": "2026-12-17T00:00:00Z", "workflow_version": "3",
+                    "task_id": "t-001", "role": "orchestrator", "model": "agy",
+                    "tokens_in": 123, "tokens_out": 0, "note": "Task finished.",
+                },
+            ])
+
+    def test_orchestrator_usage_rejects_invalid_arguments(self):
+        for flag, value in (
+            ("--task", None), ("--task", " "),
+            ("--tokens-in", None), ("--tokens-out", None),
+            ("--tokens-in", "-1"), ("--tokens-out", "-1"),
+            ("--tokens-in", "1.5"), ("--tokens-out", "abc"),
+        ):
+            with self.subTest(flag=flag, value=value), tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "runs.jsonl"
+                args = {"--task": "t-001", "--tokens-in": "10", "--tokens-out": "20"}
+                args[flag] = value
+                argv = ["--orchestrator-usage", "--log", str(log)]
+                for name, argument in args.items():
+                    if argument is not None:
+                        argv.extend([name, argument])
+                rc, _, err = self._run_main(argv)
+                self.assertEqual(rc, 2)
+                self.assertIn(flag, err)
+                self.assertFalse(log.exists())
+
+    def test_workflow_document_size_ratchets(self):
+        root = Path(__file__).resolve().parents[2]
+        self.assertLessEqual((root / "AGENTS.md").stat().st_size, 8192)
+        rules = run_task.read_standing_rules(root / "WORKFLOW.md")
+        self.assertTrue(rules)
+        self.assertLessEqual(sum(line.startswith("- ") for line in rules.splitlines()), 25)
+
+    def test_main_writes_one_record_and_output_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, argv_log = self._setup_env(tmp)
+            fixture = self.FIXTURES / "claude.json"
+            self._make_fake_cli(
+                bin_dir,
+                "claude",
+                f'echo "$*" >> "{argv_log}"\ncat "{fixture}"\n',
+            )
+            rc, out, _ = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "impl",
+                    "--task-type", "code",
+                    "--agent", "claude",
+                    "--model", "haiku",
+                    "--effort", "low",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+
+            self.assertEqual(rc, 0)
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lines), 1)
+            rec = lines[0]
+            self.assertEqual(out.strip(), rec["run_id"])
+            self.assertEqual(rec["type"], "run")
+            self.assertEqual(rec["agent"], "claude")
+            self.assertEqual(rec["tokens_in"], 2 + 23699 + 11370)
+            self.assertEqual(rec["tokens_out"], 4)
+            self.assertEqual(rec["session_mode"], "new")
+            self.assertEqual(rec["workflow_version"], "1")
+            self.assertEqual(rec["exit"], 0)
+            out_file = tasks_dir / "t-001" / f"{rec['run_id']}.out"
+            self.assertTrue(out_file.is_file())
+            self.assertEqual(out_file.read_text(encoding="utf-8"), fixture.read_text(encoding="utf-8"))
+            expected_result_path = (tasks_dir / "t-001" / "result.md").resolve()
+            self.assertIn(f"Write your result note to {expected_result_path}.", argv_log.read_text(encoding="utf-8"))
+
+    def test_main_reuse_runs_compact_first_and_logs_compact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, argv_log = self._setup_env(tmp)
+            prev_task_dir = tasks_dir / "t-prev"
+            prev_task_dir.mkdir()
+            (prev_task_dir / "result.md").write_text("PREV_NOTE_SENTINEL Did prior task.\n", encoding="utf-8")
+            prior_rec = run_task.build_record(
+                task_id="t-prev",
+                step="impl",
+                task_type="code",
+                agent="claude",
+                model="haiku",
+                effort="low",
+                session_id="11111111-1111-4111-8111-111111111111",
+                session_mode="new",
+                usage={"tokens_in": 100, "tokens_out": 20, "cost": 0.002},
+                wall_s=1.0,
+                exit=0,
+                workflow_version="1",
+            )
+            run_task.append_record(log, prior_rec)
+
+            fixture = self.FIXTURES / "claude.json"
+            self._make_fake_cli(
+                bin_dir,
+                "claude",
+                f'printf "%s\\n" "$*" >> "{argv_log}"\ncat "{fixture}"\n',
+            )
+            rc, out, _ = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "fix",
+                    "--task-type", "code",
+                    "--agent", "claude",
+                    "--model", "haiku",
+                    "--effort", "low",
+                    "--session", "reuse:11111111-1111-4111-8111-111111111111",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+
+            self.assertEqual(rc, 0)
+            calls = argv_log.read_text(encoding="utf-8").splitlines()
+            self.assertGreaterEqual(len(calls), 2)
+            self.assertIn("--resume 11111111-1111-4111-8111-111111111111 /compact", calls[0])
+            self.assertIn("--resume 11111111-1111-4111-8111-111111111111", calls[1])
+            self.assertIn("PREV_NOTE_SENTINEL", "\n".join(calls[1:]))
+
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lines), 3)
+            compact_rec, main_rec = lines[1], lines[2]
+            self.assertEqual(compact_rec["step"], "fix:compact")
+            self.assertAlmostEqual(compact_rec["cost"], 0.0048557 - 0.002)
+            self.assertEqual(main_rec["step"], "fix")
+            self.assertAlmostEqual(main_rec["cost"], 0.0)
+            self.assertEqual(out.strip(), main_rec["run_id"])
+
+    def test_main_reuse_agy_subtracts_cumulative_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, _ = self._setup_env(tmp)
+            (tasks_dir / "t-001" / "result.md").write_text("Note.\n", encoding="utf-8")
+            prior = run_task.build_record(
+                task_id="t-001",
+                step="impl",
+                task_type="code",
+                agent="agy",
+                model="gemini-4-carbon-low",
+                effort="low",
+                session_id="44444444-4444-4444-8444-444444444444",
+                session_mode="new",
+                usage={"tokens_in": 10000, "tokens_out": 1, "cost": None},
+                wall_s=1.0,
+                exit=0,
+                workflow_version="1",
+            )
+            run_task.append_record(log, prior)
+            fixture = self.FIXTURES / "agy.json"
+            self._make_fake_cli(bin_dir, "agy", f'cat "{fixture}"\n')
+
+            rc, _, _ = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "fix",
+                    "--task-type", "code",
+                    "--agent", "agy",
+                    "--model", "gemini-4-carbon-low",
+                    "--effort", "low",
+                    "--session", "reuse:44444444-4444-4444-8444-444444444444",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+
+            self.assertEqual(rc, 0)
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(lines[1]["tokens_in"], 3100)
+            self.assertEqual(lines[1]["tokens_out"], 1)
+            self.assertEqual(lines[2]["tokens_in"], 0)
+            self.assertEqual(lines[2]["tokens_out"], 0)
+
+    def test_main_reuse_fallback_when_no_compact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, argv_log = self._setup_env(tmp)
+            (tasks_dir / "t-001" / "result.md").write_text("PREV_NOTE_SENTINEL Done.\n", encoding="utf-8")
+            fixture = self.FIXTURES / "codex.jsonl"
+            self._make_fake_cli(
+                bin_dir,
+                "codex",
+                f'printf "%s\\n" "$*" >> "{argv_log}"\ncat "{fixture}"\n',
+            )
+            rc, _, _ = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "fix",
+                    "--task-type", "code",
+                    "--agent", "codex",
+                    "--model", "gpt-6.2-sol",
+                    "--effort", "low",
+                    "--session", "reuse:thread-999",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+
+            self.assertEqual(rc, 0)
+            calls_text = argv_log.read_text(encoding="utf-8")
+            self.assertNotIn("resume", calls_text)
+            self.assertIn("Previous result note:", calls_text)
+            self.assertIn("PREV_NOTE_SENTINEL", calls_text)
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(lines[0]["session_mode"], "reuse-fallback")
+
+    def test_main_reuse_fallback_requires_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, argv_log = self._setup_env(tmp)
+            fixture = self.FIXTURES / "codex.jsonl"
+            self._make_fake_cli(bin_dir, "codex", f'touch "{argv_log}"\ncat "{fixture}"\n')
+            rc, _, err = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "fix",
+                    "--task-type", "code",
+                    "--agent", "codex",
+                    "--model", "gpt-6.2-sol",
+                    "--effort", "low",
+                    "--session", "reuse:thread-999",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+            self.assertEqual(rc, 2)
+            self.assertIn("result.md", err)
+            self.assertFalse(argv_log.exists())
+
+    def test_lock_timeout_exits_75(self):
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, argv_log = self._setup_env(tmp)
+            fixture = self.FIXTURES / "claude.json"
+            self._make_fake_cli(bin_dir, "claude", f'touch "{argv_log}"\ncat "{fixture}"\n')
+            lock_fd = os.open(str(lock_file), os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.write(lock_fd, b"99999 other-task\n")
+                rc, _, err = self._run_main(
+                    [
+                        "--task", "t-001",
+                        "--step", "bench",
+                        "--task-type", "bench",
+                        "--agent", "claude",
+                        "--model", "haiku",
+                        "--effort", "low",
+                        "--needs-lock",
+                        "--lock-timeout", "0.2",
+                        "--worktree", str(root),
+                        "--tasks-dir", str(tasks_dir),
+                        "--log", str(log),
+                        "--lock-file", str(lock_file),
+                        "--workflow", str(workflow),
+                    ],
+                    bin_dir=bin_dir,
+                )
+            finally:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+
+            self.assertEqual(rc, 75)
+            self.assertIn("99999 other-task", err)
+            self.assertFalse(argv_log.exists())
+
+    def test_mark_unknown_exits_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "runs.jsonl"
+            rc, _, err = self._run_main(["--mark", "r-000000000000", "--outcome", "kept", "--log", str(log)])
+            self.assertEqual(rc, 2)
+            self.assertIn("unknown run_id", err)
+            self.assertFalse(log.exists())
+
+    def test_bad_worktree_exits_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, _, _ = self._setup_env(tmp)
+            rc, _, err = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "impl",
+                    "--task-type", "code",
+                    "--agent", "claude",
+                    "--model", "haiku",
+                    "--effort", "low",
+                    "--worktree", str(root / "does-not-exist"),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ]
+            )
+            self.assertEqual(rc, 2)
+            self.assertIn("worktree", err.lower())
+            self.assertFalse(log.exists())
+
+    def test_resolve_workflow_ignores_worktree_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wt = Path(tmp)
+            (wt / "WORKFLOW.md").write_text("workflow_version: 999\n", encoding="utf-8")
+            resolved = run_task._resolve_workflow_path(None, wt)
+            self.assertNotEqual(resolved.resolve(), (wt / "WORKFLOW.md").resolve())
+
+    def test_missing_binary_exits_127_with_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, empty_bin, _ = self._setup_env(tmp)
+            old_path = os.environ.get("PATH")
+            os.environ["PATH"] = str(empty_bin)
+            out_buf, err_buf = io.StringIO(), io.StringIO()
+            try:
+                with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                    rc = run_task.main(
+                        [
+                            "--task", "t-001",
+                            "--step", "impl",
+                            "--task-type", "code",
+                            "--agent", "claude",
+                            "--model", "haiku",
+                            "--effort", "low",
+                            "--worktree", str(root),
+                            "--tasks-dir", str(tasks_dir),
+                            "--log", str(log),
+                            "--lock-file", str(lock_file),
+                            "--workflow", str(workflow),
+                        ]
+                    )
+            finally:
+                if old_path is None:
+                    os.environ.pop("PATH", None)
+                else:
+                    os.environ["PATH"] = old_path
+
+            self.assertEqual(rc, 127)
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(lines[0]["exit"], 127)
+
+    def test_signal_exit_normalized_and_timeout_exits_124(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, _ = self._setup_env(tmp)
+            with mock.patch("run_task.subprocess.run", return_value=subprocess.CompletedProcess(["claude"], -9, stdout="", stderr="")):
+                rc, _, _ = self._run_main(
+                    [
+                        "--task", "t-001",
+                        "--step", "sig",
+                        "--task-type", "code",
+                        "--agent", "claude",
+                        "--model", "haiku",
+                        "--effort", "low",
+                        "--worktree", str(root),
+                        "--tasks-dir", str(tasks_dir),
+                        "--log", str(log),
+                        "--lock-file", str(lock_file),
+                        "--workflow", str(workflow),
+                    ],
+                    bin_dir=bin_dir,
+                )
+            self.assertEqual(rc, 137)
+
+            self._make_fake_cli(bin_dir, "claude", "sleep 2\n")
+            rc2, _, _ = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "wall",
+                    "--task-type", "code",
+                    "--agent", "claude",
+                    "--model", "haiku",
+                    "--effort", "low",
+                    "--max-wall", "0.1",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+            self.assertEqual(rc2, 124)
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(lines[0]["exit"], 137)
+            self.assertEqual(lines[1]["exit"], 124)
+
+    def test_log_has_no_prompt_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, _ = self._setup_env(tmp)
+            fixture = self.FIXTURES / "claude.json"
+            self._make_fake_cli(bin_dir, "claude", f'cat "{fixture}"\n')
+            rc, _, _ = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "impl",
+                    "--task-type", "code",
+                    "--agent", "claude",
+                    "--model", "haiku",
+                    "--effort", "low",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+
+            self.assertEqual(rc, 0)
+            log_text = log.read_text(encoding="utf-8")
+            self.assertNotIn("UNIQUE_TASK_SENTINEL", log_text)
+            self.assertNotIn("MotorStormRecomp", log_text)
+
+    def test_main_limit_hit_and_nonzero_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, _ = self._setup_env(tmp)
+            self._make_fake_cli(
+                bin_dir,
+                "claude",
+                'echo \'{"type":"result","is_error":true,"subtype":"error","api_error_status":429,"result":"You hit your usage limit"}\'\nexit 3\n',
+            )
+            rc, _, _ = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "impl",
+                    "--task-type", "code",
+                    "--agent", "claude",
+                    "--model", "haiku",
+                    "--effort", "low",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+
+            self.assertEqual(rc, 3)
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(lines[0]["exit"], 3)
+            self.assertEqual(lines[1]["type"], "mark")
+            self.assertEqual(lines[1]["outcome"], "limit")
+            self.assertEqual(lines[1]["run_id"], lines[0]["run_id"])
+
+    def test_main_garbage_output_no_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tasks_dir, workflow, log, lock_file, bin_dir, _ = self._setup_env(tmp)
+            self._make_fake_cli(bin_dir, "claude", 'echo "not json"\nexit 1\n')
+            rc, _, _ = self._run_main(
+                [
+                    "--task", "t-001",
+                    "--step", "impl",
+                    "--task-type", "code",
+                    "--agent", "claude",
+                    "--model", "haiku",
+                    "--effort", "low",
+                    "--worktree", str(root),
+                    "--tasks-dir", str(tasks_dir),
+                    "--log", str(log),
+                    "--lock-file", str(lock_file),
+                    "--workflow", str(workflow),
+                ],
+                bin_dir=bin_dir,
+            )
+
+            self.assertEqual(rc, 1)
+            lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(lines), 1)
+            self.assertIsNone(lines[0]["tokens_in"])
+            self.assertIsNone(lines[0]["tokens_out"])
+            self.assertIsNone(lines[0]["cost"])
+            self.assertEqual(lines[0]["exit"], 1)
+
+    def test_workflow_standing_rules_block_headless_lldb(self):
+        workflow_path = Path(__file__).resolve().parents[2] / "WORKFLOW.md"
+        rules = run_task.read_standing_rules(workflow_path)
+        self.assertIn("lldb", rules)
+        self.assertIn("notifies the user", rules)
+
+    def test_headless_lldb_guard_blocks_when_devtools_disabled(self):
+        with mock.patch.object(run_task.sys, "platform", "darwin"), \
+             mock.patch.object(run_task, "devtools_security_enabled", return_value=False), \
+             mock.patch.dict(run_task.os.environ, {}, clear=False):
+            run_task.os.environ.pop("RUN_TASK_DISABLE_LLDB_GUARD", None)
+            with run_task._headless_lldb_guard({"PATH": "/usr/bin:/bin"}) as guarded_env:
+                self.assertIsNotNone(guarded_env)
+                res = subprocess.run(["lldb", "--version"], env=guarded_env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 126)
+                self.assertIn("BLOCKED: lldb", res.stderr)
+                other = subprocess.run(["/usr/bin/true"], env=guarded_env, capture_output=True, text=True)
+                self.assertEqual(other.returncode, 0)
+
+        with mock.patch.object(run_task.sys, "platform", "darwin"), \
+             mock.patch.object(run_task, "devtools_security_enabled", return_value=True):
+            sentinel = {"PATH": "/usr/bin:/bin"}
+            with run_task._headless_lldb_guard(sentinel) as unguarded_env:
+                self.assertIs(unguarded_env, sentinel)
+
+
+if __name__ == "__main__":
+    unittest.main()
