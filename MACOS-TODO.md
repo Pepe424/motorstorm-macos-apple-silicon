@@ -3,7 +3,9 @@
 Details, history and results live in GitHub issues
 (https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues); this file
 only lists what is open, so it stays small. Every item is mandatory (user
-decision, 2026-12-09). Rules: `AGENTS.md` §8. Build/benchmark: `MACOS-SUMMARY.md`.
+decision, 2026-12-09). Rules: `AGENTS.md`. Build/benchmark: `MACOS-SUMMARY.md`.
+Engine docs: `docs/` (index in `README.md`); iOS is a preserved future option
+(`docs/IOS.md`), not tracked here.
 
 Standard verification unless an issue says otherwise: `tools/perf/bench.sh
 <name> 4k` and `cpu`, two runs each, idle machine; correctness = race to the

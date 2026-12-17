@@ -19,7 +19,9 @@ Git LFS is not required.
   `research/ps3recomp-commit.txt`.
 - `research/`: input hashes, pinned upstream versions, small authored control
   plans and the original resolution experiment.
-- `docs/UPSTREAM-README.md`: research history and measured limitations. References to
+- `docs/`: engine documentation (`ARCHITECTURE.md`, `RSX-PIPELINE.md`,
+  `CPU-SPU-PERFORMANCE.md`, `GAME-PATCHES.md`) and the preserved iOS option
+  with its research history and measured limitations (`IOS.md`). References to
   `logs/` refer to local evidence that is deliberately not uploaded.
 
 The main upstream is [ps3recomp](https://github.com/sp00nznet/ps3recomp).
