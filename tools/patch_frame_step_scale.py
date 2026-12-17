@@ -38,6 +38,10 @@ SITES = {
     },
 }
 DECLARATION = 'extern "C" float motorstorm_frame_step_scale(void);\n'
+# motorstorm_frame_step_scale() is 1.0 at 60 FPS. 006E58A4 adds a 1/30 s
+# step per race frame (PS3 races run at 30 FPS; probed in race at 7-199
+# calls/s), so it gets half the scale to stay real-time at any frame rate.
+HALF_SCALE = {"006E58A4"}
 
 
 def find_function(source, address):
@@ -48,13 +52,14 @@ def find_function(source, address):
     return matches[0]
 
 
-def step_lines(registers, before_add=""):
+def step_lines(registers, before_add="", address=""):
     result, state, step = (f"ctx->fpr[{index}]" for index in registers)
     add = f"{result} = ppu_fp_single(ppu_fadd({state}, "
     original = f"        {add}{step}));\n"
+    half = " * 0.5" if address in HALF_SCALE else ""
     scaled = (
         "        {\n"
-        f"            const double scaled_step = {step} * motorstorm_frame_step_scale();\n"
+        f"            const double scaled_step = {step} * motorstorm_frame_step_scale(){half};\n"
         f"{before_add}"
         f"            {add}scaled_step));\n"
         "        }\n"
@@ -68,7 +73,7 @@ def patch(source, unit):
         body = match[0]
         if hashlib.sha256(body.encode()).hexdigest() not in digests:
             raise ValueError(f"func_{address} changed; review before scaling its step")
-        original, scaled = step_lines(registers)
+        original, scaled = step_lines(registers, address=address)
         if body.count(original) != 1:
             raise ValueError(f"Expected one frame step add in func_{address}")
         declaration = DECLARATION if index == 0 else ""

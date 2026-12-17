@@ -43,7 +43,7 @@ def patch(source, unit):
         body = match[0]
         if address in step_sites:
             registers, digests = step_sites[address]
-            original, scaled = step_lines(registers)
+            original, scaled = step_lines(registers, address=address)
             if body.count(scaled) != 1:
                 raise ValueError(f"Expected one scaled step in func_{address}")
             reviewed = body.replace(scaled, original)
@@ -58,6 +58,7 @@ def patch(source, unit):
                 "            if (motorstorm_menu_probe_enabled)\n"
                 f"                motorstorm_menu_probe(0x{address}, (uint32_t)ctx->gpr[3],\n"
                 "                                      (uint32_t)ctx->lr, scaled_step);\n",
+                address,
             )
             body = body.replace(scaled, probed)
         elif address == "0056C0B0":

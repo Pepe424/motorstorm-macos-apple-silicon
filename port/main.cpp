@@ -655,7 +655,7 @@ extern "C" void motorstorm_scale_detail_distance(uint32_t resource)
  * original 30 FPS (tools/patch_frame_step.py). With the cap lifted, rescale the
  * copy to the measured flip interval so game speed stays real-time; the scale
  * (slow motion) is kept. */
-/* Real duration of the last frame in us, bounded like a 120..20 FPS frame; 0 until measured. */
+/* Real duration of the last frame in us, bounded like a 500..30 FPS frame; 0 until measured. */
 static std::atomic<int64_t> frame_real_us{0};
 
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
@@ -696,41 +696,37 @@ extern "C" float motorstorm_frame_step_scale(void)
 extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
 {
     static std::atomic<unsigned> last_flips{0};
-    static std::atomic<int64_t> last_ns{0}, frame_us{0};
+    static std::atomic<int64_t> last_ns{0}, frame_us{0}, smooth_us{0};
     if (!frame_vblanks) return;
-    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    /* Frames release on an 8.3 ms vblank grid, so the raw interval jumps
+     * between 16.7/25/33 ms frame to frame. Feed physics a running average
+     * (1/8 per displayed flip, not per timer call: the race calls this twice a
+     * frame) instead: same long-run game speed, no per-frame step jitter for
+     * controllers tuned to a fixed step (the bike's in-air balance).
+     * MOTORSTORM_DT_SMOOTH=0 restores the raw interval. */
+    static const bool smooth_on = [] { const char* e = getenv("MOTORSTORM_DT_SMOOTH"); return !e || atoi(e) != 0; }();
     const unsigned flips = cellGcm_flip_request_count();
-    const unsigned prev = last_flips.load(std::memory_order_relaxed);
+    const unsigned prev = last_flips.exchange(flips, std::memory_order_relaxed);
     if (flips != prev) {
         const unsigned df = flips - prev;
-        const int64_t prev_ns = last_ns.load(std::memory_order_relaxed);
+        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        const int64_t prev_ns = last_ns.exchange(now, std::memory_order_relaxed);
         /* Ignore multi-frame gaps (pause/loading hitches) so they don't skew frame_us. */
-        if (prev_ns && df > 0 && df <= 2)
-            frame_us.store((now - prev_ns) / 1000 / (int64_t)df, std::memory_order_relaxed);
-        last_flips.store(flips, std::memory_order_relaxed);
-        last_ns.store(now, std::memory_order_relaxed);
+        if (prev_ns && df <= 2) {
+            const int64_t us = (now - prev_ns) / 1000 / (int64_t)df;
+            /* Cap a slow frame at the PS3's 30 FPS step so the game slows down
+             * instead of taking oversized physics steps; floor at 500 FPS. */
+            const int64_t raw_us = us < 2000 ? 2000 : us > 33333 ? 33333 : us;
+            const int64_t s = smooth_us.load(std::memory_order_relaxed);
+            frame_us.store(raw_us, std::memory_order_relaxed);
+            smooth_us.store(s ? s + (raw_us - s) / 8 : raw_us, std::memory_order_relaxed);
+        }
     }
     const uint32_t vblanks = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x18));
     const uint32_t rate = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x10));
-    const int64_t cur_us = frame_us.load(std::memory_order_relaxed);
-    if (!cur_us) return;
-    /* Bound hitches (loading, a stall) like a 20 FPS frame instead of a jump,
-     * while supporting uncapped rates up to 500 FPS cleanly. */
-    const int64_t raw_us = cur_us < 2000 ? 2000 : cur_us > 50000 ? 50000 : cur_us;
-    /* Frames release on an 8.3 ms vblank grid, so the raw interval jumps
-     * between 16.7/25/33 ms frame to frame. Feed physics a running average
-     * (1/8 per frame) instead: same long-run game speed, no per-frame step
-     * jitter for controllers tuned to a fixed step (the bike's in-air
-     * balance). MOTORSTORM_DT_SMOOTH=0 restores the raw interval. */
-    static const bool smooth_on = [] { const char* e = getenv("MOTORSTORM_DT_SMOOTH"); return !e || atoi(e) != 0; }();
-    static std::atomic<int64_t> smooth_us{0};
-    int64_t real_us = raw_us;
-    if (smooth_on) {
-        const int64_t s = smooth_us.load(std::memory_order_relaxed);
-        real_us = s ? s + (raw_us - s) / 8 : raw_us;
-        smooth_us.store(real_us, std::memory_order_relaxed);
-    }
+    const int64_t real_us = (smooth_on ? smooth_us : frame_us).load(std::memory_order_relaxed);
+    if (!real_us) return;
     frame_real_us.store(real_us, std::memory_order_relaxed);
     if (vblanks - 1 >= 8 || rate - 1 >= 240) return;
     uint64_t* d = (uint64_t*)(vm_base + delta);
