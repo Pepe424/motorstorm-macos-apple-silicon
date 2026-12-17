@@ -128,6 +128,7 @@ One repo, fixed paths, so every agent works in the same space.
   frame dumps.
 - Only the user's play-test confirms feel (shake, steering, speed); say when
   something still needs it.
+- Debuggers and macOS Developer Tools auth (`lldb`): never launch `lldb` unattended or inside a headless executor. Check `DevToolsSecurity -status` before running `lldb`; if Developer Mode is disabled, notify the user in chat first that macOS will request their password, and set a short notification timeout (30 s) so any unexpected password prompt alerts the user right away instead of hanging.
 
 ## 6a. Token economy (mandatory)
 
