@@ -95,6 +95,10 @@ game to about 24 FPS. Fixes (runtime commits recorded 2026-12-13):
 Async readback eligibility (`eng_async_read_size()`): tiny targets
 (<= 4096 texels) always; larger ones only when listed in
 `RSX_ENGINE_ASYNC_READBACK_SIZES` (launcher: `2048x2048,4096x4096`).
+`B8` rut maps (square, power of two, 1024 to 4096) are always eligible
+(`eng_b8_frame_size()`). Level 3 drives on 1024 and 2048 maps. Before B25
+(#109) its 1024 map was read synchronously, about 490 one-byte requests
+per second, and the game ran at 43 instead of 58 FPS at 4K.
 `RSX_ENGINE_ASYNC_READBACK=1` serves the per-frame auto-exposure read from the
 previous frame instead of draining the GPU.
 
