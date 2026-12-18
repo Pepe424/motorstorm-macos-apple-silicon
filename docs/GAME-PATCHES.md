@@ -111,6 +111,13 @@ before the blur reads it (`eng_motion_blur_apply()`, shader
 - multiply, clamp to +-65504, re-encode;
 - 100% skips the dispatch entirely; 0% clears the velocity.
 
+The game never clears the velocity target, so pixels no draw covers keep the
+previous frame's value. The original bytes are saved before scaling and put
+back before the next write to the target (`eng_motion_blur_restore()`: with
+native 2x MSAA the saved texture is swapped in, otherwise copied back).
+Without this, those pixels compounded the scale every frame up to +-65504
+(B28, #123).
+
 Scaling vertex constant `c465` was rejected after an audit found it also feeds
 `1/c465.x` and `sin`/`cos` terms. Values: 0 to 200% in 25% steps; other integers
 round to the nearest step, `off` = 0, `default` = 100. Measured 4K: 0% 61.50 FPS
