@@ -25462,7 +25462,7 @@ index 00000000..3ed1cb1d
 +
 +#endif
 diff --git a/libs/video/rsx_shader_msl.cpp b/libs/video/rsx_shader_msl.cpp
-index 9a05f999..8549ad7b 100644
+index 9a05f999..2b50a225 100644
 --- a/libs/video/rsx_shader_msl.cpp
 +++ b/libs/video/rsx_shader_msl.cpp
 @@ -29,6 +29,14 @@
@@ -25504,7 +25504,50 @@ index 9a05f999..8549ad7b 100644
      spvc_compiler_options_set_bool(opt, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_TRUE);
      /* A vertex function's PointSize built-in is emitted as [[point_size]] only
       * with this on; Metal's point size is undefined unless one is written. */
-@@ -427,8 +443,39 @@ extern "C" void rsx_hlsl_to_msl_cache_reset(void)
+@@ -278,15 +294,6 @@ std::string cache_key(const char* hlsl, int stage)
+     return key;
+ }
+ 
+-std::string cache_path(const std::string& dir, const std::string& key)
+-{
+-    unsigned long long h = 0xcbf29ce484222325ull;       /* FNV-1a 64 */
+-    for (unsigned char ch : key) { h ^= ch; h *= 0x100000001b3ull; }
+-    char name[40];
+-    snprintf(name, sizeof name, "/%016llx.msl", h);
+-    return dir + name;
+-}
+-
+ /* Header: magic, format, glslang major/minor/patch, spirv-cross C API
+  * major/minor/patch, translator build (six words), key bytes, MSL bytes;
+  * then the key and the MSL. */
+@@ -304,6 +311,26 @@ void cache_header(u32 hdr[kHeaderWords], const std::string& key, size_t msl_byte
+     hdr[14] = (u32)key.size(); hdr[15] = (u32)msl_bytes;
+ }
+ 
++/* <key hash>-<translator hash>.msl. Named by the key alone, two translator
++ * builds sharing the directory (the installed binary and a test build, or an
++ * A/B pair) overwrote each other's file for every shader, and each switch
++ * translated everything again mid-race: after three older-binary runs only 42
++ * of 231 files were left for the newer one (#96).
++ * shortcut: files of retired translator builds are never deleted (~50 KB
++ * each); prune them by header if the directory ever grows large. */
++std::string cache_path(const std::string& dir, const std::string& key)
++{
++    unsigned long long h = 0xcbf29ce484222325ull;       /* FNV-1a 64 */
++    for (unsigned char ch : key) { h ^= ch; h *= 0x100000001b3ull; }
++    u32 hdr[kHeaderWords];
++    cache_header(hdr, std::string(), 0);
++    u32 id = 0x811c9dc5u;                               /* FNV-1a 32, words 0..13 */
++    for (size_t i = 0; i < 14 * sizeof(u32); i++) { id ^= ((const unsigned char*)hdr)[i]; id *= 0x01000193u; }
++    char name[48];
++    snprintf(name, sizeof name, "/%016llx-%08x.msl", h, (unsigned)id);
++    return dir + name;
++}
++
+ bool cache_load(const std::string& path, const std::string& key, std::string& msl)
+ {
+     FILE* f = fopen(path.c_str(), "rb");
+@@ -427,8 +454,39 @@ extern "C" void rsx_hlsl_to_msl_cache_reset(void)
      c.stats = {};
  }
  
@@ -33060,13 +33103,41 @@ index 00000000..06f0ec52
 +    return g_failures ? 1 : 0;
 +}
 diff --git a/libs/video/tests/test_shader_msl.c b/libs/video/tests/test_shader_msl.c
-index ce9d4420..a2dceeb6 100644
+index ce9d4420..68d21dc9 100644
 --- a/libs/video/tests/test_shader_msl.c
 +++ b/libs/video/tests/test_shader_msl.c
-@@ -213,6 +213,47 @@ static void test_cache(void)
+@@ -213,6 +213,75 @@ static void test_cache(void)
      check_true("cache: ... from the file, no translation", s.disk_hits == 1 && s.translations == 0);
      check_true("cache: ... with the same MSL", strcmp(g_msl, g_msl2) == 0);
  
++    /* #96: another translator build's file for the same text, under the old
++     * key-only name (what binaries before this change write), is neither
++     * served nor overwritten; ours goes next to it. */
++    if (path[0]) {
++        char legacy[1100];
++        snprintf(legacy, sizeof legacy, "%s/%.16s.msl", dir, strrchr(path, '/') + 1);
++        static char other[65536], after[65536];
++        FILE* in = fopen(path, "rb");
++        const size_t m = in ? fread(other, 1, sizeof other, in) : 0;
++        if (in) fclose(in);
++        other[8 * 4] ^= 0x40;   /* first translator-build byte */
++        unlink(path);
++        FILE* w = fopen(legacy, "wb");
++        if (w) { fwrite(other, 1, m, w); fclose(w); }
++        rsx_hlsl_to_msl_cache_reset();
++        rsx_hlsl_to_msl(kPS, RSX_SHADER_STAGE_FRAGMENT, g_msl2, sizeof g_msl2, g_log, sizeof g_log);
++        s = cache_stats();
++        check_true("cache: other build's file is not served", m > 16 * 4 && s.translations == 1 && s.disk_hits == 0);
++        FILE* r = fopen(legacy, "rb");
++        const size_t k = r ? fread(after, 1, sizeof after, r) : 0;
++        if (r) fclose(r);
++        check_true("cache: ... nor overwritten", k == m && memcmp(after, other, m) == 0);
++        r = fopen(path, "rb");
++        check_true("cache: ... and ours is written beside it", r != NULL);
++        if (r) fclose(r);
++        unlink(legacy);
++    }
++
 +    /* Boot pre-warm reads the same file without HLSL and must get the exact
 +     * text the request returns (the Metal backend keys libraries by it); any
 +     * damaged, stale or other-switch file is NULL, never wrong MSL. */
