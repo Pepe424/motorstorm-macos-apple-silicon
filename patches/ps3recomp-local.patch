@@ -1107,18 +1107,96 @@ index b6252c94..bb1a7e1c 100644
      s_audio_initialized = 1;
      vm_write64(0x100, 8);
 diff --git a/libs/codec/cellVdec.c b/libs/codec/cellVdec.c
-index 7e222c92..5bd91ba6 100644
+index 7e222c92..6af103ac 100644
 --- a/libs/codec/cellVdec.c
 +++ b/libs/codec/cellVdec.c
-@@ -350,6 +350,7 @@ s32 cellVdecStartSeq(CellVdecHandle handle)
+@@ -80,6 +80,8 @@ typedef struct {
+     u32 picsDecoded;    /* pictures the decoder has given back, this sequence */
+     u64 lastAuMs;       /* when the last AU arrived (idle drain) */
+     int idleDrained;    /* the idle drain already ran since that AU */
++    u32 seqAuStart;     /* auCount at StartSeq */
++    u32 emptySeqs;      /* sequences in a row that ended with no AU */
+ } VdecSlot;
+ 
+ static VdecSlot s_vdec[MAX_VDEC];
+@@ -340,16 +342,31 @@ s32 cellVdecClose(CellVdecHandle handle)
+     return CELL_OK;
+ }
+ 
++/* Log a StartSeq/EndSeq unless it is deep in a run of empty sequences (then
++ * only every power of two). MotorStorm's movie input thread restarts the
++ * sequence until a float32 byte count reaches float32(file size); for its
++ * 1.27 GB AERIAL movie that never happens, so at the end it runs empty
++ * StartSeq/EndSeq pairs ~1.5M times a second until the player leaves, and
++ * the two log lines per pair wrote 2.8 GB (#126). The loop is the title's. */
++static int vdec_seq_loud(u32 empties)
++{
++    return empties < 3 || (empties & (empties - 1)) == 0;
++}
++
+ s32 cellVdecStartSeq(CellVdecHandle handle)
+ {
+-    printf("[cellVdec] StartSeq(handle=%u)\n", handle);
++    const u32 guest = handle;
+     handle = VDEC_SLOT_OF(handle);
+ 
+-    if (handle >= MAX_VDEC || !s_vdec[handle].in_use)
++    if (handle >= MAX_VDEC || !s_vdec[handle].in_use) {
++        printf("[cellVdec] StartSeq(handle=%u) -> ERROR_ARG\n", guest);
+         return (s32)CELL_VDEC_ERROR_ARG;
++    }
  
      VDEC_LOCK();
++    const u32 empties = s_vdec[handle].emptySeqs;
      s_vdec[handle].seqStarted = 1;
 +    s_vdec[handle].nextPts = 0;
      if (s_vdec[handle].ff) {
          /* A new sequence: nothing from the last one is shown. */
          vdec_ff_reset(s_vdec[handle].ff);
-@@ -563,6 +564,9 @@ s32 cellVdecGetPicItem(CellVdecHandle handle, const CellVdecPicItem** picItem)
+@@ -360,26 +377,40 @@ s32 cellVdecStartSeq(CellVdecHandle handle)
+         s_vdec[handle].lastAuMs = 0;
+         s_vdec[handle].idleDrained = 0;
+     }
++    s_vdec[handle].seqAuStart = s_vdec[handle].auCount;
+     VDEC_UNLOCK();
++    if (vdec_seq_loud(empties))
++        printf("[cellVdec] StartSeq(handle=%u)\n", guest);
+     return CELL_OK;
+ }
+ 
+ s32 cellVdecEndSeq(CellVdecHandle handle)
+ {
+-    printf("[cellVdec] EndSeq(handle=%u)\n", handle);
++    const u32 guest = handle;
+     handle = VDEC_SLOT_OF(handle);
+ 
+-    if (handle >= MAX_VDEC || !s_vdec[handle].in_use)
++    if (handle >= MAX_VDEC || !s_vdec[handle].in_use) {
++        printf("[cellVdec] EndSeq(handle=%u) -> ERROR_ARG\n", guest);
+         return (s32)CELL_VDEC_ERROR_ARG;
++    }
+ 
+     /* Pictures the decoder still holds for reordering come out now, each
+      * with its PICOUT, before SEQDONE. */
+     VDEC_LOCK();
++    VdecSlot* v = &s_vdec[handle];
++    v->emptySeqs = v->auCount == v->seqAuStart ? v->emptySeqs + 1 : 0;
++    const u32 empties = v->emptySeqs;
+     s_vdec[handle].seqStarted = 0;
+     const int ff = s_vdec[handle].ff != NULL;
+     if (ff)
+         vdec_ff_drain(s_vdec[handle].ff, vdec_on_picture, &s_vdec[handle]);
+     VDEC_UNLOCK();
++    if (vdec_seq_loud(empties)) {
++        if (empties >= 3)
++            printf("[cellVdec] EndSeq(handle=%u): %u empty sequences in a row\n", guest, empties);
++        else
++            printf("[cellVdec] EndSeq(handle=%u)\n", guest);
++    }
+     if (ff)
+         vdec_notify_new_pics(handle);
+ 
+@@ -563,6 +594,9 @@ s32 cellVdecGetPicItem(CellVdecHandle handle, const CellVdecPicItem** picItem)
              return (s32)CELL_VDEC_ERROR_EMPTY;
          }
          const VdecPic* q = &v->queue[v->qHead];
@@ -1128,7 +1206,7 @@ index 7e222c92..5bd91ba6 100644
          vdec_write_item(handle, &q->item);
          vdec_write_pic_type(handle, q);
          vm_write32(out, VDEC_ITEM_EA(handle));
-@@ -597,7 +601,19 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
+@@ -597,7 +631,19 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
        s_n++;
        if (s_pl && (s_n <= 16 || s_n % 1000 == 0 || v->auCount < s_n + 4))
            printf("[cellVdec] GetPicture #%u (AUs %u) %ux%u type=%u matrix=%u alpha=%u -> 0x%08X\n",
@@ -1199,7 +1277,7 @@ index 8cfd2ec0..ec5a991e 100644
  
  enum { MEM = 64u << 20, H = 0x100, WORK = 0x200, OUT = 0x10000, ARGS = 0x20,
 diff --git a/libs/codec/tests/test_vdec_decode.c b/libs/codec/tests/test_vdec_decode.c
-index 2f781d1e..953e8b95 100644
+index 2f781d1e..abb95bbf 100644
 --- a/libs/codec/tests/test_vdec_decode.c
 +++ b/libs/codec/tests/test_vdec_decode.c
 @@ -49,6 +49,10 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
@@ -1232,7 +1310,44 @@ index 2f781d1e..953e8b95 100644
      vm_write64(G_AUINFO + 0x18, 0xABCD0000ull + (u64)i);    /* userData */
      return cellVdecDecodeAu(h, 0, (const CellVdecAuInfo*)(uintptr_t)G_AUINFO);
  }
-@@ -353,6 +358,19 @@ static int mode_decode(int argc, char** argv)
+@@ -296,8 +301,35 @@ static int mode_stub(int argc, char** argv)
+     int m0 = s_nmsg;
+     CHECK(cellVdecEndSeq(h) == CELL_OK);
+     CHECK(s_nmsg == m0 + 1 && s_msgs[m0] == CELL_VDEC_MSG_TYPE_SEQDONE);
++
++    /* #126: 1000 empty sequences each still post SEQDONE, but log only every
++     * power of two; a sequence with an AU ends the run. */
++    fflush(stdout);
++    int saved = dup(1);
++    FILE* cap = tmpfile();
++    CHECK(saved >= 0 && cap && dup2(fileno(cap), 1) == 1);
++    m0 = s_nmsg;
++    for (int i = 0; i < 1000; i++) {
++        CHECK(cellVdecStartSeq(h) == CELL_OK);
++        CHECK(cellVdecEndSeq(h) == CELL_OK);
++    }
++    fflush(stdout);
++    CHECK(dup2(saved, 1) == 1);
++    close(saved);
++    CHECK(s_nmsg - m0 == 1000 && count_msgs(CELL_VDEC_MSG_TYPE_SEQDONE) >= 1000);
++    CHECK(s_open_slot->emptySeqs == 1000);
++    rewind(cap);
++    int lines = 0, c;
++    while ((c = fgetc(cap)) != EOF) lines += c == '\n';
++    fclose(cap);
++    CHECK(lines > 0 && lines <= 24);   /* 1000 pairs: 2 + 2 + 2*8 powers of two */
++    CHECK(cellVdecStartSeq(h) == CELL_OK);
++    CHECK(submit(h, es, 0) == CELL_OK);
++    CHECK(cellVdecEndSeq(h) == CELL_OK);
++    CHECK(s_open_slot->emptySeqs == 0);
+     CHECK(cellVdecClose(h) == CELL_OK);
+-    printf("stub: callback-only behaviour unchanged (%d AUs)\n", s_nau < 3 ? s_nau : 3);
++    printf("stub: callback-only behaviour unchanged (%d AUs); 1000 empty sequences logged in %d lines\n",
++           s_nau < 3 ? s_nau : 3, lines);
+     return 0;
+ }
+ 
+@@ -353,6 +385,19 @@ static int mode_decode(int argc, char** argv)
          if (codec == CELL_VDEC_CODEC_TYPE_AVC) CHECK(idr > 0);
      }
  
