@@ -59,7 +59,8 @@ for k, v in os.environ.items():  # package search roots and toolchains cmake rea
 if "--fresh" not in sys.argv and os.path.isfile(cache):
     for line in open(cache, errors="replace"):
         e = entry(line.lstrip().rstrip("\n"))
-        if not e or line.lstrip().startswith(("#", "//")) or "-" in e[0]:  # KEY-ADVANCED etc. are properties
+        if not e or line.lstrip().startswith(("#", "//")) or (  # cmCacheManager property records
+                e[1] == "INTERNAL" and e[0].endswith(("-ADVANCED", "-MODIFIED", "-STRINGS"))):
             continue
         if e[0] in cur:
             cur[e[0]] = checked(*e[1:], cache + ": " + line.strip())
