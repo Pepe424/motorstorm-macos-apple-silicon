@@ -8,11 +8,13 @@ CDPATH= cd "$(dirname "$0")/.."
 build="${BUILD_DIR:-build/game}"
 # Split EXTRA_CMAKE_ARGS into whitespace-delimited arguments without globbing.
 set -f
-# Resolve RECOMP_DIR as cmake 4.5 and port/CMakeLists.txt will: the build
-# cache, then -D/-U left to right, else port/recompiled. EXTRA_CMAKE_ARGS may
-# only hold -D, -U, and --fresh; anything else, a protected variable, or a
-# RECOMP_DIR entry this cannot model fails here, before cmake runs.
-recomp_dir=$(python3 -c 'import fnmatch, os, re, sys
+# Resolve RECOMP_DIR and PS3RECOMP_DIR as cmake 4.5 and port/CMakeLists.txt
+# will: the build cache, then -D/-U left to right (after this wrapper's own
+# -DPS3RECOMP_DIR), else the defaults. EXTRA_CMAKE_ARGS may only hold -D, -U,
+# and --fresh. Anything else, a protected variable, a project hook in the
+# reused cache or environment, or a directory entry this cannot model fails
+# here, before cmake runs.
+dirs=$(python3 -c 'import fnmatch, os, re, sys
 V = r"=(.*[^\r\t ]|[\r\t ]*)[\r\t ]*"
 def entry(s):  # cmState::ParseCacheEntry: ["]key["][:type]=value -> (key, type or None, value)
     for i, p in enumerate((r"\"([^\"]*)\":([^=]*)", r"([^=:]*):([^=]*)", r"\"([^\"]*)\"()", r"([^=]*)()")):
@@ -21,47 +23,70 @@ def entry(s):  # cmState::ParseCacheEntry: ["]key["][:type]=value -> (key, type 
             k, t, v = m.groups()
             return k, t if i < 2 else None, v[1:-1] if len(v) > 1 and v[0] == v[-1] == "\x27" else v
 def die(why):
-    sys.exit("error: cannot tell which RECOMP_DIR cmake will use: " + why)
+    sys.exit("error: cannot vouch for this cmake configure: " + why)
 def checked(t, v, where):  # The modeled subset; :STATIC/:INTERNAL survive -U, ; and ~ expand.
-    if t not in (None, "UNINITIALIZED", "PATH", "FILEPATH", "STRING") or ";" in v or v.startswith("~"):
+    if t not in (None, "UNINITIALIZED", "PATH", "FILEPATH", "STRING") or ";" in v or v.startswith("~") or "\n" in v:
         die(where)
     return t, v
+match = lambda k, pats: any(fnmatch.fnmatchcase(k, p) for p in pats)
 # Code injection, configure-time check, and the wrapper include must stay as set.
 PROTECTED = ("CMAKE_PROJECT_*", "CMAKE_TOOLCHAIN_FILE", "CMAKE_USER_MAKE_RULES_OVERRIDE*",
              "CMAKE_HOME_DIRECTORY", "CMAKE_MODULE_PATH", "MOTORSTORM_CHECK_RECOMP_PREAMBLE", "Python3_*")
-cache, args = sys.argv[1], iter(sys.argv[2:])
-cur = None  # (type, value) of the RECOMP_DIR cache entry
+# Names a -U pattern must not reach: every protected key, spelled out.
+GUARDED = ("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", "CMAKE_PROJECT_MotorStormRecomp_INCLUDE_BEFORE",
+           "CMAKE_PROJECT_INCLUDE", "CMAKE_PROJECT_INCLUDE_BEFORE", "CMAKE_PROJECT_NAME",
+           "CMAKE_TOOLCHAIN_FILE", "CMAKE_USER_MAKE_RULES_OVERRIDE", "CMAKE_USER_MAKE_RULES_OVERRIDE_C",
+           "CMAKE_USER_MAKE_RULES_OVERRIDE_CXX", "CMAKE_USER_MAKE_RULES_OVERRIDE_OBJC",
+           "CMAKE_HOME_DIRECTORY", "CMAKE_MODULE_PATH", "MOTORSTORM_CHECK_RECOMP_PREAMBLE",
+           "Python3_EXECUTABLE", "Python3_ROOT_DIR")
+# Cached hooks that run code or pick the check interpreter; the wrapper include is the one allowed.
+HOOKS = ("CMAKE_PROJECT_*INCLUDE*", "CMAKE_TOOLCHAIN_FILE", "CMAKE_USER_MAKE_RULES_OVERRIDE*",
+         "CMAKE_MODULE_PATH", "Python3_*")
+cache, include, args = sys.argv[1], sys.argv[2], iter(sys.argv[3:])
+cur = {"RECOMP_DIR": None, "PS3RECOMP_DIR": None}  # (type, value) of each cache entry
+if os.environ.get("CMAKE_TOOLCHAIN_FILE"):
+    die("CMAKE_TOOLCHAIN_FILE is set in the environment")
 if "--fresh" not in sys.argv and os.path.isfile(cache):
     for line in open(cache, errors="replace"):
         e = entry(line.lstrip().rstrip("\n"))
-        if e and e[0] == "RECOMP_DIR" and not line.lstrip().startswith(("#", "//")):
-            cur = checked(*e[1:], cache + ": " + line.strip())
+        if not e or line.lstrip().startswith(("#", "//")) or "-" in e[0]:  # KEY-ADVANCED etc. are properties
+            continue
+        if e[0] in cur:
+            cur[e[0]] = checked(*e[1:], cache + ": " + line.strip())
+        elif match(e[0], HOOKS) and e[2] and (e[0], e[2]) != ("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", include):
+            die(cache + ": " + line.strip() + " (project hook; reconfigure with --fresh)")
 for a in args:
     if a == "--fresh":
         continue
     if a[:2] not in ("-D", "-U"):
         die(a + " (EXTRA_CMAKE_ARGS takes only -D, -U, and --fresh)")
     s = a[2:] or next(args, None)
-    if s is None or s.startswith("-"):
-        die(a + " " + (s or "") + " (missing value)")
+    if s is None or s.startswith(("-", "=")):  # cmake strips -D=/-U= but nothing here models it
+        die(a + " " + (s or "") + " (missing value or attached =)")
     if a[:2] == "-U":
-        if "[" in s or any(fnmatch.fnmatchcase(n, s) for n in
-                ("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", "MOTORSTORM_CHECK_RECOMP_PREAMBLE")):
+        if "[" in s or any(fnmatch.fnmatchcase(n, s) for n in GUARDED):
             die("-U " + s)
-        if fnmatch.fnmatchcase("RECOMP_DIR", s):
-            cur = None
+        for k in cur:
+            if fnmatch.fnmatchcase(k, s):
+                cur[k] = None
         continue
     e = entry(s)
-    if e is None or any(fnmatch.fnmatchcase(e[0], p) for p in PROTECTED):
+    if e is None or match(e[0], PROTECTED):
         die("-D " + s)
-    if e[0] == "RECOMP_DIR":
-        cur = checked(*e[1:], "-D " + s)
-typ, val = cur or ("PATH", "recompiled")
-val = val.replace("\\", "/")
+    if e[0] in cur:
+        cur[e[0]] = checked(*e[1:], "-D " + s)
+typ, val = cur["RECOMP_DIR"] or ("PATH", "recompiled")
 # set(CACHE PATH) makes untyped values absolute from here; the rest are
 # made absolute from port/ by get_filename_component.
-base = "." if typ in (None, "UNINITIALIZED") and val else "port"
-print(os.path.abspath(os.path.join(base, val)))' "$build/CMakeCache.txt" ${EXTRA_CMAKE_ARGS:-})
+print(os.path.abspath(os.path.join("." if typ in (None, "UNINITIALIZED") and val else "port", val.replace("\\", "/"))))
+sdk = cur["PS3RECOMP_DIR"]  # unset falls back to port/../.., always made absolute from port/
+print(os.path.abspath(os.path.join("port", sdk[1].replace("\\", "/") if sdk else "../..")))' \
+    "$build/CMakeCache.txt" "$PWD/tools/macos_runtime_options.cmake" \
+    "-DPS3RECOMP_DIR=$PWD/vendor/ps3recomp" ${EXTRA_CMAKE_ARGS:-})
+recomp_dir=${dirs%%
+*}
+ps3recomp_dir=${dirs#*
+}
 header="$recomp_dir/ppu_recomp.h"
 if [ ! -f "$header" ]; then
     if [ "$recomp_dir" != "$(pwd -P)/port/recompiled" ]; then
@@ -71,12 +96,17 @@ if [ ! -f "$header" ]; then
     sh tools/analyze_game.sh
     python3 tools/lift_motorstorm_audio.py
 fi
-# The lift's header must start with the current lifter preamble (inline store
-# gates, memory model); an older lift would otherwise rebuild silently (#81).
-if ! python3 -c 'import sys; sys.path.insert(0, "vendor/ps3recomp/tools")
+# The lift's header must start with the effective SDK's lifter preamble (inline
+# store gates, memory model); an older lift would otherwise rebuild silently (#81).
+lifter="$ps3recomp_dir/tools/ppu_lifter.py"
+if [ ! -f "$lifter" ]; then
+    echo "error: PS3RECOMP_DIR has no tools/ppu_lifter.py: $lifter" >&2
+    exit 1
+fi
+if ! python3 -c 'import sys; sys.path.insert(0, sys.argv[1])
 from ppu_lifter import HEADER_PREAMBLE
-sys.exit(not open(sys.argv[1]).read().startswith(HEADER_PREAMBLE))' "$header"; then
-    echo "error: $header predates vendor/ps3recomp/tools/ppu_lifter.py." >&2
+sys.exit(not open(sys.argv[2]).read().startswith(HEADER_PREAMBLE))' "$ps3recomp_dir/tools" "$header"; then
+    echo "error: $header predates $lifter." >&2
     echo "Re-lift: sh tools/analyze_game.sh && python3 tools/lift_motorstorm_audio.py" >&2
     exit 1
 fi
