@@ -28,24 +28,34 @@ def checked(t, v, where):  # The modeled subset; :STATIC/:INTERNAL survive -U, ;
     if t not in (None, "UNINITIALIZED", "PATH", "FILEPATH", "STRING") or ";" in v or v.startswith("~") or "\n" in v:
         die(where)
     return t, v
-match = lambda k, pats: any(fnmatch.fnmatchcase(k, p) for p in pats)
-# Code injection, configure-time check, and the wrapper include must stay as set.
-PROTECTED = ("CMAKE_PROJECT_*", "CMAKE_TOOLCHAIN_FILE", "CMAKE_USER_MAKE_RULES_OVERRIDE*",
-             "CMAKE_HOME_DIRECTORY", "CMAKE_MODULE_PATH", "MOTORSTORM_CHECK_RECOMP_PREAMBLE", "Python3_*")
-# Names a -U pattern must not reach: every protected key, spelled out.
-GUARDED = ("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", "CMAKE_PROJECT_MotorStormRecomp_INCLUDE_BEFORE",
-           "CMAKE_PROJECT_INCLUDE", "CMAKE_PROJECT_INCLUDE_BEFORE", "CMAKE_PROJECT_NAME",
-           "CMAKE_TOOLCHAIN_FILE", "CMAKE_USER_MAKE_RULES_OVERRIDE", "CMAKE_USER_MAKE_RULES_OVERRIDE_C",
-           "CMAKE_USER_MAKE_RULES_OVERRIDE_CXX", "CMAKE_USER_MAKE_RULES_OVERRIDE_OBJC",
-           "CMAKE_HOME_DIRECTORY", "CMAKE_MODULE_PATH", "MOTORSTORM_CHECK_RECOMP_PREAMBLE",
-           "Python3_EXECUTABLE", "Python3_ROOT_DIR")
-# Cached hooks that run code or pick the check interpreter; the wrapper include is the one allowed.
-HOOKS = ("CMAKE_PROJECT_*INCLUDE*", "CMAKE_TOOLCHAIN_FILE", "CMAKE_USER_MAKE_RULES_OVERRIDE*",
-         "CMAKE_MODULE_PATH", "Python3_*")
+# The one protected spec for -D, -U, the reused cache, and the environment: code
+# injection, package discovery, the configure-time check, and the wrapper include.
+EXACT = {"CMAKE_TOOLCHAIN_FILE", "CMAKE_HOME_DIRECTORY", "CMAKE_MODULE_PATH", "CMAKE_PREFIX_PATH",
+         "MOTORSTORM_CHECK_RECOMP_PREAMBLE"}
+PREFIXES = ("CMAKE_PROJECT_", "CMAKE_USER_MAKE_RULES_OVERRIDE", "Python3_", "CMAKE_FIND_PACKAGE_")
+protected = lambda k: k in EXACT or k.startswith(PREFIXES)
+def reaches(pat, prefix):  # Can glob pat (* and ?, no [) match some name starting with prefix?
+    def close(s):  # a * may also match nothing
+        out = set()
+        for i in range(len(pat) + 1):
+            if i in s or (i - 1 in out and pat[i - 1] == "*"):
+                out.add(i)
+        return out
+    s = close({0})
+    for c in prefix:
+        s = close({i for i in s if pat[i:i + 1] == "*"} | {i + 1 for i in s if pat[i:i + 1] in ("?", c)})
+    return bool(s)  # any pattern tail can then match some remainder
+assert all(reaches(p, "CMAKE_PROJECT_") for p in ("*", "**", "C?AKE_*", "CMAKE_PROJECT_*LEVEL*", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES"))
+assert not any(reaches(p, "CMAKE_PROJECT_") for p in ("CMAKE_PROJECT", "CMAKE_HOME_*", "FOO_*", "MOTORSTORM_*"))
+# Protected entries CMake (or this wrapper) itself writes and rewrites on every configure.
+own = lambda k, v: (k, v) == ("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", include) or k in (
+    "CMAKE_HOME_DIRECTORY", "MOTORSTORM_CHECK_RECOMP_PREAMBLE", "CMAKE_FIND_PACKAGE_REDIRECTS_DIR") or (
+    k.startswith("CMAKE_PROJECT_") and "INCLUDE" not in k)  # NAME, VERSION*, DESCRIPTION, ...
 cache, include, args = sys.argv[1], sys.argv[2], iter(sys.argv[3:])
 cur = {"RECOMP_DIR": None, "PS3RECOMP_DIR": None}  # (type, value) of each cache entry
-if os.environ.get("CMAKE_TOOLCHAIN_FILE"):
-    die("CMAKE_TOOLCHAIN_FILE is set in the environment")
+for k, v in os.environ.items():  # package search roots and toolchains cmake reads from the environment
+    if v and (protected(k) or k in ("CMAKE_FRAMEWORK_PATH", "CMAKE_APPBUNDLE_PATH")):
+        die(k + " is set in the environment")
 if "--fresh" not in sys.argv and os.path.isfile(cache):
     for line in open(cache, errors="replace"):
         e = entry(line.lstrip().rstrip("\n"))
@@ -53,7 +63,7 @@ if "--fresh" not in sys.argv and os.path.isfile(cache):
             continue
         if e[0] in cur:
             cur[e[0]] = checked(*e[1:], cache + ": " + line.strip())
-        elif match(e[0], HOOKS) and e[2] and (e[0], e[2]) != ("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", include):
+        elif protected(e[0]) and e[2] and not own(e[0], e[2]):
             die(cache + ": " + line.strip() + " (project hook; reconfigure with --fresh)")
 for a in args:
     if a == "--fresh":
@@ -64,14 +74,14 @@ for a in args:
     if s is None or s.startswith(("-", "=")):  # cmake strips -D=/-U= but nothing here models it
         die(a + " " + (s or "") + " (missing value or attached =)")
     if a[:2] == "-U":
-        if "[" in s or any(fnmatch.fnmatchcase(n, s) for n in GUARDED):
+        if "[" in s or any(fnmatch.fnmatchcase(k, s) for k in EXACT) or any(reaches(s, p) for p in PREFIXES):
             die("-U " + s)
         for k in cur:
             if fnmatch.fnmatchcase(k, s):
                 cur[k] = None
         continue
     e = entry(s)
-    if e is None or match(e[0], PROTECTED):
+    if e is None or protected(e[0]):
         die("-D " + s)
     if e[0] in cur:
         cur[e[0]] = checked(*e[1:], "-D " + s)
@@ -115,7 +125,8 @@ if [ -n "${PGO_PROFILE:-}" ]; then
     base_flags="$base_flags -fprofile-instr-use=$PGO_PROFILE -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
 fi
 # No MOTORSTORM_INLINE_STORES: upstream ppu_recomp.h inlines guest stores itself.
-cmake -S port -B "$build" -G Ninja \
+# macos_runtime_options.cmake reads the env flag inside project(), before CMake code can shadow it.
+_MOTORSTORM_CHECK_RECOMP_PREAMBLE=1 cmake -S port -B "$build" -G Ninja \
     "-DCMAKE_C_FLAGS=$base_flags" "-DCMAKE_CXX_FLAGS=$base_flags" \
     "-DCMAKE_OBJC_FLAGS=$base_flags" "-DCMAKE_EXE_LINKER_FLAGS=$base_flags" \
     -DPS3RECOMP_DIR="$PWD/vendor/ps3recomp" -DCMAKE_BUILD_TYPE=Release \
