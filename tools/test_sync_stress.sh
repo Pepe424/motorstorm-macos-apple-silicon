@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 b=build/test-sync-stress
-cmake -S vendor/ps3recomp/tests/sync_stress -B "$b" -G Ninja >/dev/null
-cmake --build "$b" >/dev/null
-ctest --test-dir "$b" --output-on-failure
+mkdir -p "$b"
+{ cmake -S vendor/ps3recomp/tests/sync_stress -B "$b" -G Ninja && cmake --build "$b"; } \
+    >"$b/runner-build.log" 2>&1 || { tail -20 "$b/runner-build.log"; exit 1; }
+ctest --test-dir "$b" --output-on-failure --no-tests=error

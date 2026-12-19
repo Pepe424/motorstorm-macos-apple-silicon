@@ -1,12 +1,28 @@
 #!/bin/sh
 # Runs the platform-neutral runtime unit tests that have runners (#78, #82).
+# A suite that prints SKIP is reported as SKIP, never PASS, and fails the run;
+# a failing suite keeps the last 20 lines of its output.
 set -u
 cd "$(dirname "$0")"
-fail=0
+pass=0 skip=0 fail=0
+run() {
+    t=$1; shift
+    out=$("$@" 2>&1); rc=$?
+    if printf '%s\n' "$out" | grep -Eq '(^|[^A-Za-z_])SKIP(PED)?([^A-Za-z_]|$)|\*\*\*Skipped|Not Run'; then
+        echo "SKIP $t"; printf '%s\n' "$out" | grep -E 'SKIP|\*\*\*Skipped|Not Run' | head -5
+        skip=$((skip + 1))
+    elif [ "$rc" -ne 0 ]; then
+        echo "FAIL $t (exit $rc)"; printf '%s\n' "$out" | tail -20
+        fail=$((fail + 1))
+    else
+        echo "PASS $t"; pass=$((pass + 1))
+    fi
+}
 for t in test_rsx_draw_engine test_fp_cached_size test_surface_seed test_rsx_prework test_shader_msl test_pad_reports test_vdec_stub test_metal_runtime test_sync_stress; do
-    if sh "./$t.sh" >/dev/null 2>&1; then echo "PASS $t"; else echo "FAIL $t"; fail=1; fi
+    run "$t" sh "./$t.sh"
 done
 for t in test_gcm_spu_put_kick test_spu_context_registries test_spu_interpreter_handoff test_ppu_entry_arguments test_trophy_registration test_lwmutex_semantics; do
-    if python3 "../vendor/ps3recomp/tools/$t.py" >/dev/null 2>&1; then echo "PASS $t"; else echo "FAIL $t"; fail=1; fi
+    run "$t" python3 "../vendor/ps3recomp/tools/$t.py"
 done
-exit $fail
+echo "$pass PASS, $skip SKIP, $fail FAIL"
+[ $((skip + fail)) -eq 0 ]
