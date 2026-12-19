@@ -9,48 +9,58 @@ build="${BUILD_DIR:-build/game}"
 # Split EXTRA_CMAKE_ARGS into whitespace-delimited arguments without globbing.
 set -f
 # Resolve RECOMP_DIR as cmake 4.5 and port/CMakeLists.txt will: the build
-# cache, then -D/-U left to right, else port/recompiled. Fail on inputs whose
-# effect on RECOMP_DIR this cannot model (-C, --preset, -S, -B, odd types).
+# cache, then -D/-U left to right, else port/recompiled. EXTRA_CMAKE_ARGS may
+# only hold -D, -U, and --fresh; anything else, a protected variable, or a
+# RECOMP_DIR entry this cannot model fails here, before cmake runs.
 recomp_dir=$(python3 -c 'import fnmatch, os, re, sys
 V = r"=(.*[^\r\t ]|[\r\t ]*)[\r\t ]*"
-def entry(s):  # cmState::ParseCacheEntry: ["]key["][:type]=value -> (key, type, value)
-    for p in (r"\"([^\"]*)\":([^=]*)", r"([^=:]*):([^=]*)", r"\"([^\"]*)\"()", r"([^=]*)()"):
+def entry(s):  # cmState::ParseCacheEntry: ["]key["][:type]=value -> (key, type or None, value)
+    for i, p in enumerate((r"\"([^\"]*)\":([^=]*)", r"([^=:]*):([^=]*)", r"\"([^\"]*)\"()", r"([^=]*)()")):
         m = re.fullmatch(p + V, s, re.S)
         if m:
             k, t, v = m.groups()
-            return k, t, v[1:-1] if len(v) > 1 and v[0] == v[-1] == "\x27" else v
+            return k, t if i < 2 else None, v[1:-1] if len(v) > 1 and v[0] == v[-1] == "\x27" else v
 def die(why):
     sys.exit("error: cannot tell which RECOMP_DIR cmake will use: " + why)
+def checked(t, v, where):  # The modeled subset; :STATIC/:INTERNAL survive -U, ; and ~ expand.
+    if t not in (None, "UNINITIALIZED", "PATH", "FILEPATH", "STRING") or ";" in v or v.startswith("~"):
+        die(where)
+    return t, v
+# Code injection, configure-time check, and the wrapper include must stay as set.
+PROTECTED = ("CMAKE_PROJECT_*", "CMAKE_TOOLCHAIN_FILE", "CMAKE_USER_MAKE_RULES_OVERRIDE*",
+             "CMAKE_HOME_DIRECTORY", "CMAKE_MODULE_PATH", "MOTORSTORM_CHECK_RECOMP_PREAMBLE", "Python3_*")
 cache, args = sys.argv[1], iter(sys.argv[2:])
 cur = None  # (type, value) of the RECOMP_DIR cache entry
 if "--fresh" not in sys.argv and os.path.isfile(cache):
     for line in open(cache, errors="replace"):
         e = entry(line.lstrip().rstrip("\n"))
         if e and e[0] == "RECOMP_DIR" and not line.lstrip().startswith(("#", "//")):
-            cur = e[1:]
+            cur = checked(*e[1:], cache + ": " + line.strip())
 for a in args:
-    if a.startswith(("-C", "--preset", "-S", "-B")):
-        die(a)
-    if a[:2] in ("-D", "-U"):
-        s = a[2:] or next(args, None)
-        if s is None:
-            die(a + " has no value")
-        if a[:2] == "-U":
-            if "[" in s:
-                die("-U " + s + " (bracket globs)")
-            if fnmatch.fnmatchcase("RECOMP_DIR", s):
-                cur = None
-        elif entry(s) is None:
-            die(a)
-        elif entry(s)[0] == "RECOMP_DIR":
-            cur = entry(s)[1:]
+    if a == "--fresh":
+        continue
+    if a[:2] not in ("-D", "-U"):
+        die(a + " (EXTRA_CMAKE_ARGS takes only -D, -U, and --fresh)")
+    s = a[2:] or next(args, None)
+    if s is None or s.startswith("-"):
+        die(a + " " + (s or "") + " (missing value)")
+    if a[:2] == "-U":
+        if "[" in s or any(fnmatch.fnmatchcase(n, s) for n in
+                ("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", "MOTORSTORM_CHECK_RECOMP_PREAMBLE")):
+            die("-U " + s)
+        if fnmatch.fnmatchcase("RECOMP_DIR", s):
+            cur = None
+        continue
+    e = entry(s)
+    if e is None or any(fnmatch.fnmatchcase(e[0], p) for p in PROTECTED):
+        die("-D " + s)
+    if e[0] == "RECOMP_DIR":
+        cur = checked(*e[1:], "-D " + s)
 typ, val = cur or ("PATH", "recompiled")
-if typ not in ("", "UNINITIALIZED", "PATH", "FILEPATH", "STRING"):
-    die("type " + typ)
 val = val.replace("\\", "/")
 # set(CACHE PATH) makes untyped values absolute from here; the rest are
 # made absolute from port/ by get_filename_component.
-base = "." if typ in ("", "UNINITIALIZED") and val else "port"
+base = "." if typ in (None, "UNINITIALIZED") and val else "port"
 print(os.path.abspath(os.path.join(base, val)))' "$build/CMakeCache.txt" ${EXTRA_CMAKE_ARGS:-})
 header="$recomp_dir/ppu_recomp.h"
 if [ ! -f "$header" ]; then
@@ -88,5 +98,10 @@ cmake -S port -B "$build" -G Ninja \
     -DMOTORSTORM_NATIVE_GEOMETRY=ON -DMOTORSTORM_SPU_SHUFB_NEON=ON -DMOTORSTORM_RUNTIME_THINLTO=OFF \
     -DMOTORSTORM_MACOS_HOT_THINLTO=ON -DMOTORSTORM_MACOS_JOB_CALL_MERGE=ON \
     -DCMAKE_PROJECT_MotorStormRecomp_INCLUDE="$PWD/tools/macos_runtime_options.cmake" \
-    ${EXTRA_CMAKE_ARGS:-}
+    -DMOTORSTORM_CHECK_RECOMP_PREAMBLE=ON ${EXTRA_CMAKE_ARGS:-}
+# Build only a graph that this configure generated.
+if [ ! -f "$build/build.ninja" ]; then
+    echo "error: cmake did not generate $build/build.ninja" >&2
+    exit 1
+fi
 cmake --build "$build"
