@@ -1107,18 +1107,123 @@ index b6252c94..bb1a7e1c 100644
      s_audio_initialized = 1;
      vm_write64(0x100, 8);
 diff --git a/libs/codec/cellVdec.c b/libs/codec/cellVdec.c
-index 7e222c92..5bd91ba6 100644
+index 7e222c92..fcf1352b 100644
 --- a/libs/codec/cellVdec.c
 +++ b/libs/codec/cellVdec.c
-@@ -350,6 +350,7 @@ s32 cellVdecStartSeq(CellVdecHandle handle)
+@@ -80,6 +80,8 @@ typedef struct {
+     u32 picsDecoded;    /* pictures the decoder has given back, this sequence */
+     u64 lastAuMs;       /* when the last AU arrived (idle drain) */
+     int idleDrained;    /* the idle drain already ran since that AU */
++    u32 seqAuStart;     /* auCount at StartSeq */
++    u32 emptySeqs;      /* sequences in a row that ended with no AU */
+ } VdecSlot;
+ 
+ static VdecSlot s_vdec[MAX_VDEC];
+@@ -340,16 +342,31 @@ s32 cellVdecClose(CellVdecHandle handle)
+     return CELL_OK;
+ }
+ 
++/* Log a StartSeq/EndSeq unless it is deep in a run of empty sequences (then
++ * only every power of two). MotorStorm's movie input thread restarts the
++ * sequence until a float32 byte count reaches float32(file size); for its
++ * 1.27 GB AERIAL movie that never happens, so at the end it runs empty
++ * StartSeq/EndSeq pairs ~1.5M times a second until the player leaves, and
++ * the two log lines per pair wrote 2.8 GB (#126). The loop is the title's. */
++static int vdec_seq_loud(u32 empties)
++{
++    return empties < 3 || (empties & (empties - 1)) == 0;
++}
++
+ s32 cellVdecStartSeq(CellVdecHandle handle)
+ {
+-    printf("[cellVdec] StartSeq(handle=%u)\n", handle);
++    const u32 guest = handle;
+     handle = VDEC_SLOT_OF(handle);
+ 
+-    if (handle >= MAX_VDEC || !s_vdec[handle].in_use)
++    if (handle >= MAX_VDEC || !s_vdec[handle].in_use) {
++        printf("[cellVdec] StartSeq(handle=%u) -> ERROR_ARG\n", guest);
+         return (s32)CELL_VDEC_ERROR_ARG;
++    }
  
      VDEC_LOCK();
++    const u32 empties = s_vdec[handle].emptySeqs;
      s_vdec[handle].seqStarted = 1;
 +    s_vdec[handle].nextPts = 0;
      if (s_vdec[handle].ff) {
          /* A new sequence: nothing from the last one is shown. */
          vdec_ff_reset(s_vdec[handle].ff);
-@@ -563,6 +564,9 @@ s32 cellVdecGetPicItem(CellVdecHandle handle, const CellVdecPicItem** picItem)
+@@ -360,26 +377,40 @@ s32 cellVdecStartSeq(CellVdecHandle handle)
+         s_vdec[handle].lastAuMs = 0;
+         s_vdec[handle].idleDrained = 0;
+     }
++    s_vdec[handle].seqAuStart = s_vdec[handle].auCount;
+     VDEC_UNLOCK();
++    if (vdec_seq_loud(empties))
++        printf("[cellVdec] StartSeq(handle=%u)\n", guest);
+     return CELL_OK;
+ }
+ 
+ s32 cellVdecEndSeq(CellVdecHandle handle)
+ {
+-    printf("[cellVdec] EndSeq(handle=%u)\n", handle);
++    const u32 guest = handle;
+     handle = VDEC_SLOT_OF(handle);
+ 
+-    if (handle >= MAX_VDEC || !s_vdec[handle].in_use)
++    if (handle >= MAX_VDEC || !s_vdec[handle].in_use) {
++        printf("[cellVdec] EndSeq(handle=%u) -> ERROR_ARG\n", guest);
+         return (s32)CELL_VDEC_ERROR_ARG;
++    }
+ 
+     /* Pictures the decoder still holds for reordering come out now, each
+      * with its PICOUT, before SEQDONE. */
+     VDEC_LOCK();
++    VdecSlot* v = &s_vdec[handle];
++    v->emptySeqs = v->auCount == v->seqAuStart ? v->emptySeqs + 1 : 0;
++    const u32 empties = v->emptySeqs;
+     s_vdec[handle].seqStarted = 0;
+     const int ff = s_vdec[handle].ff != NULL;
+     if (ff)
+         vdec_ff_drain(s_vdec[handle].ff, vdec_on_picture, &s_vdec[handle]);
+     VDEC_UNLOCK();
++    if (vdec_seq_loud(empties)) {
++        if (empties >= 3)
++            printf("[cellVdec] EndSeq(handle=%u): %u empty sequences in a row\n", guest, empties);
++        else
++            printf("[cellVdec] EndSeq(handle=%u)\n", guest);
++    }
+     if (ff)
+         vdec_notify_new_pics(handle);
+ 
+@@ -442,7 +473,11 @@ s32 cellVdecDecodeAu(CellVdecHandle handle, s32 mode, const CellVdecAuInfo* auIn
+         return CELL_OK;
+     }
+ 
+-    /* Step 1: Report AU consumed */
++    /* Step 1: Report AU consumed; counted first, so an EndSeq from the
++     * AUDONE callback sees it. */
++    VDEC_LOCK();
++    const u32 auNum = ++v->auCount;
++    VDEC_UNLOCK();
+     vdec_notify(handle, CELL_VDEC_MSG_TYPE_AUDONE, CELL_OK);
+ 
+     /* Step 2: Generate a dummy PICOUT callback.
+@@ -450,12 +485,11 @@ s32 cellVdecDecodeAu(CellVdecHandle handle, s32 mode, const CellVdecAuInfo* auIn
+      * PICOUT callback to fire for each AU, so we generate a placeholder
+      * picture. Games that only check for completion (not pixel data) will
+      * proceed correctly. */
+-    v->auCount++;
+     memset(&v->lastPic, 0, sizeof(v->lastPic));
+     v->lastPic.codecType = v->codecType;
+     v->lastPic.startAddr = au.startAddr;
+     v->lastPic.size      = au.size;
+-    v->lastPic.auNum     = v->auCount;
++    v->lastPic.auNum     = auNum;
+     v->lastPic.pts       = au.pts;
+     v->lastPic.dts       = au.dts;
+     v->lastPic.userData  = au.userData;
+@@ -563,6 +597,9 @@ s32 cellVdecGetPicItem(CellVdecHandle handle, const CellVdecPicItem** picItem)
              return (s32)CELL_VDEC_ERROR_EMPTY;
          }
          const VdecPic* q = &v->queue[v->qHead];
@@ -1128,7 +1233,7 @@ index 7e222c92..5bd91ba6 100644
          vdec_write_item(handle, &q->item);
          vdec_write_pic_type(handle, q);
          vm_write32(out, VDEC_ITEM_EA(handle));
-@@ -597,7 +601,19 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
+@@ -597,7 +634,19 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
        s_n++;
        if (s_pl && (s_n <= 16 || s_n % 1000 == 0 || v->auCount < s_n + 4))
            printf("[cellVdec] GetPicture #%u (AUs %u) %ux%u type=%u matrix=%u alpha=%u -> 0x%08X\n",
@@ -1199,7 +1304,7 @@ index 8cfd2ec0..ec5a991e 100644
  
  enum { MEM = 64u << 20, H = 0x100, WORK = 0x200, OUT = 0x10000, ARGS = 0x20,
 diff --git a/libs/codec/tests/test_vdec_decode.c b/libs/codec/tests/test_vdec_decode.c
-index 2f781d1e..953e8b95 100644
+index 2f781d1e..cf69d099 100644
 --- a/libs/codec/tests/test_vdec_decode.c
 +++ b/libs/codec/tests/test_vdec_decode.c
 @@ -49,6 +49,10 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
@@ -1213,7 +1318,26 @@ index 2f781d1e..953e8b95 100644
  
  #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
  
-@@ -158,6 +162,7 @@ static u32 open_decoder(u32 codec)
+@@ -69,6 +73,7 @@ static u32 s_msgs[4096];
+ static int s_nmsg;
+ static u32 s_open_handle;       /* the handle cellVdecOpen gave back */
+ static VdecSlot* s_open_slot;   /* the slot it opened */
++static int s_endseq_on_audone;  /* next AUDONE callback calls EndSeq */
+ static void fake_guest_call(uint32_t opd, uint64_t a0, uint64_t a1, uint64_t a2,
+                             uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
+                             uint64_t a7)
+@@ -77,6 +82,10 @@ static void fake_guest_call(uint32_t opd, uint64_t a0, uint64_t a1, uint64_t a2,
+     CHECK(opd == CB_OPD && a3 == 0xC0FFEEu);
+     CHECK(a0 == s_open_handle);     /* the callback names the guest's handle */
+     if (s_nmsg < 4096) s_msgs[s_nmsg++] = (u32)a1;
++    if (a1 == CELL_VDEC_MSG_TYPE_AUDONE && s_endseq_on_audone) {
++        s_endseq_on_audone = 0;
++        CHECK(cellVdecEndSeq(s_open_handle) == CELL_OK);
++    }
+ }
+ ps3_guest_caller_fn g_ps3_guest_caller = fake_guest_call;
+ 
+@@ -158,6 +167,7 @@ static u32 open_decoder(u32 codec)
  }
  
  static u64 au_pts(int i) { return 90000ull + 3600ull * (u64)i; }
@@ -1221,7 +1345,7 @@ index 2f781d1e..953e8b95 100644
  
  static s32 submit(u32 h, const u8* es, int i)
  {
-@@ -165,8 +170,8 @@ static s32 submit(u32 h, const u8* es, int i)
+@@ -165,8 +175,8 @@ static s32 submit(u32 h, const u8* es, int i)
      memcpy(vm_base + G_AU, es + s_au_off[i], size);
      vm_write32(G_AUINFO + 0x00, G_AU);
      vm_write32(G_AUINFO + 0x04, size);
@@ -1232,7 +1356,68 @@ index 2f781d1e..953e8b95 100644
      vm_write64(G_AUINFO + 0x18, 0xABCD0000ull + (u64)i);    /* userData */
      return cellVdecDecodeAu(h, 0, (const CellVdecAuInfo*)(uintptr_t)G_AUINFO);
  }
-@@ -353,6 +358,19 @@ static int mode_decode(int argc, char** argv)
+@@ -296,8 +306,59 @@ static int mode_stub(int argc, char** argv)
+     int m0 = s_nmsg;
+     CHECK(cellVdecEndSeq(h) == CELL_OK);
+     CHECK(s_nmsg == m0 + 1 && s_msgs[m0] == CELL_VDEC_MSG_TYPE_SEQDONE);
++
++    /* #126: 1000 empty sequences each still post SEQDONE, but log only every
++     * power of two; a sequence with an AU ends the run. */
++    fflush(stdout);
++    int saved = dup(1);
++    FILE* cap = tmpfile();
++    CHECK(saved >= 0 && cap && dup2(fileno(cap), 1) == 1);
++    m0 = s_nmsg;
++    for (int i = 0; i < 1000; i++) {
++        CHECK(cellVdecStartSeq(h) == CELL_OK);
++        CHECK(cellVdecEndSeq(h) == CELL_OK);
++    }
++    fflush(stdout);
++    CHECK(dup2(saved, 1) == 1);
++    close(saved);
++    CHECK(s_nmsg - m0 == 1000 && count_msgs(CELL_VDEC_MSG_TYPE_SEQDONE) >= 1000);
++    CHECK(s_open_slot->emptySeqs == 1000);
++    rewind(cap);
++    int lines = 0, c;
++    while ((c = fgetc(cap)) != EOF) lines += c == '\n';
++    fclose(cap);
++    CHECK(lines > 0 && lines <= 24);   /* 1000 pairs: 2 + 2 + 2*8 powers of two */
++    CHECK(cellVdecStartSeq(h) == CELL_OK);
++    CHECK(submit(h, es, 0) == CELL_OK);
++    CHECK(cellVdecEndSeq(h) == CELL_OK);
++    CHECK(s_open_slot->emptySeqs == 0);
++
++    /* An EndSeq from the AUDONE callback sees that AU: after four empty
++     * sequences it ends the run and logs, not a silent fifth. */
++    for (int i = 0; i < 4; i++) {
++        CHECK(cellVdecStartSeq(h) == CELL_OK);
++        CHECK(cellVdecEndSeq(h) == CELL_OK);
++    }
++    CHECK(s_open_slot->emptySeqs == 4);
++    CHECK(cellVdecStartSeq(h) == CELL_OK);
++    fflush(stdout);
++    saved = dup(1);
++    cap = tmpfile();
++    CHECK(saved >= 0 && cap && dup2(fileno(cap), 1) == 1);
++    s_endseq_on_audone = 1;
++    CHECK(submit(h, es, 0) == CELL_OK);
++    fflush(stdout);
++    CHECK(dup2(saved, 1) == 1);
++    close(saved);
++    CHECK(!s_endseq_on_audone && s_open_slot->emptySeqs == 0);
++    char want[64], got[256] = {0};
++    snprintf(want, sizeof want, "[cellVdec] EndSeq(handle=%u)\n", h);
++    rewind(cap);
++    CHECK(fread(got, 1, sizeof got - 1, cap) > 0 && strstr(got, want));
++    fclose(cap);
+     CHECK(cellVdecClose(h) == CELL_OK);
+-    printf("stub: callback-only behaviour unchanged (%d AUs)\n", s_nau < 3 ? s_nau : 3);
++    printf("stub: callback-only behaviour unchanged (%d AUs); 1000 empty sequences logged in %d lines\n",
++           s_nau < 3 ? s_nau : 3, lines);
+     return 0;
+ }
+ 
+@@ -353,6 +414,19 @@ static int mode_decode(int argc, char** argv)
          if (codec == CELL_VDEC_CODEC_TYPE_AVC) CHECK(idr > 0);
      }
  
@@ -25347,7 +25532,7 @@ index 00000000..3ed1cb1d
 +
 +#endif
 diff --git a/libs/video/rsx_shader_msl.cpp b/libs/video/rsx_shader_msl.cpp
-index 9a05f999..8549ad7b 100644
+index 9a05f999..2b50a225 100644
 --- a/libs/video/rsx_shader_msl.cpp
 +++ b/libs/video/rsx_shader_msl.cpp
 @@ -29,6 +29,14 @@
@@ -25389,7 +25574,50 @@ index 9a05f999..8549ad7b 100644
      spvc_compiler_options_set_bool(opt, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_TRUE);
      /* A vertex function's PointSize built-in is emitted as [[point_size]] only
       * with this on; Metal's point size is undefined unless one is written. */
-@@ -427,8 +443,39 @@ extern "C" void rsx_hlsl_to_msl_cache_reset(void)
+@@ -278,15 +294,6 @@ std::string cache_key(const char* hlsl, int stage)
+     return key;
+ }
+ 
+-std::string cache_path(const std::string& dir, const std::string& key)
+-{
+-    unsigned long long h = 0xcbf29ce484222325ull;       /* FNV-1a 64 */
+-    for (unsigned char ch : key) { h ^= ch; h *= 0x100000001b3ull; }
+-    char name[40];
+-    snprintf(name, sizeof name, "/%016llx.msl", h);
+-    return dir + name;
+-}
+-
+ /* Header: magic, format, glslang major/minor/patch, spirv-cross C API
+  * major/minor/patch, translator build (six words), key bytes, MSL bytes;
+  * then the key and the MSL. */
+@@ -304,6 +311,26 @@ void cache_header(u32 hdr[kHeaderWords], const std::string& key, size_t msl_byte
+     hdr[14] = (u32)key.size(); hdr[15] = (u32)msl_bytes;
+ }
+ 
++/* <key hash>-<translator hash>.msl. Named by the key alone, two translator
++ * builds sharing the directory (the installed binary and a test build, or an
++ * A/B pair) overwrote each other's file for every shader, and each switch
++ * translated everything again mid-race: after three older-binary runs only 42
++ * of 231 files were left for the newer one (#96).
++ * shortcut: files of retired translator builds are never deleted (~50 KB
++ * each); prune them by header if the directory ever grows large. */
++std::string cache_path(const std::string& dir, const std::string& key)
++{
++    unsigned long long h = 0xcbf29ce484222325ull;       /* FNV-1a 64 */
++    for (unsigned char ch : key) { h ^= ch; h *= 0x100000001b3ull; }
++    u32 hdr[kHeaderWords];
++    cache_header(hdr, std::string(), 0);
++    u32 id = 0x811c9dc5u;                               /* FNV-1a 32, words 0..13 */
++    for (size_t i = 0; i < 14 * sizeof(u32); i++) { id ^= ((const unsigned char*)hdr)[i]; id *= 0x01000193u; }
++    char name[48];
++    snprintf(name, sizeof name, "/%016llx-%08x.msl", h, (unsigned)id);
++    return dir + name;
++}
++
+ bool cache_load(const std::string& path, const std::string& key, std::string& msl)
+ {
+     FILE* f = fopen(path.c_str(), "rb");
+@@ -427,8 +454,39 @@ extern "C" void rsx_hlsl_to_msl_cache_reset(void)
      c.stats = {};
  }
  
@@ -32945,13 +33173,41 @@ index 00000000..06f0ec52
 +    return g_failures ? 1 : 0;
 +}
 diff --git a/libs/video/tests/test_shader_msl.c b/libs/video/tests/test_shader_msl.c
-index ce9d4420..a2dceeb6 100644
+index ce9d4420..68d21dc9 100644
 --- a/libs/video/tests/test_shader_msl.c
 +++ b/libs/video/tests/test_shader_msl.c
-@@ -213,6 +213,47 @@ static void test_cache(void)
+@@ -213,6 +213,75 @@ static void test_cache(void)
      check_true("cache: ... from the file, no translation", s.disk_hits == 1 && s.translations == 0);
      check_true("cache: ... with the same MSL", strcmp(g_msl, g_msl2) == 0);
  
++    /* #96: another translator build's file for the same text, under the old
++     * key-only name (what binaries before this change write), is neither
++     * served nor overwritten; ours goes next to it. */
++    if (path[0]) {
++        char legacy[1100];
++        snprintf(legacy, sizeof legacy, "%s/%.16s.msl", dir, strrchr(path, '/') + 1);
++        static char other[65536], after[65536];
++        FILE* in = fopen(path, "rb");
++        const size_t m = in ? fread(other, 1, sizeof other, in) : 0;
++        if (in) fclose(in);
++        other[8 * 4] ^= 0x40;   /* first translator-build byte */
++        unlink(path);
++        FILE* w = fopen(legacy, "wb");
++        if (w) { fwrite(other, 1, m, w); fclose(w); }
++        rsx_hlsl_to_msl_cache_reset();
++        rsx_hlsl_to_msl(kPS, RSX_SHADER_STAGE_FRAGMENT, g_msl2, sizeof g_msl2, g_log, sizeof g_log);
++        s = cache_stats();
++        check_true("cache: other build's file is not served", m > 16 * 4 && s.translations == 1 && s.disk_hits == 0);
++        FILE* r = fopen(legacy, "rb");
++        const size_t k = r ? fread(after, 1, sizeof after, r) : 0;
++        if (r) fclose(r);
++        check_true("cache: ... nor overwritten", k == m && memcmp(after, other, m) == 0);
++        r = fopen(path, "rb");
++        check_true("cache: ... and ours is written beside it", r != NULL);
++        if (r) fclose(r);
++        unlink(legacy);
++    }
++
 +    /* Boot pre-warm reads the same file without HLSL and must get the exact
 +     * text the request returns (the Metal backend keys libraries by it); any
 +     * damaged, stale or other-switch file is NULL, never wrong MSL. */
