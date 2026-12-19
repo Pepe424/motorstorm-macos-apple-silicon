@@ -1107,7 +1107,7 @@ index b6252c94..bb1a7e1c 100644
      s_audio_initialized = 1;
      vm_write64(0x100, 8);
 diff --git a/libs/codec/cellVdec.c b/libs/codec/cellVdec.c
-index 7e222c92..6af103ac 100644
+index 7e222c92..fcf1352b 100644
 --- a/libs/codec/cellVdec.c
 +++ b/libs/codec/cellVdec.c
 @@ -80,6 +80,8 @@ typedef struct {
@@ -1196,7 +1196,34 @@ index 7e222c92..6af103ac 100644
      if (ff)
          vdec_notify_new_pics(handle);
  
-@@ -563,6 +594,9 @@ s32 cellVdecGetPicItem(CellVdecHandle handle, const CellVdecPicItem** picItem)
+@@ -442,7 +473,11 @@ s32 cellVdecDecodeAu(CellVdecHandle handle, s32 mode, const CellVdecAuInfo* auIn
+         return CELL_OK;
+     }
+ 
+-    /* Step 1: Report AU consumed */
++    /* Step 1: Report AU consumed; counted first, so an EndSeq from the
++     * AUDONE callback sees it. */
++    VDEC_LOCK();
++    const u32 auNum = ++v->auCount;
++    VDEC_UNLOCK();
+     vdec_notify(handle, CELL_VDEC_MSG_TYPE_AUDONE, CELL_OK);
+ 
+     /* Step 2: Generate a dummy PICOUT callback.
+@@ -450,12 +485,11 @@ s32 cellVdecDecodeAu(CellVdecHandle handle, s32 mode, const CellVdecAuInfo* auIn
+      * PICOUT callback to fire for each AU, so we generate a placeholder
+      * picture. Games that only check for completion (not pixel data) will
+      * proceed correctly. */
+-    v->auCount++;
+     memset(&v->lastPic, 0, sizeof(v->lastPic));
+     v->lastPic.codecType = v->codecType;
+     v->lastPic.startAddr = au.startAddr;
+     v->lastPic.size      = au.size;
+-    v->lastPic.auNum     = v->auCount;
++    v->lastPic.auNum     = auNum;
+     v->lastPic.pts       = au.pts;
+     v->lastPic.dts       = au.dts;
+     v->lastPic.userData  = au.userData;
+@@ -563,6 +597,9 @@ s32 cellVdecGetPicItem(CellVdecHandle handle, const CellVdecPicItem** picItem)
              return (s32)CELL_VDEC_ERROR_EMPTY;
          }
          const VdecPic* q = &v->queue[v->qHead];
@@ -1206,7 +1233,7 @@ index 7e222c92..6af103ac 100644
          vdec_write_item(handle, &q->item);
          vdec_write_pic_type(handle, q);
          vm_write32(out, VDEC_ITEM_EA(handle));
-@@ -597,7 +631,19 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
+@@ -597,7 +634,19 @@ static s32 vdec_take_picture(VdecSlot* v, u32 dst, u32 type, u32 matrix, u8 alph
        s_n++;
        if (s_pl && (s_n <= 16 || s_n % 1000 == 0 || v->auCount < s_n + 4))
            printf("[cellVdec] GetPicture #%u (AUs %u) %ux%u type=%u matrix=%u alpha=%u -> 0x%08X\n",
@@ -1277,7 +1304,7 @@ index 8cfd2ec0..ec5a991e 100644
  
  enum { MEM = 64u << 20, H = 0x100, WORK = 0x200, OUT = 0x10000, ARGS = 0x20,
 diff --git a/libs/codec/tests/test_vdec_decode.c b/libs/codec/tests/test_vdec_decode.c
-index 2f781d1e..abb95bbf 100644
+index 2f781d1e..cf69d099 100644
 --- a/libs/codec/tests/test_vdec_decode.c
 +++ b/libs/codec/tests/test_vdec_decode.c
 @@ -49,6 +49,10 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
@@ -1291,7 +1318,26 @@ index 2f781d1e..abb95bbf 100644
  
  #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
  
-@@ -158,6 +162,7 @@ static u32 open_decoder(u32 codec)
+@@ -69,6 +73,7 @@ static u32 s_msgs[4096];
+ static int s_nmsg;
+ static u32 s_open_handle;       /* the handle cellVdecOpen gave back */
+ static VdecSlot* s_open_slot;   /* the slot it opened */
++static int s_endseq_on_audone;  /* next AUDONE callback calls EndSeq */
+ static void fake_guest_call(uint32_t opd, uint64_t a0, uint64_t a1, uint64_t a2,
+                             uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
+                             uint64_t a7)
+@@ -77,6 +82,10 @@ static void fake_guest_call(uint32_t opd, uint64_t a0, uint64_t a1, uint64_t a2,
+     CHECK(opd == CB_OPD && a3 == 0xC0FFEEu);
+     CHECK(a0 == s_open_handle);     /* the callback names the guest's handle */
+     if (s_nmsg < 4096) s_msgs[s_nmsg++] = (u32)a1;
++    if (a1 == CELL_VDEC_MSG_TYPE_AUDONE && s_endseq_on_audone) {
++        s_endseq_on_audone = 0;
++        CHECK(cellVdecEndSeq(s_open_handle) == CELL_OK);
++    }
+ }
+ ps3_guest_caller_fn g_ps3_guest_caller = fake_guest_call;
+ 
+@@ -158,6 +167,7 @@ static u32 open_decoder(u32 codec)
  }
  
  static u64 au_pts(int i) { return 90000ull + 3600ull * (u64)i; }
@@ -1299,7 +1345,7 @@ index 2f781d1e..abb95bbf 100644
  
  static s32 submit(u32 h, const u8* es, int i)
  {
-@@ -165,8 +170,8 @@ static s32 submit(u32 h, const u8* es, int i)
+@@ -165,8 +175,8 @@ static s32 submit(u32 h, const u8* es, int i)
      memcpy(vm_base + G_AU, es + s_au_off[i], size);
      vm_write32(G_AUINFO + 0x00, G_AU);
      vm_write32(G_AUINFO + 0x04, size);
@@ -1310,7 +1356,7 @@ index 2f781d1e..abb95bbf 100644
      vm_write64(G_AUINFO + 0x18, 0xABCD0000ull + (u64)i);    /* userData */
      return cellVdecDecodeAu(h, 0, (const CellVdecAuInfo*)(uintptr_t)G_AUINFO);
  }
-@@ -296,8 +301,35 @@ static int mode_stub(int argc, char** argv)
+@@ -296,8 +306,59 @@ static int mode_stub(int argc, char** argv)
      int m0 = s_nmsg;
      CHECK(cellVdecEndSeq(h) == CELL_OK);
      CHECK(s_nmsg == m0 + 1 && s_msgs[m0] == CELL_VDEC_MSG_TYPE_SEQDONE);
@@ -1340,6 +1386,30 @@ index 2f781d1e..abb95bbf 100644
 +    CHECK(submit(h, es, 0) == CELL_OK);
 +    CHECK(cellVdecEndSeq(h) == CELL_OK);
 +    CHECK(s_open_slot->emptySeqs == 0);
++
++    /* An EndSeq from the AUDONE callback sees that AU: after four empty
++     * sequences it ends the run and logs, not a silent fifth. */
++    for (int i = 0; i < 4; i++) {
++        CHECK(cellVdecStartSeq(h) == CELL_OK);
++        CHECK(cellVdecEndSeq(h) == CELL_OK);
++    }
++    CHECK(s_open_slot->emptySeqs == 4);
++    CHECK(cellVdecStartSeq(h) == CELL_OK);
++    fflush(stdout);
++    saved = dup(1);
++    cap = tmpfile();
++    CHECK(saved >= 0 && cap && dup2(fileno(cap), 1) == 1);
++    s_endseq_on_audone = 1;
++    CHECK(submit(h, es, 0) == CELL_OK);
++    fflush(stdout);
++    CHECK(dup2(saved, 1) == 1);
++    close(saved);
++    CHECK(!s_endseq_on_audone && s_open_slot->emptySeqs == 0);
++    char want[64], got[256] = {0};
++    snprintf(want, sizeof want, "[cellVdec] EndSeq(handle=%u)\n", h);
++    rewind(cap);
++    CHECK(fread(got, 1, sizeof got - 1, cap) > 0 && strstr(got, want));
++    fclose(cap);
      CHECK(cellVdecClose(h) == CELL_OK);
 -    printf("stub: callback-only behaviour unchanged (%d AUs)\n", s_nau < 3 ? s_nau : 3);
 +    printf("stub: callback-only behaviour unchanged (%d AUs); 1000 empty sequences logged in %d lines\n",
@@ -1347,7 +1417,7 @@ index 2f781d1e..abb95bbf 100644
      return 0;
  }
  
-@@ -353,6 +385,19 @@ static int mode_decode(int argc, char** argv)
+@@ -353,6 +414,19 @@ static int mode_decode(int argc, char** argv)
          if (codec == CELL_VDEC_CODEC_TYPE_AVC) CHECK(idr > 0);
      }
  
