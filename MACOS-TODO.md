@@ -2,7 +2,7 @@
 
 Details, history and results live in GitHub issues
 (https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues); this file
-only lists what is open, so it stays small. Every item is mandatory (user
+indexes open issues and includes a short play-test checklist. Every item is mandatory (user
 decision, 2026-12-09). Rules: `AGENTS.md`. Build/benchmark: `MACOS-SUMMARY.md`.
 Engine docs: `docs/` (index in `README.md`); iOS is a preserved future option
 (`docs/IOS.md`), not tracked here.
@@ -15,12 +15,12 @@ dumps where rendering changes.
 ## Execution Plan (in order)
 
 1. **Step 0 — DONE.** [0.7](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/97) completed. Stage 1 is next.
-2. **Stage 1 — Stutters & User-Reported Bugs:** [`B23`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/103) (broken gamma on L2 Grizzly & dimmed track/MotorStorm logos after Quit Race), [`B22`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/96) (stutters & slightly lower FPS in recent builds), [`B21`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/99) (ego vehicle shadow around wheels & undercarriage), [`B20`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/98) (in-game audio & music volume sliders ignored), then [`B16`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/81), [`B15`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/80), [`B11`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/74), [`B5`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/21) legs, [`B1`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/17), [`4b.1`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/61), [`1.9`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/105) (Match Display VSync, independent toggle, truly unlimited FPS).
-3. **Stage 2 — Visual Polish:** [`2.12`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/71) (boost gauge & soft HUD elements at 4K + shadow edge PCF), [`2.8`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/44) (prop draw distance).
+2. **Stage 1 — Stutters & User-Reported Bugs:** Fixes and diagnostics landed for [`B23`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/103), [`B22`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/96), [`B21`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/99), [`B24`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/108), [`B25`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/109), [`B26`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/110), [`B27`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/118), [`B15`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/80) and moved to Manual tests pending (user). B20 (#98), B28 (#123), and #126 are closed. Active next: [`B16`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/81) Part 2, [`B11`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/74), [`B5`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/21) legs, [`B1`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/17), [`4b.1`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/61), [`1.9`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/105), [`1.10`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/111), [`Docs`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/114), [`#119`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/119), [`#121`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/121), [`#129`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/129), [`#130`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/130), [`#131`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/131), [`#134`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/134).
+3. **Stage 2 — Visual Polish:** [`2.12`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/71) (boost gauge & soft HUD elements at 4K + shadow edge PCF), [`2.8`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/44) (prop draw distance), [`2.14`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/113) (track visual quality).
 4. **Stage 3 — Performance (CPU -> 120 FPS, 4K GPU -> locked 60+):** [`4.11`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/77) (per-draw RSX render-thread cost), [`B8`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/68) (4K dusty FPS drop), [`2.13`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/84) (4K GPU budget), [`2.9b`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/36) (direct MSAA composite), [`2.3`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/39) (memoryless MSAA), [`2.5`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/41) (native FP16), [`4.9`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/51) / [`4.10`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/52) / [`4.6`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/58)–[`4.8`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/60).
-5. **Stage 4 — Automation & Phase 5:** [`0.6`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/88) (AI driver gameplay tests), [`3.4`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/48) / [`3.5`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/49), [`5.1`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/62)–[`5.4`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/87) (HDR, Frame Gen, Driveclub study).
+5. **Stage 4 — Automation & Phase 5:** [`0.6`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/88) (AI driver gameplay tests), [`3.4`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/48) / [`3.5`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/49), [`5.1`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/62)–[`5.4`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/87) (HDR, Frame Gen, Driveclub study), [`3.6`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/112), [`5.5`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/115), [`5.6`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/116), [`5.7`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/117), [`5.8`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/132).
 
-*(Remaining user play-tests: `M2, M6, M9, M10, M11, M12, M13, M17, M18, M19`.)*
+*(Remaining user play-tests: `M2, M6, M9, M10, M11, M13, M17, M18, M19` + Stage 1 fixes checklist.)*
 
 ## Manual tests pending (user)
 
@@ -33,11 +33,22 @@ failure reopens or creates a bug.
 - [M9](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/8) Manual test - 10-bit gradients, colors and texture bias availability
 - [M10](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/9) Manual test - MetalFX Spatial image quality, HUD and FPS
 - [M11](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/10) Manual test - Motion blur grain on dirt at 1440p and 4K
-- [M12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/11) Manual test - Sharper HUD and menu text, edges and glows
 - [M13](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/12) Manual test - Tearing and refresh rate with VSync at Unlimited
 - [M17](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/65) Manual test - Dust and smoke edges around cars at 1080p and 4K
 - [M18](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/66) Manual test - Menu and vehicle-select animation speed at Unlimited
 - [M19](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/67) Manual test - MetalFX Temporal image quality while racing
+
+### Stage 1 fixes play-test checklist (2026-12-19 PGO build ce283e0)
+
+- [`B23`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/103): L2 Grizzly saturation and sRGB colors (and dimmed track/MotorStorm logos after Quit Race).
+- [`B28`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/123) *(closed — verify in play)*: Motion Blur at `150%` while paused and driving (check mud/sign stripes gone).
+- [`B25`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/109): L3 FPS and canyon mud ruts (and overcast darkness vs RPCS3).
+- [`B24`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/108): slow-frame clamp, steering feel, `F3` scaling (and 30 Hz vs 60 Hz RPCS3 parity).
+- [`B22`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/96): steady 4K racing stutters after first track warmup.
+- [`#126`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/126) *(closed — verify in play)*: AERIAL menu movie playback (no runaway log).
+- [`B15`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/80): tyre ruts deepening as cars drive (`RSX_B8_SURFACE_FEEDBACK=1` already default).
+- [`B21`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/99) / [`B26`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/110): if ego wheel ghost or canyon ground stripes still appear, note whether seen while driving or only when paused (pass-dump trigger ready).
+- [`B27`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/118): ego dust lighting vs terrain (RPCS3 reference check).
 
 ## Bugs
 
@@ -47,13 +58,22 @@ failure reopens or creates a bug.
 - [B8](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/68) Find the 45-55 FPS drop at 4K in crowded, dusty races
 - [B11](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/74) Fix mud and smoke particles (dust is fixed)
 - [B14](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/79) Surface/zeta eviction follow-ups (display buffers pinned; Vulkan snapshot handle open)
-- [B15](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/80) Draws into the 4096x4096 B8 track map are dropped (self-sampling feedback off; opt-in path costs 3x FPS)
-- [B16](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/81) Upstream draw-engine fixes missing from our rsx_draw_engine.c (scissor, polygon offset, tiling, AA reuse/WPOS)
+- [B15](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/80) Tyre rut surface feedback enabled by default in `play-1080p60.command` at ~0.5 FPS cost (#128), awaiting user play-test
+- [B16](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/81) Upstream draw-engine ports complete. Part 2 pending for `cellSync`, point size, and `29154bc6`
 - [B19](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/85) FPS drops to ~24 when stuck
-- [B20](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/98) In-game Settings audio and music volume sliders have no effect
-- [B21](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/99) Ego vehicle shadow artifacts around wheels and undercarriage
-- [B22](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/96) More stutters and slightly lower FPS in recent builds
-- [B23](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/103) Broken gamma on L2 Grizzly race and dimmed track/MotorStorm logos after Quit Race
+- [B21](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/99) Ego wheel and undercarriage shadow artifacts (pass-dump alpha/MRT logging landed in #124, awaiting user play-test)
+- [B22](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/96) Racing stutters and lower FPS (translator-specific shader cache isolation landed in #133, awaiting user play-test)
+- [B23](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/103) L2 Grizzly gamma and dimmed logos after Quit Race (sRGB layer fix landed in #122, awaiting user play-test)
+- [`B24`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/108) FPS-dependent physics, jumping and boost plus dropped left steering (slow-frame clamp and F3 scaling landed; RPCS3 30 vs 60 Hz check open)
+- [`B25`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/109) L3 darkness and low FPS (1024–4096 B8 async rut maps landed: L3 4K rose from 38.4–39.4 to 56.0–58.8 FPS; RPCS3 overcast check open)
+- [`B26`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/110) Ground rendering bug in race (pass-dump mip/sampler logging landed; awaiting user repro and capture)
+- [`B27`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/118) Ego dust stays uniformly light across terrain and lighting (shader uses vertexColour + auto-exposure; RPCS3 check open)
+- [`#119`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/119) `run_race.py` OCR reads race clock `00` as `O0` and aborts valid races
+- [`#121`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/121) RSX surface eviction drops GPU contents without guarded write-back
+- [`#129`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/129) `cellAudioSetPortLevel` (NID `0x56DFE179`) is unimplemented in the vendor runtime
+- [`#130`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/130) Menu movies play ~10% slow (27 pictures/s vs 29.97; guest menu runs at 54–55 FPS)
+- [`#131`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/131) macOS boundary checks cannot run because `build/macos-stable/source` is missing
+- [`#134`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/134) HLE unresolved NID `0xA9A76FB8` called from the `sysutil_operation` thread every run
 - [4.12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/86) Split the RSX render thread into FIFO decode and draw translation/encode threads (paused after M0/M0b/design/M5a + #89–#92 fixes: FIFO parse only 9.8% active, Main PPU 11.04 ms/f + GPU 9.89 ms/f cap headroom; Boundary B & Mode 2 on hold)
 
 ## Phase 0: hygiene and baseline (first thing)
@@ -68,6 +88,7 @@ failure reopens or creates a bug.
 - [1.6](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/73) Audio output setting (Auto/Stereo/5.1/7.1) and multichannel passthrough
 - [1.7](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/75) Apply all graphics settings without restarting
 - [1.9](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/105) Frame rate & VSync rework: Match Display (VSync), independent toggle & truly unlimited FPS
+- [`1.10`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/111) Allow setting the player name (defaults to the macOS username)
 
 ## Phase 2: Apple GPU (TBDR) optimizations and quality
 
@@ -77,11 +98,13 @@ failure reopens or creates a bug.
 - [2.8](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/44) Extend draw distance controls to stones and small props
 - [2.12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/71) Sharpen the boost gauge and remaining soft HUD elements at 4K
 - [2.13](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/84) 4K GPU budget - native MSAA by default and the remaining full-res passes
+- [`2.14`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/113) Improve track visual quality (ground, side mountains and rocks)
 
 ## Phase 3: MetalFX
 
 - [3.4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/48) Add MetalFX Temporal with per-object motion vectors (milestone a done: uses the game's motion buffer; next: reactive mask, no CPU wait, temporal before post FX)
 - [3.5](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/49) Add optional MetalFX frame interpolation with HUD separation
+- [`3.6`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/112) Evaluate upscaling methods and add user-selectable upscaler options
 
 ## Phase 4: CPU toward 120 FPS
 
@@ -105,3 +128,11 @@ failure reopens or creates a bug.
 - [5.2](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/63) Evaluate MetalFX frame generation latency, artifacts and pacing
 - [5.3](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/64) Evaluate late camera reprojection for input responsiveness
 - [5.4](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/87) Study Driveclub visual and rendering improvements for opt-in MotorStorm options
+- [`5.5`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/115) Integrate port settings into MotorStorm’s native in-game Settings UI
+- [`5.6`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/116) Add cheats and sandbox options (unlock tracks, cars and paints, unlimited boost, and screen dirt/rain toggles)
+- [`5.7`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/117) Support DLC and custom multiplayer maps from other versions
+- [`5.8`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/132) Build a GitHub Pages website and one-command drag-and-drop installer (`/Applications/MotorStorm.app`)
+
+## Docs
+
+- [`Docs`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/114) Maintain a versioned per-function recompilation and patch ledger (instructions, registers and quirks)
