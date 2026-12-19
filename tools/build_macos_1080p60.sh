@@ -3,29 +3,54 @@
 # Needs vendor/ps3recomp at research/ps3recomp-commit.txt with
 # patches/ps3recomp-local.patch applied, and game/ (see README).
 set -eu
-cd "$(dirname "$0")/.."
-if [ ! -f port/recompiled/ppu_recomp.h ]; then
+CDPATH= cd "$(dirname "$0")/.."
+# BUILD_DIR, PGO_PROFILE, and EXTRA_FLAGS allow PGO/tuning builds.
+build="${BUILD_DIR:-build/game}"
+# Split EXTRA_CMAKE_ARGS into whitespace-delimited arguments without globbing.
+set -f
+# Pick RECOMP_DIR as port/CMakeLists.txt will: last -D override, else the
+# build cache, else port/recompiled. Untyped -D paths are relative to this
+# directory; typed or cached ones to port/ (get_filename_component ABSOLUTE).
+recomp_dir=$(python3 -c 'import os, re, sys
+val = None
+args = sys.argv[2:]
+for i, a in enumerate(args):
+    if a == "-D" and i + 1 < len(args):
+        a = "-D" + args[i + 1]
+    m = re.fullmatch(r"-DRECOMP_DIR(:[^=]*)?=(.*)", a, re.S)
+    if m:
+        val, base = m.group(2), "port" if m.group(1) else "."
+if val is None and os.path.isfile(sys.argv[1]):
+    for line in open(sys.argv[1], errors="replace"):
+        m = re.match(r"RECOMP_DIR:[^=]*=(.*)", line.rstrip("\n"))
+        if m:
+            val, base = m.group(1), "port"
+if val is None:
+    val, base = "port/recompiled", "."
+print(os.path.abspath(os.path.join(base, val)))' "$build/CMakeCache.txt" ${EXTRA_CMAKE_ARGS:-})
+header="$recomp_dir/ppu_recomp.h"
+if [ ! -f "$header" ]; then
+    if [ "$recomp_dir" != "$(pwd -P)/port/recompiled" ]; then
+        echo "error: RECOMP_DIR has no ppu_recomp.h: $header" >&2
+        exit 1
+    fi
     sh tools/analyze_game.sh
     python3 tools/lift_motorstorm_audio.py
 fi
-# The ignored header must start with the current lifter preamble (inline store
+# The lift's header must start with the current lifter preamble (inline store
 # gates, memory model); an older lift would otherwise rebuild silently (#81).
 if ! python3 -c 'import sys; sys.path.insert(0, "vendor/ps3recomp/tools")
 from ppu_lifter import HEADER_PREAMBLE
-sys.exit(not open(sys.argv[1]).read().startswith(HEADER_PREAMBLE))' "port/recompiled/ppu_recomp.h"; then
-    echo "error: port/recompiled/ppu_recomp.h predates vendor/ps3recomp/tools/ppu_lifter.py." >&2
+sys.exit(not open(sys.argv[1]).read().startswith(HEADER_PREAMBLE))' "$header"; then
+    echo "error: $header predates vendor/ps3recomp/tools/ppu_lifter.py." >&2
     echo "Re-lift: sh tools/analyze_game.sh && python3 tools/lift_motorstorm_audio.py" >&2
     exit 1
 fi
-# BUILD_DIR, PGO_PROFILE, and EXTRA_FLAGS allow PGO/tuning builds.
-build="${BUILD_DIR:-build/game}"
 base_flags="${EXTRA_FLAGS:--mcpu=apple-m1}"
 if [ -n "${PGO_PROFILE:-}" ]; then
     base_flags="$base_flags -fprofile-instr-use=$PGO_PROFILE -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
 fi
 # No MOTORSTORM_INLINE_STORES: upstream ppu_recomp.h inlines guest stores itself.
-# Split EXTRA_CMAKE_ARGS into whitespace-delimited arguments without globbing.
-set -f
 cmake -S port -B "$build" -G Ninja \
     "-DCMAKE_C_FLAGS=$base_flags" "-DCMAKE_CXX_FLAGS=$base_flags" \
     "-DCMAKE_OBJC_FLAGS=$base_flags" "-DCMAKE_EXE_LINKER_FLAGS=$base_flags" \
