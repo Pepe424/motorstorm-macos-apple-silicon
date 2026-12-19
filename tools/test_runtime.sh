@@ -8,12 +8,12 @@ pass=0 skip=0 fail=0
 run() {
     t=$1; shift
     out=$("$@" 2>&1); rc=$?
-    if printf '%s\n' "$out" | grep -Eq '(^|[^A-Za-z_])SKIP(PED)?([^A-Za-z_]|$)|\*\*\*Skipped|Not Run'; then
-        echo "SKIP $t"; printf '%s\n' "$out" | grep -E 'SKIP|\*\*\*Skipped|Not Run' | head -5
-        skip=$((skip + 1))
-    elif [ "$rc" -ne 0 ]; then
+    if [ "$rc" -ne 0 ]; then   # a failure outranks any sibling SKIP in its output
         echo "FAIL $t (exit $rc)"; printf '%s\n' "$out" | tail -20
         fail=$((fail + 1))
+    elif printf '%s\n' "$out" | grep -Eq '(^|[^A-Za-z_])SKIP(PED)?([^A-Za-z_]|$)|\*\*\*Skipped|Not Run'; then
+        echo "SKIP $t"; printf '%s\n' "$out" | grep -E 'SKIP|\*\*\*Skipped|Not Run' | head -5
+        skip=$((skip + 1))
     else
         echo "PASS $t"; pass=$((pass + 1))
     fi

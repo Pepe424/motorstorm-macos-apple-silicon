@@ -1,5 +1,5 @@
 diff --git a/.github/workflows/linux.yml b/.github/workflows/linux.yml
-index 83842efb..5e6435d2 100644
+index 83842efb..d674c4cb 100644
 --- a/.github/workflows/linux.yml
 +++ b/.github/workflows/linux.yml
 @@ -423,7 +423,7 @@ jobs:
@@ -20,8 +20,25 @@ index 83842efb..5e6435d2 100644
            /tmp/test_color_feedback_engine
            ${{ matrix.compiler == 'clang' && 'clang' || 'gcc' }} -std=gnu17 -Wall -Wextra -Wno-unused-parameter -I include -I libs/video -o /tmp/test_gcm_report_clock libs/video/tests/test_gcm_report_clock.c -lm
            /tmp/test_gcm_report_clock
+@@ -524,9 +524,13 @@ jobs:
+       # missing -- the SPU just never wakes -- so it gets its own check.
+       - name: Run the PPU/SPU lock-line coherence tests
+         run: |
+-          ${{ matrix.compiler == 'clang' && 'clang' || 'gcc' }} -std=gnu17 -I include -I runtime/spu \
+-                -o /tmp/test_spu_coherency runtime/spu/tests/test_spu_coherency.c
+-          /tmp/test_spu_coherency
++          # The lifted-store case compiles the lifter's own emitted header preamble.
++          inc=$(mktemp -d); trap 'rm -rf "$inc"' EXIT
++          PYTHONPATH=tools python3 -c 'import sys; from ppu_lifter import HEADER_PREAMBLE; open(sys.argv[1], "w").write(HEADER_PREAMBLE)' "$inc/ppu_recomp.h"
++          ${{ matrix.compiler == 'clang' && 'clang' || 'gcc' }} -std=gnu17 -I include -I runtime/spu -I "$inc" -pthread \
++                -o "$inc/test_spu_coherency" runtime/spu/tests/test_spu_coherency.c \
++                runtime/spu/tests/spu_coh_lifted_store.c
++          "$inc/test_spu_coherency"
+ 
+       # The other writer: an SPU. Five SPURS kernels share one management line,
+       # so a commit that does not break its peers' reservations lets two of them
 diff --git a/.github/workflows/macos.yml b/.github/workflows/macos.yml
-index b07ed873..b548fa13 100644
+index b07ed873..030494d9 100644
 --- a/.github/workflows/macos.yml
 +++ b/.github/workflows/macos.yml
 @@ -538,7 +538,7 @@ jobs:
@@ -42,6 +59,23 @@ index b07ed873..b548fa13 100644
            /tmp/test_color_feedback_engine
            clang -std=gnu17 -Wall -Wextra -Wno-unused-parameter -I include -I libs/video -o /tmp/test_gcm_report_clock libs/video/tests/test_gcm_report_clock.c
            /tmp/test_gcm_report_clock
+@@ -628,9 +628,13 @@ jobs:
+       # missing -- the SPU just never wakes -- so it gets its own check.
+       - name: Run the PPU/SPU lock-line coherence tests
+         run: |
+-          clang -std=gnu17 -I include -I runtime/spu \
+-                -o /tmp/test_spu_coherency runtime/spu/tests/test_spu_coherency.c
+-          /tmp/test_spu_coherency
++          # The lifted-store case compiles the lifter's own emitted header preamble.
++          inc=$(mktemp -d); trap 'rm -rf "$inc"' EXIT
++          PYTHONPATH=tools python3 -c 'import sys; from ppu_lifter import HEADER_PREAMBLE; open(sys.argv[1], "w").write(HEADER_PREAMBLE)' "$inc/ppu_recomp.h"
++          clang -std=gnu17 -I include -I runtime/spu -I "$inc" -pthread \
++                -o "$inc/test_spu_coherency" runtime/spu/tests/test_spu_coherency.c \
++                runtime/spu/tests/spu_coh_lifted_store.c
++          "$inc/test_spu_coherency"
+ 
+       # The other writer: an SPU. Five SPURS kernels share one management line,
+       # so a commit that does not break its peers' reservations lets two of them
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index f0a6fcb3..6c8aa839 100644
 --- a/CMakeLists.txt
@@ -37862,20 +37896,21 @@ index 623f285b..07f34755 100644
 \ No newline at end of file
 +#endif
 diff --git a/runtime/spu/spu_coh_bitmap.h b/runtime/spu/spu_coh_bitmap.h
-index 12d3cb3d..b9a2c595 100644
+index 12d3cb3d..27da33cb 100644
 --- a/runtime/spu/spu_coh_bitmap.h
 +++ b/runtime/spu/spu_coh_bitmap.h
-@@ -38,12 +38,24 @@ extern "C" {
+@@ -38,12 +38,25 @@ extern "C" {
   * publishes it on the first reservation and only ever sets bits. */
  SPU_COH_SHARED const unsigned char* g_spu_coh_bits = 0;
  
 +/* Relaxed atomic loads: plain LDR/LDRB on arm64, but defined against the
 + * SPU side's concurrent fetch_or (no torn or hoisted read). cl.exe has no
-+ * __atomic builtins; there an aligned volatile load is that same read. */
++ * __atomic builtins; there an aligned volatile load is that same read.
++ * clang-cl defines _MSC_VER too but has the builtins, so it keeps them. */
  static inline int spu_coh_line_reserved(uint32_t addr)
  {
 -    const unsigned char* bits = g_spu_coh_bits;
-+#ifdef _MSC_VER
++#if defined(_MSC_VER) && !defined(__clang__)
 +    const unsigned char* bits = *(const unsigned char* const volatile*)&g_spu_coh_bits;
 +#else
 +    const unsigned char* bits = __atomic_load_n(&g_spu_coh_bits, __ATOMIC_RELAXED);
@@ -37883,7 +37918,7 @@ index 12d3cb3d..b9a2c595 100644
      if (!bits) return 0;
      const uint32_t line = addr >> SPU_COH_LINE_SHIFT;
 -    return (bits[line >> 3] >> (line & 7)) & 1;
-+#ifdef _MSC_VER
++#if defined(_MSC_VER) && !defined(__clang__)
 +    const unsigned char byte = ((const volatile unsigned char*)bits)[line >> 3];
 +#else
 +    const unsigned char byte = __atomic_load_n(&bits[line >> 3], __ATOMIC_RELAXED);
@@ -46750,7 +46785,7 @@ index a5e75948..1f77ffc6 100644
  
      printf("SPU channel semantics: %d passed, %d failed\n", g_pass, g_fail);
 diff --git a/runtime/spu/tests/test_spu_coherency.c b/runtime/spu/tests/test_spu_coherency.c
-index 68dbe195..e5facd05 100644
+index 68dbe195..a14e486a 100644
 --- a/runtime/spu/tests/test_spu_coherency.c
 +++ b/runtime/spu/tests/test_spu_coherency.c
 @@ -15,9 +15,10 @@
@@ -46826,7 +46861,7 @@ index 68dbe195..e5facd05 100644
      spu_context_init(ctx, 0);
      ctx->spu_id = spu_id;
  }
-@@ -423,11 +436,171 @@ static void test_many_contexts(void)
+@@ -423,11 +436,172 @@ static void test_many_contexts(void)
      spu_coh_unregister(&g_spu_a);
  }
  
@@ -46978,7 +47013,8 @@ index 68dbe195..e5facd05 100644
 +    pthread_join(c, NULL);
 +    pthread_join(d, NULL);
 +    CHECK(!atomic_load(&s_race_timeout));
-+    CHECK(coh_stripe(LINE_S) != coh_stripe(LINE_S + 128u));   /* the setters really race */
++    if (coh_stripe_count() > 1)   /* SPU_LOCKLINE_STRIPES=1 serializes them by design */
++        CHECK(coh_stripe(LINE_S) != coh_stripe(LINE_S + 128u));   /* the setters really race */
 +    int lost = 0;
 +    for (uint32_t k = 0; k < SET_ROUNDS; ++k)
 +        lost += __atomic_load_n(&g_spu_coh_bitmap[(LINE_S >> 10) + k], __ATOMIC_RELAXED) != 0xFF;
@@ -46998,7 +47034,7 @@ index 68dbe195..e5facd05 100644
      test_bitmap();
      test_ppu_store_raises_lr();
      test_no_false_raise();
-@@ -437,6 +610,9 @@ int main(void)
+@@ -437,6 +611,9 @@ int main(void)
      spu_coh_unregister(&g_spu_a);
      spu_coh_unregister(&g_spu_b);
      test_many_contexts();
@@ -48448,10 +48484,10 @@ index fa05e5d6..5598450e 100644
             g_pass, g_fail);
 diff --git a/runtime/spu/tests/test_spu_mfc_owner_cache.c b/runtime/spu/tests/test_spu_mfc_owner_cache.c
 new file mode 100644
-index 00000000..2da350e7
+index 00000000..3e1ba517
 --- /dev/null
 +++ b/runtime/spu/tests/test_spu_mfc_owner_cache.c
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,83 @@
 +/* Exercise actual engine lifetime across owners, including an allocator ABA.
 + * No engine may be retired while its execution owner is using it. */
 +#include "../../platform/win32_compat.h"
@@ -48485,7 +48521,8 @@ index 00000000..2da350e7
 +    const int before = atomic_load(&directory_reads);
 +    mfc_engine* fresh = mfc_for(r->ctx);
 +    r->first_reads = atomic_load(&directory_reads) - before;
-+    fresh->tag_completed = 0x12345678;
++    if (r->first_reads >= 1)   /* else fresh may be the freed engine: report, do not write */
++        fresh->tag_completed = 0x12345678;
 +    return NULL;
 +}
 +int main(void)
@@ -48513,6 +48550,10 @@ index 00000000..2da350e7
 +         * retire it, and its address may now identify a different lifetime. */
 +        CHECK(pthread_join(thread, NULL) == 0);
 +        CHECK(request.first_reads >= 1);   /* the retired engine was not reused from cache */
++        if (request.first_reads < 1) {     /* the cache still names freed memory: stop here */
++            printf("SPU MFC owner cache: %d passed, %d failed\n", g_pass, g_fail);
++            return 1;
++        }
 +        atomic_store(&directory_reads, 0);
 +        engine = mfc_for(ctx);
 +        /* The cache lives in the context, not in TLS: retire()'s own mfc_for

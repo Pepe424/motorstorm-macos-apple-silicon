@@ -8,6 +8,15 @@ if [ ! -f port/recompiled/ppu_recomp.h ]; then
     sh tools/analyze_game.sh
     python3 tools/lift_motorstorm_audio.py
 fi
+# The ignored header must start with the current lifter preamble (inline store
+# gates, memory model); an older lift would otherwise rebuild silently (#81).
+if ! python3 -c 'import sys; sys.path.insert(0, "vendor/ps3recomp/tools")
+from ppu_lifter import HEADER_PREAMBLE
+sys.exit(not open(sys.argv[1]).read().startswith(HEADER_PREAMBLE))' "port/recompiled/ppu_recomp.h"; then
+    echo "error: port/recompiled/ppu_recomp.h predates vendor/ps3recomp/tools/ppu_lifter.py." >&2
+    echo "Re-lift: sh tools/analyze_game.sh && python3 tools/lift_motorstorm_audio.py" >&2
+    exit 1
+fi
 # BUILD_DIR, PGO_PROFILE, and EXTRA_FLAGS allow PGO/tuning builds.
 build="${BUILD_DIR:-build/game}"
 base_flags="${EXTRA_FLAGS:--mcpu=apple-m1}"
