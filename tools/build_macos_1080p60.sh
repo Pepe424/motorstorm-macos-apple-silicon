@@ -8,25 +8,49 @@ CDPATH= cd "$(dirname "$0")/.."
 build="${BUILD_DIR:-build/game}"
 # Split EXTRA_CMAKE_ARGS into whitespace-delimited arguments without globbing.
 set -f
-# Pick RECOMP_DIR as port/CMakeLists.txt will: last -D override, else the
-# build cache, else port/recompiled. Untyped -D paths are relative to this
-# directory; typed or cached ones to port/ (get_filename_component ABSOLUTE).
-recomp_dir=$(python3 -c 'import os, re, sys
-val = None
-args = sys.argv[2:]
-for i, a in enumerate(args):
-    if a == "-D" and i + 1 < len(args):
-        a = "-D" + args[i + 1]
-    m = re.fullmatch(r"-DRECOMP_DIR(:[^=]*)?=(.*)", a, re.S)
-    if m:
-        val, base = m.group(2), "port" if m.group(1) else "."
-if val is None and os.path.isfile(sys.argv[1]):
-    for line in open(sys.argv[1], errors="replace"):
-        m = re.match(r"RECOMP_DIR:[^=]*=(.*)", line.rstrip("\n"))
+# Resolve RECOMP_DIR as cmake 4.5 and port/CMakeLists.txt will: the build
+# cache, then -D/-U left to right, else port/recompiled. Fail on inputs whose
+# effect on RECOMP_DIR this cannot model (-C, --preset, -S, -B, odd types).
+recomp_dir=$(python3 -c 'import fnmatch, os, re, sys
+V = r"=(.*[^\r\t ]|[\r\t ]*)[\r\t ]*"
+def entry(s):  # cmState::ParseCacheEntry: ["]key["][:type]=value -> (key, type, value)
+    for p in (r"\"([^\"]*)\":([^=]*)", r"([^=:]*):([^=]*)", r"\"([^\"]*)\"()", r"([^=]*)()"):
+        m = re.fullmatch(p + V, s, re.S)
         if m:
-            val, base = m.group(1), "port"
-if val is None:
-    val, base = "port/recompiled", "."
+            k, t, v = m.groups()
+            return k, t, v[1:-1] if len(v) > 1 and v[0] == v[-1] == "\x27" else v
+def die(why):
+    sys.exit("error: cannot tell which RECOMP_DIR cmake will use: " + why)
+cache, args = sys.argv[1], iter(sys.argv[2:])
+cur = None  # (type, value) of the RECOMP_DIR cache entry
+if "--fresh" not in sys.argv and os.path.isfile(cache):
+    for line in open(cache, errors="replace"):
+        e = entry(line.lstrip().rstrip("\n"))
+        if e and e[0] == "RECOMP_DIR" and not line.lstrip().startswith(("#", "//")):
+            cur = e[1:]
+for a in args:
+    if a.startswith(("-C", "--preset", "-S", "-B")):
+        die(a)
+    if a[:2] in ("-D", "-U"):
+        s = a[2:] or next(args, None)
+        if s is None:
+            die(a + " has no value")
+        if a[:2] == "-U":
+            if "[" in s:
+                die("-U " + s + " (bracket globs)")
+            if fnmatch.fnmatchcase("RECOMP_DIR", s):
+                cur = None
+        elif entry(s) is None:
+            die(a)
+        elif entry(s)[0] == "RECOMP_DIR":
+            cur = entry(s)[1:]
+typ, val = cur or ("PATH", "recompiled")
+if typ not in ("", "UNINITIALIZED", "PATH", "FILEPATH", "STRING"):
+    die("type " + typ)
+val = val.replace("\\", "/")
+# set(CACHE PATH) makes untyped values absolute from here; the rest are
+# made absolute from port/ by get_filename_component.
+base = "." if typ in ("", "UNINITIALIZED") and val else "port"
 print(os.path.abspath(os.path.join(base, val)))' "$build/CMakeCache.txt" ${EXTRA_CMAKE_ARGS:-})
 header="$recomp_dir/ppu_recomp.h"
 if [ ! -f "$header" ]; then
