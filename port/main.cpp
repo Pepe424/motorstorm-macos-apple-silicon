@@ -38,6 +38,7 @@
  * names over pthreads and mmap, so the call sites below are written once. */
 #include "win32_compat.h"
 #include "apple_game_qos.h"
+#include "frame_timing.h"
 #include "ps3emu/passive_threads.h"
 
 #include <cmath>
@@ -655,7 +656,8 @@ extern "C" void motorstorm_scale_detail_distance(uint32_t resource)
  * original 30 FPS (tools/patch_frame_step.py). With the cap lifted, rescale the
  * copy to the measured flip interval so game speed stays real-time; the scale
  * (slow motion) is kept. */
-/* Real duration of the last frame in us, bounded like a 500..30 FPS frame; 0 until measured. */
+/* Race frame duration in us, 0 until measured. MOTORSTORM_MAX_RACE_FRAME_US
+ * (34000) leaves room for residual EMA jitter around 29.97 FPS. */
 static std::atomic<int64_t> frame_real_us{0};
 
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
@@ -668,9 +670,8 @@ static bool menu_realtime_enabled()
     return enabled;
 }
 
-extern "C" float motorstorm_frame_step_scale(void)
+static int64_t measured_frame_step_us()
 {
-    if (!frame_vblanks || !menu_realtime_enabled()) return 1.0f;
     /* The real interval of the current frame, measured flip to flip here: the
      * smoothed race-timer value (frame_real_us) ran menus ~9% slow at 120 FPS. */
     static std::atomic<unsigned> last_flips{0};
@@ -684,12 +685,20 @@ extern "C" float motorstorm_frame_step_scale(void)
         const int64_t us = prev_ns ? (now - prev_ns) / 1000 / (int64_t)(flips - prev) : 0;
         if (us > 0 && us < 100000) frame_us.store(us, std::memory_order_relaxed);
     }
-    const int64_t real_us = frame_us.load(std::memory_order_relaxed);
-    constexpr int64_t nominal_us = 16683;
-    // Keep the original increments exact at the 60 FPS cap.
-    if (!real_us || std::abs(real_us - nominal_us) <= 300) return 1.0f;
-    const double scale = real_us / (double)nominal_us;
-    return scale < 0.25 ? 0.25f : scale > 4.0 ? 4.0f : (float)scale;
+    return frame_us.load(std::memory_order_relaxed);
+}
+
+extern "C" float motorstorm_frame_step_scale(void)
+{
+    if (!frame_vblanks || !menu_realtime_enabled()) return 1.0f;
+    return motorstorm_scale_frame_step(measured_frame_step_us(), 16683, 0.25f);
+}
+
+extern "C" float motorstorm_frame_step_scale_30(void)
+{
+    if (!frame_vblanks || !menu_realtime_enabled()) return 1.0f;
+    const int64_t race_us = frame_real_us.load(std::memory_order_relaxed);
+    return motorstorm_scale_frame_step(race_us ? race_us : measured_frame_step_us(), 33367, 0.125f);
 }
 #endif
 
@@ -715,18 +724,18 @@ extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
         /* Ignore multi-frame gaps (pause/loading hitches) so they don't skew frame_us. */
         if (prev_ns && df <= 2) {
             const int64_t us = (now - prev_ns) / 1000 / (int64_t)df;
-            /* Cap a slow frame at the PS3's 30 FPS step so the game slows down
-             * instead of taking oversized physics steps; floor at 500 FPS. */
-            const int64_t raw_us = us < 2000 ? 2000 : us > 33333 ? 33333 : us;
+            /* Bound hitches without clipping the long half of 30 FPS jitter. */
+            const int64_t raw_us = motorstorm_bound_raw_race_us(us);
             const int64_t s = smooth_us.load(std::memory_order_relaxed);
             frame_us.store(raw_us, std::memory_order_relaxed);
-            smooth_us.store(s ? s + (raw_us - s) / 8 : raw_us, std::memory_order_relaxed);
+            smooth_us.store(motorstorm_ema_race_us(s, raw_us), std::memory_order_relaxed);
         }
     }
     const uint32_t vblanks = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x18));
     const uint32_t rate = __builtin_bswap32(*(uint32_t*)(vm_base + config + 0x10));
-    const int64_t real_us = (smooth_on ? smooth_us : frame_us).load(std::memory_order_relaxed);
-    if (!real_us) return;
+    const int64_t measured_us = (smooth_on ? smooth_us : frame_us).load(std::memory_order_relaxed);
+    if (!measured_us) return;
+    const int64_t real_us = motorstorm_bound_race_frame_us(measured_us);
     frame_real_us.store(real_us, std::memory_order_relaxed);
     if (vblanks - 1 >= 8 || rate - 1 >= 240) return;
     uint64_t* d = (uint64_t*)(vm_base + delta);
