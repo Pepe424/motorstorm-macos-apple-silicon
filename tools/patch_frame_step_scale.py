@@ -37,11 +37,11 @@ SITES = {
         )),
     },
 }
-DECLARATION = 'extern "C" float motorstorm_frame_step_scale(void);\n'
-# motorstorm_frame_step_scale() is 1.0 at 60 FPS. 006E58A4 adds a 1/30 s
-# step per race frame (PS3 races run at 30 FPS; probed in race at 7-199
-# calls/s), so it gets half the scale to stay real-time at any frame rate.
-HALF_SCALE = {"006E58A4"}
+
+
+def scale_hook(address):
+    # This race increment uses a 1/30 s step. The other sites use 1/60 s.
+    return "motorstorm_frame_step_scale_30" if address == "006E58A4" else "motorstorm_frame_step_scale"
 
 
 def find_function(source, address):
@@ -56,10 +56,10 @@ def step_lines(registers, before_add="", address=""):
     result, state, step = (f"ctx->fpr[{index}]" for index in registers)
     add = f"{result} = ppu_fp_single(ppu_fadd({state}, "
     original = f"        {add}{step}));\n"
-    half = " * 0.5" if address in HALF_SCALE else ""
+    hook = scale_hook(address)
     scaled = (
         "        {\n"
-        f"            const double scaled_step = {step} * motorstorm_frame_step_scale(){half};\n"
+        f"            const double scaled_step = {step} * {hook}();\n"
         f"{before_add}"
         f"            {add}scaled_step));\n"
         "        }\n"
@@ -68,17 +68,29 @@ def step_lines(registers, before_add="", address=""):
 
 
 def patch(source, unit):
-    for index, (address, (registers, digests)) in enumerate(SITES[unit].items()):
-        match = find_function(source, address)
+    declared = set()
+    sites = SITES[unit]
+    matches = {address: find_function(source, address) for address in sites}
+    parts = []
+    end = 0
+    for address in sorted(matches, key=lambda address: matches[address].start()):
+        match = matches[address]
+        registers, digests = sites[address]
         body = match[0]
         if hashlib.sha256(body.encode()).hexdigest() not in digests:
             raise ValueError(f"func_{address} changed; review before scaling its step")
         original, scaled = step_lines(registers, address=address)
         if body.count(original) != 1:
             raise ValueError(f"Expected one frame step add in func_{address}")
-        declaration = DECLARATION if index == 0 else ""
-        source = source[:match.start()] + declaration + body.replace(original, scaled) + source[match.end():]
-    return source
+        parts.append(source[end:match.start()])
+        hook = scale_hook(address)
+        if hook not in declared:
+            parts.append(f'extern "C" float {hook}(void);\n')
+            declared.add(hook)
+        parts.append(body.replace(original, scaled))
+        end = match.end()
+    parts.append(source[end:])
+    return "".join(parts)
 
 
 def main():
