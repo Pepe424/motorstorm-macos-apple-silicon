@@ -139,15 +139,24 @@ hash (`eng_particle_eligible()`):
 | `0xaa4067fc4ebc4612` | packed target |
 
 When the target is exactly 1/4 of the 1280x720 output and render scale is not
-1, colour and depth are recreated at full scene resolution up to scale 2, and
-half of it above scale 2 (an exact 2x upsample; at 4K the full chain cost
-~3 ms GPU per dusty frame). A non-integer ratio left stair-stepped edges.
-Switches: `RSX_METAL_PARTICLE_FULLRES=0`, `RSX_METAL_PARTICLE_MAX_SCALE=<f>`.
-The particle depth must not round-trip through guest memory, which would
-downsample it again (`particle_fullres` in `rsx_draw_engine.c`).
+1, colour and depth are recreated at native scene resolution through 4K
+(render scale 3). Above scale 3, the chain defaults to half the scene width
+and height. `RSX_METAL_PARTICLE_MAX_SCALE=<f>` overrides that default with
+the smaller of `f` and the render scale.
+Setting `RSX_METAL_PARTICLE_FULLRES=0` disables promotion.
 
-Status: dust edges fixed; artifacts around rider legs remain (M17 partial
-fail, B5); mud and smoke still wrong (B11).
+The promoted seed reads both packed samples of the same scene pixel and
+keeps the closer depth. The promoted pack samples the accumulation grid at
+the matching texel center on the single-tap path. Its conditional four-tap
+path uses physical texel spacing. The particle depth stays on the GPU
+(`particle_fullres` in `rsx_draw_engine.c`).
+
+When the promoted chain is physically smaller than the scene, the composite
+automatically uses packed scene depth and seeded particle depth to filter four
+particle taps. It drops taps at a device-depth difference of 0.001 or greater,
+renormalizes premultiplied RGBA together, and contributes zero if all taps
+are rejected. Guest-size and equal-size composites use the original sampling
+path.
 
 ### 3.5 Draw-engine state the backend must honour (B16)
 
