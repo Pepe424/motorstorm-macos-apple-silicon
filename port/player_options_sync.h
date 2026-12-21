@@ -100,7 +100,7 @@ static inline std::string motorstorm_autosave_path() {
 static inline int motorstorm_write_autosave_options(uint32_t motion, uint32_t vibration) {
     const std::string path = motorstorm_autosave_path();
     FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) return 0;
+    if (!f) return -1;
     if (std::fseek(f, 0, SEEK_END) != 0) { std::fclose(f); return -1; }
     const long fsize = std::ftell(f);
     if (fsize <= 0 || fsize > (16L << 20) || std::fseek(f, 0, SEEK_SET) != 0) {
@@ -122,8 +122,9 @@ static inline int motorstorm_write_autosave_options(uint32_t motion, uint32_t vi
     if (!out) return -1;
     const size_t wrote = std::fwrite(buf.data(), 1, buf.size(), out);
     const int ferr = std::fflush(out);
-    std::fclose(out);
-    if (wrote != buf.size() || ferr != 0 || std::rename(tmp.c_str(), path.c_str()) != 0) {
+    const int close_error = std::fclose(out);
+    if (wrote != buf.size() || ferr != 0 || close_error != 0 ||
+        std::rename(tmp.c_str(), path.c_str()) != 0) {
         std::remove(tmp.c_str());
         return -1;
     }
@@ -176,10 +177,12 @@ static inline void motorstorm_sync_player_options(bool force) {
     if (motion == last_motion && vibration == last_vibration)
         return;
 
+    vm_base[(uint64_t)po + 0x10u] = 1u; /* PlayerOptions::isDirty */
+    const int rc = motorstorm_write_autosave_options(motion, vibration);
+    if (rc < 0) return;
     last_motion = motion;
     last_vibration = vibration;
-    vm_base[(uint64_t)po + 0x10u] = 1u; /* PlayerOptions::isDirty */
-    if (motorstorm_write_autosave_options(motion, vibration) > 0) {
+    if (rc > 0) {
         std::fprintf(stderr,
             "[options] persisted in-game settings to AUTOSAVE.DAT: motion=%u vibration=%u\n",
             motion, vibration);
