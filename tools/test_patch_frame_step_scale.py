@@ -11,6 +11,7 @@ import patch_menu_probe as menu_probe
 
 
 HOOKS = {
+    "0021DB4C": "motorstorm_frame_step_scale_30",
     "002EF484": "motorstorm_frame_step_scale",
     "0034087C": "motorstorm_frame_step_scale",
     "0061144C": "motorstorm_frame_step_scale",
@@ -38,6 +39,8 @@ class FrameStepPatchTest(unittest.TestCase):
         self.check_hooks(scaled, addresses)
         probed = menu_probe.patch(scaled, unit)
         self.check_hooks(probed, addresses)
+        self.assertEqual(probed.count(menu_probe.DECLARATIONS), 1)
+        self.assertLess(probed.index(menu_probe.DECLARATIONS), probed.index("if (motorstorm_menu_probe_enabled)"))
         for address in addresses:
             self.assertIn(f"motorstorm_menu_probe(0x{address},", probed)
 
@@ -65,6 +68,32 @@ class FrameStepPatchTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "changed; review before adding menu probe"):
                         menu_probe.patch(scaled.replace(" {\n", " {\n    // Changed body.\n", 1), "synthetic")
 
+    def check_flyby_blocks(self, source, unit):
+        address = "0021DB4C"
+        original = frame_step.find_function(source, address)[0]
+        scaled = frame_step.patch(source, unit)
+        for patched in (scaled, menu_probe.patch(scaled, unit)):
+            body = frame_step.find_function(patched, address)[0]
+            self.assertRegex(body, r"(?m)^loc_002239EC:\n(?:(?!^loc_)[^\n]*\n)*?"
+                                  r"[^\n]*motorstorm_frame_step_scale_30\(\)")
+            sibling = "loc_00223A00:\n"
+            self.assertEqual(body.split(sibling, 1)[1], original.split(sibling, 1)[1])
+
+    def test_label_scoped_step(self):
+        address = "0021DB4C"
+        registers = (0, 0, 13)
+        original, _ = frame_step.step_lines(registers, address=address)
+        source = (
+            f"void func_{address}(ppu_context* ctx) {{\n"
+            f"loc_002239EC:\n{original}"
+            f"loc_00223A00:\n{original}"
+            "}\n"
+        )
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        sites = {address: (registers, (digest,), "loc_002239EC")}
+        with mock_patch.dict(frame_step.SITES, {"synthetic": sites}):
+            self.check_flyby_blocks(source, "synthetic")
+
     def test_real_units(self):
         recompiled = Path(__file__).resolve().parents[1] / "port" / "recompiled"
         units = set(frame_step.SITES) | {"056", "057", "058", "064"}
@@ -77,6 +106,8 @@ class FrameStepPatchTest(unittest.TestCase):
                 if unit in frame_step.SITES:
                     self.check_patches(source, unit)
                     real_addresses.update(frame_step.SITES[unit])
+                    if unit == "034":
+                        self.check_flyby_blocks(source, unit)
                 else:
                     self.assertTrue(menu_probe.patch(source, unit) == source)
         self.assertEqual(real_addresses, set(HOOKS))

@@ -204,7 +204,7 @@ constexpr int64_t menu_probe_second = 1000000000;
 std::mutex menu_probe_mutex;
 MenuProbeSite menu_probe_sites[] = {
     {0x0056C148}, {0x006F5808}, {0x0034087C}, {0x0061144C},
-    {0x002EF484}, {0x006118A0}, {0x006E58A4},
+    {0x002EF484}, {0x006118A0}, {0x006E58A4}, {0x0021DB4C},
 };
 
 // Called with the mutex held so samples and flip deltas share a window.
@@ -590,7 +590,7 @@ static bool alloc_guest_vm(void)
  * once its counter reaches the per-frame interval at *(TOC+0x7F44), 2 = 30 FPS.
  * Setting that interval keeps the guest vblank at its real rate, so anything
  * timed in vblanks keeps real-time speed, unlike raising MOTORSTORM_VBLANK_HZ. */
-static uint32_t frame_vblanks = 0;
+static std::atomic<uint32_t> frame_vblanks{0};
 /* Flip count at the last race-lobby update (motorstorm_frame_ticks), +1; 0 = none yet. */
 static std::atomic<unsigned> race_flip{0};
 static uint32_t paced_frame_vblanks();
@@ -599,7 +599,7 @@ static void harness_guest_caller(uint32_t opd, uint64_t a0, uint64_t a1,
                                  uint64_t a2, uint64_t a3, uint64_t a4,
                                  uint64_t a5, uint64_t a6, uint64_t a7)
 {
-    if (frame_vblanks && __builtin_bswap32(*(uint32_t*)(vm_base + opd)) == 0x0087EF88) {
+    if (frame_vblanks.load(std::memory_order_relaxed) && __builtin_bswap32(*(uint32_t*)(vm_base + opd)) == 0x0087EF88) {
         const uint32_t toc = __builtin_bswap32(*(uint32_t*)(vm_base + opd + 4));
         uint32_t* interval = (uint32_t*)(vm_base + __builtin_bswap32(*(uint32_t*)(vm_base + toc + 0x7F44)));
         *interval = __builtin_bswap32(paced_frame_vblanks());
@@ -661,6 +661,8 @@ extern "C" void motorstorm_scale_detail_distance(uint32_t resource)
 static std::atomic<int64_t> frame_real_us{0};
 
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
+static std::atomic<uint32_t> timing_epoch{0};
+
 static bool menu_realtime_enabled()
 {
     static const bool enabled = [] {
@@ -677,6 +679,14 @@ static int64_t measured_frame_step_us()
     static std::atomic<unsigned> last_flips{0};
     static std::atomic<int64_t> last_ns{0}, frame_us{0};
     const unsigned flips = cellGcm_flip_request_count();
+    static std::atomic<uint32_t> seen_epoch{0};
+    const uint32_t epoch = timing_epoch.load(std::memory_order_acquire);
+    if (seen_epoch.load(std::memory_order_relaxed) != epoch &&
+        seen_epoch.exchange(epoch, std::memory_order_relaxed) != epoch) {
+        last_flips.store(flips, std::memory_order_relaxed);
+        last_ns.store(0, std::memory_order_relaxed);
+        frame_us.store(0, std::memory_order_relaxed);
+    }
     const unsigned prev = last_flips.exchange(flips, std::memory_order_relaxed);
     if (flips != prev) {
         const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -690,13 +700,13 @@ static int64_t measured_frame_step_us()
 
 extern "C" float motorstorm_frame_step_scale(void)
 {
-    if (!frame_vblanks || !menu_realtime_enabled()) return 1.0f;
+    if (!frame_vblanks.load(std::memory_order_relaxed) || !menu_realtime_enabled()) return 1.0f;
     return motorstorm_scale_frame_step(measured_frame_step_us(), 16683, 0.25f);
 }
 
 extern "C" float motorstorm_frame_step_scale_30(void)
 {
-    if (!frame_vblanks || !menu_realtime_enabled()) return 1.0f;
+    if (!frame_vblanks.load(std::memory_order_relaxed) || !menu_realtime_enabled()) return 1.0f;
     const int64_t race_us = frame_real_us.load(std::memory_order_relaxed);
     return motorstorm_scale_frame_step(race_us ? race_us : measured_frame_step_us(), 33367, 0.125f);
 }
@@ -706,7 +716,7 @@ extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
 {
     static std::atomic<unsigned> last_flips{0};
     static std::atomic<int64_t> last_ns{0}, frame_us{0}, smooth_us{0};
-    if (!frame_vblanks) return;
+    if (!frame_vblanks.load(std::memory_order_relaxed)) return;
     /* Frames release on an 8.3 ms vblank grid, so the raw interval jumps
      * between 16.7/25/33 ms frame to frame. Feed physics a running average
      * (1/8 per displayed flip, not per timer call: the race calls this twice a
@@ -715,13 +725,33 @@ extern "C" void motorstorm_fixed_delta(uint32_t delta, uint32_t config)
      * MOTORSTORM_DT_SMOOTH=0 restores the raw interval. */
     static const bool smooth_on = [] { const char* e = getenv("MOTORSTORM_DT_SMOOTH"); return !e || atoi(e) != 0; }();
     const unsigned flips = cellGcm_flip_request_count();
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    static std::atomic<uint32_t> seen_epoch{0};
+    const uint32_t epoch = timing_epoch.load(std::memory_order_acquire);
+    if (seen_epoch.load(std::memory_order_relaxed) != epoch &&
+        seen_epoch.exchange(epoch, std::memory_order_relaxed) != epoch) {
+        last_flips.store(flips, std::memory_order_relaxed);
+        last_ns.store(0, std::memory_order_relaxed);
+        frame_us.store(0, std::memory_order_relaxed);
+        smooth_us.store(0, std::memory_order_relaxed);
+        frame_real_us.store(0, std::memory_order_relaxed);
+    }
+#endif
     const unsigned prev = last_flips.exchange(flips, std::memory_order_relaxed);
     if (flips != prev) {
         const unsigned df = flips - prev;
         const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         const int64_t prev_ns = last_ns.exchange(now, std::memory_order_relaxed);
-        /* Ignore multi-frame gaps (pause/loading hitches) so they don't skew frame_us. */
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+        if (prev_ns && motorstorm_should_reset_race_ema(df, now - prev_ns)) {
+            frame_us.store(0, std::memory_order_relaxed);
+            smooth_us.store(0, std::memory_order_relaxed);
+            frame_real_us.store(0, std::memory_order_relaxed);
+            return;
+        }
+#endif
+        /* Ignore brief multi-frame gaps so they don't skew frame_us. */
         if (prev_ns && df <= 2) {
             const int64_t us = (now - prev_ns) / 1000 / (int64_t)df;
             /* Bound hitches without clipping the long half of 30 FPS jitter. */
@@ -751,9 +781,17 @@ extern "C" uint32_t motorstorm_frame_ticks(void)
 {
     race_flip.store(cellGcm_flip_request_count() + 1, std::memory_order_relaxed);
     static std::atomic<int64_t> acc{0};
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    static std::atomic<uint32_t> seen_epoch{0};
+    const uint32_t epoch = timing_epoch.load(std::memory_order_acquire);
+    if (seen_epoch.load(std::memory_order_relaxed) != epoch &&
+        seen_epoch.exchange(epoch, std::memory_order_relaxed) != epoch) {
+        acc.store(0, std::memory_order_relaxed);
+    }
+#endif
     const int64_t tick_us = 1000000 / 30;
     const int64_t real_us = frame_real_us.load(std::memory_order_relaxed);
-    if (!frame_vblanks || !real_us) return 1;
+    if (!frame_vblanks.load(std::memory_order_relaxed) || !real_us) return 1;
     int64_t next = acc.load(std::memory_order_relaxed) + real_us;
     if (next < tick_us) {
         acc.store(next, std::memory_order_relaxed);
@@ -781,14 +819,15 @@ static uint32_t paced_frame_vblanks()
     }();
     const int64_t period = vblank_period_ns.load(std::memory_order_relaxed);
     const uint32_t menu = period > 0 ? (uint32_t)(1e9 / 60.0 / (double)period + 0.5) : 0;
-    if (!on || menu <= frame_vblanks) return frame_vblanks;
+    const uint32_t race_vblanks = frame_vblanks.load(std::memory_order_relaxed);
+    if (!on || menu <= race_vblanks) return race_vblanks;
     const unsigned mark = race_flip.load(std::memory_order_relaxed);
     const bool racing = mark && cellGcm_flip_request_count() + 1 - mark <= 2;
     static std::atomic<int> logged{-1};
     if (logged.exchange(racing, std::memory_order_relaxed) != (int)racing)
         fprintf(stderr, "[pace] %s: %u vblanks per frame\n", racing ? "race" : "menu",
-                racing ? frame_vblanks : menu);
-    return racing ? frame_vblanks : menu;
+                racing ? race_vblanks : menu);
+    return racing ? race_vblanks : menu;
 }
 
 static uint32_t guest_entry;
@@ -800,8 +839,14 @@ static void apply_macos_fps_cap(int cap_preset, double vblank_hz)
 {
     (void)cap_preset;
     if (vblank_hz >= 30.0 && vblank_hz <= 480.0) {
-        vblank_period_ns.store((int64_t)(1e9 / vblank_hz), std::memory_order_relaxed);
-        if (!frame_vblanks) frame_vblanks = 2;
+        const int64_t period_ns = (int64_t)(1e9 / vblank_hz);
+        const int64_t previous_period = vblank_period_ns.exchange(period_ns, std::memory_order_relaxed);
+        const bool enable_pacing = !frame_vblanks.load(std::memory_order_relaxed);
+        if (enable_pacing) frame_vblanks.store(2, std::memory_order_relaxed);
+        if (period_ns != previous_period || enable_pacing) {
+            frame_real_us.store(0, std::memory_order_relaxed);
+            timing_epoch.fetch_add(1, std::memory_order_release);
+        }
     }
 }
 #endif
@@ -859,10 +904,10 @@ extern "C" int motorstorm_main(int argc, char** argv)
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     /* Also with MOTORSTORM_VBLANK_HZ set: at 0, motorstorm_fixed_delta skips the
      * real-time rescale and game speed follows the frame rate. */
-    if (!getenv("MOTORSTORM_FRAME_VBLANKS")) frame_vblanks = 2;
+    if (!getenv("MOTORSTORM_FRAME_VBLANKS")) frame_vblanks.store(2, std::memory_order_relaxed);
 #endif
     if (const char* e = getenv("MOTORSTORM_FRAME_VBLANKS"); e && atoi(e) >= 1)
-        frame_vblanks = (uint32_t)atoi(e);
+        frame_vblanks.store((uint32_t)atoi(e), std::memory_order_relaxed);
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     rsx_metal_set_fps_cap_handler(apply_macos_fps_cap);
 #endif

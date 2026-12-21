@@ -4,7 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from patch_frame_step_scale import SITES as STEP_SITES, find_function, step_lines
+from patch_frame_step_scale import SITES as STEP_SITES, find_function, replace_step, step_lines
 
 # Hash the unscaled probe sites in the lifted and --all PPU locals forms.
 UNSCALED_SITES = {
@@ -37,16 +37,17 @@ def insert(body, anchor, before, after=""):
 def patch(source, unit):
     step_sites = STEP_SITES.get(unit, {})
     unscaled_sites = UNSCALED_SITES.get(unit, {})
-    for index, address in enumerate((*step_sites, *unscaled_sites)):
+    matches = {address: find_function(source, address) for address in (*step_sites, *unscaled_sites)}
+    parts = []
+    end = 0
+    for index, address in enumerate(sorted(matches, key=lambda address: matches[address].start())):
         entry = f"void func_{address}(ppu_context* ctx) {{\n"
-        match = find_function(source, address)
+        match = matches[address]
         body = match[0]
         if address in step_sites:
-            registers, digests = step_sites[address]
+            registers, digests, *label = step_sites[address]
             original, scaled = step_lines(registers, address=address)
-            if body.count(scaled) != 1:
-                raise ValueError(f"Expected one scaled step in func_{address}")
-            reviewed = body.replace(scaled, original)
+            reviewed = replace_step(body, scaled, original, address, *label)
         else:
             digests = unscaled_sites[address]
             reviewed = body
@@ -60,7 +61,7 @@ def patch(source, unit):
                 "                                      (uint32_t)ctx->lr, scaled_step);\n",
                 address,
             )
-            body = body.replace(scaled, probed)
+            body = replace_step(body, scaled, probed, address, *label)
         elif address == "0056C0B0":
             # Save the byte used by the branch before the guest overwrites r0.
             body = insert(body, entry, "", "    uint32_t menu_delta_flag;\n")
@@ -76,9 +77,13 @@ def patch(source, unit):
             body = insert(body, entry, "", "    if (motorstorm_menu_probe_enabled)\n"
                           "        motorstorm_menu_probe(0x006F5808, (uint32_t)ctx->lr, (uint32_t)ctx->gpr[3],\n"
                           "                              (double)(int64_t)vm_read64((uint32_t)ctx->gpr[3] + 0x10));\n")
-        declaration = DECLARATIONS if index == 0 else ""
-        source = source[:match.start()] + declaration + body + source[match.end():]
-    return source
+        parts.append(source[end:match.start()])
+        if index == 0:
+            parts.append(DECLARATIONS)
+        parts.append(body)
+        end = match.end()
+    parts.append(source[end:])
+    return "".join(parts)
 
 
 def main():
