@@ -1,12 +1,17 @@
 /* Actual GetData output with an authored clock and no physical controller.
  * Empty drain calls must not consume a requested hold. Inspired by upstream
  * MotorStorm issue #138; this fixture exercises our production implementation. */
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <SDL2/SDL.h>
 #include "../../vendor/ps3recomp/runtime/platform/win32_compat.h"
-static unsigned long long test_ms = 1000;
+static _Atomic unsigned long long test_ms = 1000;
 static int test_clock_gettime(clockid_t clock, struct timespec* ts) {
-    (void)clock; ts->tv_sec = test_ms / 1000; ts->tv_nsec = (test_ms % 1000) * 1000000;
+    (void)clock;
+    const unsigned long long now = atomic_load_explicit(&test_ms, memory_order_relaxed);
+    ts->tv_sec = now / 1000; ts->tv_nsec = (now % 1000) * 1000000;
     return 0;
 }
 #define clock_gettime test_clock_gettime
@@ -25,28 +30,47 @@ u32 cellGcm_flip_request_count(void) { return 0; }
 void spu_coh_notify_write(uint32_t a) { (void)a; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
-void SDL_GameControllerUpdate(void) {}
+static int fake_controller;
+static int sample;
+struct _SDL_GameController { int live; };
+void SDL_GameControllerUpdate(void) { sample ^= 1; }
+SDL_bool SDL_SetHint(const char* name, const char* value)
+{ (void)name; (void)value; return SDL_TRUE; }
 /* No real controller or window service is needed for packet/probe semantics.
  * Avoid loading SDL's dylib constructor (which can open a modal error dialog
  * under sanitizer interposition before main runs). */
-SDL_GameController* SDL_GameControllerOpen(int i) { (void)i; return NULL; }
-SDL_bool SDL_GameControllerGetAttached(SDL_GameController* c) { (void)c; return SDL_FALSE; }
-void SDL_GameControllerClose(SDL_GameController* c) { (void)c; }
+SDL_GameController* SDL_GameControllerOpen(int i)
+{
+    assert(fake_controller && i == 0);
+    SDL_GameController* c = malloc(sizeof(*c));
+    assert(c);
+    c->live = 1;
+    return c;
+}
+SDL_bool SDL_GameControllerGetAttached(SDL_GameController* c)
+{ assert(c->live); return SDL_TRUE; }
+void SDL_GameControllerClose(SDL_GameController* c) { free(c); }
 Uint8 SDL_GameControllerGetButton(SDL_GameController* c, SDL_GameControllerButton b)
-{ (void)c; (void)b; return 0; }
+{
+    assert(c->live);
+    return b == (sample ? SDL_CONTROLLER_BUTTON_A : SDL_CONTROLLER_BUTTON_B);
+}
 Sint16 SDL_GameControllerGetAxis(SDL_GameController* c, SDL_GameControllerAxis a)
-{ (void)c; (void)a; return 0; }
+{
+    assert(c->live);
+    return a == SDL_CONTROLLER_AXIS_LEFTX ? (sample ? -32768 : 32767) : 0;
+}
 int SDL_GameControllerRumble(SDL_GameController* c, Uint16 lo, Uint16 hi, Uint32 ms)
 { (void)c; (void)lo; (void)hi; (void)ms; return 0; }
 int SDL_InitSubSystem(Uint32 flags) { (void)flags; return 0; }
 Uint32 SDL_WasInit(Uint32 flags) { return flags; }
-int SDL_NumJoysticks(void) { return 0; }
+int SDL_NumJoysticks(void) { return fake_controller; }
 static uint64_t keyboard_keys[2];
 uint64_t rsx_metal_keyboard_keys(unsigned word)
 { return word < 2 ? keyboard_keys[word] : 0; }
 static MacKeyboardContext keyboard_context = MAC_KEYBOARD_CONTEXT_UNKNOWN;
 int motorstorm_keyboard_context(void) { return keyboard_context; }
-SDL_bool SDL_IsGameController(int i) { (void)i; return SDL_FALSE; }
+SDL_bool SDL_IsGameController(int i) { return fake_controller && i == 0 ? SDL_TRUE : SDL_FALSE; }
 /* Link stubs for cellPad paths that never run without a controller or app. */
 const char* SDL_GetError(void) { return ""; }
 const char* SDL_GameControllerName(SDL_GameController* c) { (void)c; return ""; }
@@ -57,7 +81,7 @@ int SDL_GameControllerSetSensorEnabled(SDL_GameController* c, SDL_SensorType t, 
 int SDL_GameControllerGetSensorData(SDL_GameController* c, SDL_SensorType t, float* d, int n)
 { (void)c; (void)t; (void)d; (void)n; return -1; }
 SDL_JoystickGUID SDL_JoystickGetDeviceGUID(int i) { (void)i; SDL_JoystickGUID g = {{0}}; return g; }
-SDL_JoystickID SDL_JoystickGetDeviceInstanceID(int i) { (void)i; return -1; }
+SDL_JoystickID SDL_JoystickGetDeviceInstanceID(int i) { return fake_controller ? i : -1; }
 int SDL_PeepEvents(SDL_Event* e, int n, SDL_eventaction a, Uint32 lo, Uint32 hi)
 { (void)e; (void)n; (void)a; (void)lo; (void)hi; return 0; }
 unsigned char CGEventSourceKeyState(int s, unsigned short k) { (void)s; (void)k; return 0; }
@@ -76,7 +100,123 @@ static void check(int ok, const char* what) {
 static void get(u32 port) { check(cellPadGetData(port, (CellPadData*)(uintptr_t)0x100) == CELL_OK, "GetData succeeds"); }
 static u16 button(u32 n) { return vm_read16(0x104 + n * 2); }
 static uint64_t key(unsigned code) { return UINT64_C(1) << (code % 64); }
+/* macOS has no pthread_barrier_t. Each round starts and ends with all
+ * three participants at this barrier, keeping guest destinations distinct. */
+static pthread_mutex_t barrier_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t barrier_ready = PTHREAD_COND_INITIALIZER;
+static unsigned arrived, generation;
+
+static void barrier(void)
+{
+    assert(pthread_mutex_lock(&barrier_lock) == 0);
+    const unsigned round = generation;
+    if (++arrived == 3) {
+        arrived = 0;
+        ++generation;
+        assert(pthread_cond_broadcast(&barrier_ready) == 0);
+    }
+    while (round == generation)
+        assert(pthread_cond_wait(&barrier_ready, &barrier_lock) == 0);
+    assert(pthread_mutex_unlock(&barrier_lock) == 0);
+}
+
+enum { READER_SWEEPS = 1000, POLL_SWEEPS = 4000, LIFECYCLE_SWEEPS = 16 };
+
+typedef struct {
+    u32 ea;
+    int poller;
+    s32 len;
+} PadReader;
+
+static s32 read_report(u32 ea, int allow_closed)
+{
+    const s32 rc = cellPadGetData(0, (CellPadData*)(uintptr_t)ea);
+    if (allow_closed && rc == (s32)CELL_PAD_ERROR_NOT_OPENED)
+        return 0;
+    assert(rc == CELL_OK);
+    const s32 len = (s32)vm_read32(ea);
+    const u16 buttons = vm_read16(ea + 4 + 2 * CELL_PAD_BTN_OFFSET_DIGITAL2);
+    const u16 axis = vm_read16(ea + 4 + 2 * CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X);
+    assert(len == 0 || len == CELL_PAD_LEN_CHANGE_DEFAULT);
+    assert((buttons == 0x40 && axis == 0) || (buttons == 0x20 && axis == 255));
+    return len;
+}
+
+static void* read_concurrently(void* arg)
+{
+    PadReader* reader = arg;
+    for (int i = 0; i < READER_SWEEPS; ++i) {
+        barrier();
+        reader->len = read_report(reader->ea, 0);
+        barrier();
+    }
+    barrier();
+    for (int i = 0; i < POLL_SWEEPS; ++i) {
+        if (reader->poller) {
+            test_ms += PAD_POLL_INTERVAL_MS;
+            assert(cellPadGetInfo2((CellPadInfo2*)(uintptr_t)0x400) == CELL_OK);
+        }
+        read_report(reader->ea, 0);
+    }
+    barrier();
+    for (int i = 0; i < LIFECYCLE_SWEEPS; ++i) {
+        barrier();
+        read_report(reader->ea, 1);
+        barrier();
+    }
+    return NULL;
+}
+
+static int test_concurrency(void)
+{
+    const char* const overrides[] = {
+        "PAD_ALWAYS_CHANGE", "PAD_AUTOPRESS", "PAD_SCRIPT", "PAD_FILE",
+        "PAD_STICK", "PAD_SWEEP", "PAD_BOOT_CONFIRM_UNTIL", "YDKJ_INJECT_PAD",
+    };
+    for (unsigned i = 0; i < sizeof overrides / sizeof overrides[0]; ++i)
+        unsetenv(overrides[i]);
+    setenv("PAD_NO_KEYBOARD", "1", 1);
+
+    fake_controller = 1;
+    ppu_vm_size = 0x10000;
+    vm_base = calloc(1, ppu_vm_size);
+    assert(vm_base && cellPadInit(1) == CELL_OK);
+
+    PadReader readers[2] = {{.ea = 0x100}, {.ea = 0x200, .poller = 1}};
+    pthread_t threads[2];
+    for (int i = 0; i < 2; ++i)
+        assert(pthread_create(&threads[i], NULL, read_concurrently, &readers[i]) == 0);
+    for (int i = 0; i < READER_SWEEPS; ++i) {
+        test_ms += PAD_POLL_INTERVAL_MS;
+        assert(cellPadGetInfo2((CellPadInfo2*)(uintptr_t)0x400) == CELL_OK);
+        barrier();
+        barrier();
+        assert((readers[0].len > 0) + (readers[1].len > 0) == 1);
+    }
+    puts("[PASS] 1000 concurrent reader sweeps deliver exactly one coherent fresh report each");
+    barrier();
+    barrier();
+    puts("[PASS] 4000 concurrent GetInfo2/GetData sweeps preserve button and axis snapshots");
+
+    for (int i = 0; i < LIFECYCLE_SWEEPS; ++i) {
+        barrier();
+        assert(cellPadEnd() == CELL_OK);
+        assert(cellPadGetData(0, (CellPadData*)(uintptr_t)0x500) == (s32)CELL_PAD_ERROR_NOT_OPENED);
+        assert(cellPadInit(1) == CELL_OK);
+        barrier();
+    }
+    for (int i = 0; i < 2; ++i)
+        assert(pthread_join(threads[i], NULL) == 0);
+
+    assert(cellPadEnd() == CELL_OK);
+    free(vm_base);
+    puts("[PASS] 16 End/Init races keep reports coherent and closed reads return NOT_OPENED");
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "--concurrency"))
+        return test_concurrency();
     int monotonic = 1;
     for (int raw = -32767; raw <= 32767; ++raw)
         monotonic &= pad_sdl_axis_to_u8(raw) >= pad_sdl_axis_to_u8(raw - 1);

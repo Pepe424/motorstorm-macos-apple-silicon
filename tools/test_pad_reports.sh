@@ -11,3 +11,4 @@ clang -std=gnu17 ${CFLAGS:-} -Ivendor/ps3recomp/include $(sdl2-config --cflags) 
 "$test_dir/pad"
 "$test_dir/pad" --script-stop
 "$test_dir/pad" --keyboard
+"$test_dir/pad" --concurrency
