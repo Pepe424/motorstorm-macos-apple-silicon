@@ -22,6 +22,13 @@ static void check_scale(int64_t real_us, int64_t nominal_us, float floor, float 
 
 int main(void)
 {
+    assert(!motorstorm_should_reset_race_ema(1, 16683000));
+    assert(!motorstorm_should_reset_race_ema(2, 33366000));
+    assert(!motorstorm_should_reset_race_ema(3, 100000000));
+    assert(!motorstorm_should_reset_race_ema(8, 500000000));
+    assert(motorstorm_should_reset_race_ema(2, 600000000));
+    assert(motorstorm_should_reset_race_ema(9, 150000000));
+
     check_ema(32400, 34333, 33366);
     check_ema(25025, 41708, 33365);
     check_ema(33366, 33367, 33366);

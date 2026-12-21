@@ -6,6 +6,13 @@
 #define MOTORSTORM_MIN_RAW_RACE_FRAME_US 2000
 #define MOTORSTORM_MAX_RAW_RACE_FRAME_US 50000
 #define MOTORSTORM_MAX_RACE_FRAME_US 34000
+#define MOTORSTORM_RACE_GAP_RESET_FLIPS 8
+#define MOTORSTORM_RACE_GAP_RESET_NS 500000000ll
+
+static inline int motorstorm_should_reset_race_ema(unsigned df, int64_t elapsed_ns)
+{
+    return df > MOTORSTORM_RACE_GAP_RESET_FLIPS || elapsed_ns > MOTORSTORM_RACE_GAP_RESET_NS;
+}
 
 static inline int64_t motorstorm_bound_raw_race_us(int64_t us)
 {

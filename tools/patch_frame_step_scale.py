@@ -6,8 +6,14 @@ from pathlib import Path
 import re
 
 # Each site records (result, state, step) FPRs and complete function hashes
-# for the original lift and the --all PPU locals form.
+# for the original lift and the --all PPU locals form, plus an optional block label.
 SITES = {
+    "034": {
+        "0021DB4C": ((0, 0, 13), (
+            "e6fd7c19e155fe9b73c0364f87803afb136b404b2ffcc9e1086946de3eaa4a86",
+            "9a9bd529c4205161050d3559e4ff79d8f957b8e541740730c34301ef3379210a",
+        ), "loc_002239EC"),
+    },
     "038": {
         "002EF484": ((0, 0, 13), (
             "8ab69a5d8009054ba586e334e027f3d4254341855d8c61bed0b84619c9c4f2f4",
@@ -40,8 +46,8 @@ SITES = {
 
 
 def scale_hook(address):
-    # This race increment uses a 1/30 s step. The other sites use 1/60 s.
-    return "motorstorm_frame_step_scale_30" if address == "006E58A4" else "motorstorm_frame_step_scale"
+    # The flyby and race slew use a 1/30 s step. The other sites use 1/60 s.
+    return "motorstorm_frame_step_scale_30" if address in ("006E58A4", "0021DB4C") else "motorstorm_frame_step_scale"
 
 
 def find_function(source, address):
@@ -67,6 +73,23 @@ def step_lines(registers, before_add="", address=""):
     return original, scaled
 
 
+def replace_step(body, original, replacement, address, label=None):
+    if label is not None:
+        match = re.search(rf"^{re.escape(label)}:\n", body, re.M)
+        if match is None:
+            raise ValueError(f"Missing {label} in func_{address}")
+        start = match.start()
+        next_label = re.compile(r"^loc_[0-9A-Fa-f]+:\n", re.M).search(body, match.end())
+        end = next_label.start() if next_label else len(body)
+    else:
+        start, end = 0, len(body)
+
+    block = body[start:end]
+    if block.count(original) != 1:
+        raise ValueError(f"Expected one frame step add in func_{address}")
+    return body[:start] + block.replace(original, replacement, 1) + body[end:]
+
+
 def patch(source, unit):
     declared = set()
     sites = SITES[unit]
@@ -75,19 +98,17 @@ def patch(source, unit):
     end = 0
     for address in sorted(matches, key=lambda address: matches[address].start()):
         match = matches[address]
-        registers, digests = sites[address]
+        registers, digests, *label = sites[address]
         body = match[0]
         if hashlib.sha256(body.encode()).hexdigest() not in digests:
             raise ValueError(f"func_{address} changed; review before scaling its step")
         original, scaled = step_lines(registers, address=address)
-        if body.count(original) != 1:
-            raise ValueError(f"Expected one frame step add in func_{address}")
         parts.append(source[end:match.start()])
         hook = scale_hook(address)
         if hook not in declared:
             parts.append(f'extern "C" float {hook}(void);\n')
             declared.add(hook)
-        parts.append(body.replace(original, scaled))
+        parts.append(replace_step(body, original, scaled, address, *label))
         end = match.end()
     parts.append(source[end:])
     return "".join(parts)
