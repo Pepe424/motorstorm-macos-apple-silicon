@@ -23,11 +23,10 @@ static int launchError(NSString *message)
 int main(int argc, char **argv)
 {
     // The pinned runtime registers native jobs in a static constructor only
-    // when the launch environment already exists (as it does in Terminal).
-    // AppKit loads the bundle profile below, so finish that same registration
-    // once here when the constructor skipped it. Keep this in the macOS app,
-    // without importing the iOS runtime's startup/diagnostics changes.
-    const bool jobsRegisteredBeforeMain = getenv("MOTORSTORM_NATIVE_JOBS") != nullptr;
+    // when the launch environment already has MOTORSTORM_NATIVE_JOBS=1 (as in
+    // Terminal). AppKit loads the bundle profile below, so retry that same
+    // idempotent registration once the profile is applied. Keep this in the
+    // macOS app, without importing the iOS runtime's startup/diagnostics changes.
     @autoreleasepool {
         // Build-time local paths stay inside the ignored app product. The app
         // reads the existing game/install/saves; it never bundles the PS3 data.
@@ -45,6 +44,9 @@ int main(int argc, char **argv)
             return launchError([NSString stringWithFormat:@"The local game executable is missing:\n%@\n\nRestore your game files and rebuild if the project folder has moved.", eboot]);
         if (chdir(root.fileSystemRepresentation) != 0)
             return launchError(@"The project folder cannot be opened. Rebuild from its current location.");
+        // An empty value takes the launcher default like a missing one.
+        if (const char *jobs = getenv("MOTORSTORM_NATIVE_JOBS"); jobs && !*jobs)
+            unsetenv("MOTORSTORM_NATIVE_JOBS");
         for (NSString *key in environment) {
             NSString *value = environment[key];
             if (![key isKindOfClass:[NSString class]] || ![value isKindOfClass:[NSString class]])
@@ -52,8 +54,7 @@ int main(int argc, char **argv)
             // Scheme overrides remain useful for Instruments and GPU captures.
             setenv(key.UTF8String, value.UTF8String, 0);
         }
-        if (!jobsRegisteredBeforeMain && getenv("MOTORSTORM_NATIVE_JOBS"))
-            port_jobmods_register_all();
+        port_jobmods_register_all();
         const char *cache = getenv("PS3RECOMP_MSL_CACHE");
         NSError *error = nil;
         if (cache && ![[NSFileManager defaultManager] createDirectoryAtPath:[NSString stringWithUTF8String:cache]
