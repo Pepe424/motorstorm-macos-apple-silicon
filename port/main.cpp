@@ -832,10 +832,11 @@ static uint32_t paced_frame_vblanks()
         return true;
 #endif
     }();
+    if (!on) return frame_vblanks.load(std::memory_order_relaxed);
     const int64_t period = vblank_period_ns.load(std::memory_order_relaxed);
     const uint32_t menu = period > 0 ? (uint32_t)(1e9 / 60.0 / (double)period + 0.5) : 0;
     const uint32_t race_vblanks = frame_vblanks.load(std::memory_order_relaxed);
-    if (!on || menu <= race_vblanks) return race_vblanks;
+    if (menu <= race_vblanks) return race_vblanks;
     const unsigned mark = race_flip.load(std::memory_order_relaxed);
     const bool racing = mark && cellGcm_flip_request_count() + 1 - mark <= 2;
     static std::atomic<int> logged{-1};
