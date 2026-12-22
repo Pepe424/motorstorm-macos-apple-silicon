@@ -4,7 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from patch_frame_step_scale import find_function, replace_step
+from patch_frame_step_scale import find_function, locals_form, replace_step
 
 DECLARATIONS = (
     'extern "C" void motorstorm_boost_window_store(uint32_t vehicle, uint32_t rate_num, uint32_t rate_den);\n'
@@ -34,13 +34,13 @@ SITES = {
     "041": {
         "0039B96C": ((
             "a36fc71d03ee22973ce0f4cb8cee4484ee61560ae337e02ae3f610d979766e79",
-            "97eb78c651d5ab50ea31d428af2415bfdf92cde7d441596359dc40d38cb9c244",
+            "00a97046f2b8942fd7f27f0346710ba3b595299a17e12ad2b467e63288eb5d62",
         ), [
             (None, *store(31, 30)),  # 0039BA3C release reset
         ]),
         "0039BAF0": ((
             "280bf4b63f56f39c3e79a6d453adadd7ceb1f1c240f63fa2ca8d3a37c6723cfb",
-            "40161ae916c232fefb7f4ba0449344c55a5b14089ee84f0019b0671a6052fb4c",
+            "a6d3a25042cfec3aa0eb6bd34766675def79f5f34d88c36bed5a4e164e06f872",
         ), [
             (None, *store(28, 31)),  # 0039BCD4 clear
             (None, *store(28, 0, SEED_RATE)),  # 0039BD2C external seed
@@ -49,7 +49,7 @@ SITES = {
     "042": {
         "003B9528": ((
             "91c25532a17c42a8b4c4e21261fc3d3e2a401ad8b566ae3002d5f5940289225b",
-            "ede384fd2260f7f9735664d6bf4c18efa1baf2f39901eab90e1520c9d5aa0482",
+            "b771c63478654362a75cefc10e8c445bae2d5037bc6578eb876b5b95a1aba74d",
         ), [
             ("loc_003B9758", DEBIT, TIMED_DEBIT),  # 003B976C-003B9774 debit
             ("loc_003B9ED0", *store(31, 29)),  # 003B9F30 clear
@@ -68,6 +68,8 @@ def patch(source, unit):
         match = matches[address]
         digests, edits = sites[address]
         body = match[0]
+        edits = [(label, locals_form(original, body), locals_form(replacement, body))
+                 for label, original, replacement in edits]
         for _, original, replacement in edits:  # idempotent: start from the reviewed lift
             body = body.replace(replacement, original)
         if hashlib.sha256(body.encode()).hexdigest() not in digests:

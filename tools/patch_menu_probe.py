@@ -4,14 +4,14 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from patch_frame_step_scale import SITES as STEP_SITES, find_function, replace_step, step_lines
+from patch_frame_step_scale import SITES as STEP_SITES, find_function, locals_form, replace_step, step_lines
 
 # Hash the unscaled probe sites in the lifted and --all PPU locals forms.
 UNSCALED_SITES = {
     "051": {
         "0056C0B0": (
             "180ccbe038fb2d07fc353640480df0cae2360d9b14145fba31331e3b33dc5b84",
-            "ef794a9a3089e38a01f29d3bdfd41243024e75f4d4f12361933abde05a0e6cef",
+            "de271faee2ab2e58b14273958ee01fffb319ef05dd60e4426b6e519f8b8613ed",
         ),
     },
     "058": {
@@ -29,6 +29,7 @@ DECLARATIONS = (
 
 
 def insert(body, anchor, before, after=""):
+    anchor, before, after = (locals_form(t, body) for t in (anchor, before, after))
     if body.count(anchor) != 1:
         raise ValueError(f"Expected one menu probe anchor: {anchor.strip()}")
     return body.replace(anchor, before + anchor + after, 1)
@@ -46,7 +47,7 @@ def patch(source, unit):
         body = match[0]
         if address in step_sites:
             registers, digests, *label = step_sites[address]
-            original, scaled = step_lines(registers, address=address)
+            original, scaled = (locals_form(t, body) for t in step_lines(registers, address=address))
             reviewed = replace_step(body, scaled, original, address, *label)
         else:
             digests = unscaled_sites[address]
@@ -54,13 +55,13 @@ def patch(source, unit):
         if hashlib.sha256(reviewed.encode()).hexdigest() not in digests:
             raise ValueError(f"func_{address} changed; review before adding menu probe")
         if address in step_sites:
-            _, probed = step_lines(
+            _, probed = (locals_form(t, body) for t in step_lines(
                 registers,
                 "            if (motorstorm_menu_probe_enabled)\n"
                 f"                motorstorm_menu_probe(0x{address}, (uint32_t)ctx->gpr[3],\n"
                 "                                      (uint32_t)ctx->lr, scaled_step);\n",
                 address,
-            )
+            ))
             body = replace_step(body, scaled, probed, address, *label)
         elif address == "0056C0B0":
             # Save the byte used by the branch before the guest overwrites r0.
@@ -68,7 +69,8 @@ def patch(source, unit):
             body = insert(body, "        ctx->gpr[0] = vm_read8(ctx->gpr[9] + 0xCC);\n",
                           "", "        if (motorstorm_menu_probe_enabled)\n"
                               "            menu_delta_flag = (uint32_t)ctx->gpr[0];\n")
-            body = insert(body, "        ctx->lr = 0x0056C148; func_004799F8(ctx); DRAIN_TRAMPOLINE(ctx);\n",
+            # Line prefix: the locals form adds write-backs before the call.
+            body = insert(body, "        ctx->lr = 0x0056C148; ",
                           "        if (motorstorm_menu_probe_enabled)\n"
                           "            motorstorm_menu_probe(0x0056C148, menu_delta_flag, 0, ctx->fpr[1]);\n")
         else:

@@ -8,6 +8,7 @@ from unittest.mock import patch as mock_patch
 
 import patch_frame_step_scale as frame_step
 import patch_menu_probe as menu_probe
+import specialize_ppu_locals as ppu_locals
 
 
 HOOKS = {
@@ -94,6 +95,12 @@ class FrameStepPatchTest(unittest.TestCase):
         with mock_patch.dict(frame_step.SITES, {"synthetic": sites}):
             self.check_flyby_blocks(source, "synthetic")
 
+    def test_locals_form(self):
+        body = "    uint64_t r3 = ctx->gpr[3]; double f1 = ctx->fpr[1];\n"
+        self.assertEqual(frame_step.locals_form("ctx->gpr[3] ctx->fpr[1] ctx->gpr[4] ctx->fpr[13]", body),
+                         "r3 f1 ctx->gpr[4] ctx->fpr[13]")
+        self.assertEqual(frame_step.locals_form("ctx->gpr[3]", "uint64_t _cs_3 = ctx->gpr[3];"), "ctx->gpr[3]")
+
     def test_real_units(self):
         recompiled = Path(__file__).resolve().parents[1] / "port" / "recompiled"
         units = set(frame_step.SITES) | {"056", "057", "058", "064"}
@@ -104,13 +111,23 @@ class FrameStepPatchTest(unittest.TestCase):
                 self.assertTrue(path.is_file(), f"Missing generated PPU unit: {path}")
                 source = path.read_text()
                 if unit in frame_step.SITES:
-                    self.check_patches(source, unit)
+                    converted = ppu_locals.generate_all(source)[0]  # the --all build input
+                    for form in (source, converted):
+                        self.check_patches(form, unit)
+                        if unit == "034":
+                            self.check_flyby_blocks(form, unit)
+                    for address in frame_step.SITES[unit]:
+                        body = frame_step.find_function(frame_step.patch(converted, unit), address)[0]
+                        self.assertRegex(body, r"const double scaled_step = f\d+ \* ")
                     real_addresses.update(frame_step.SITES[unit])
-                    if unit == "034":
-                        self.check_flyby_blocks(source, unit)
                 else:
                     self.assertTrue(menu_probe.patch(source, unit) == source)
         self.assertEqual(real_addresses, set(HOOKS))
+        lifted = (recompiled / "ppu_recomp_051.cpp").read_text()
+        for source, flag in ((lifted, "ctx->gpr[0]"), (ppu_locals.generate_all(lifted)[0], "r0")):
+            probed = menu_probe.patch(source, "051")
+            self.assertIn(f"menu_delta_flag = (uint32_t){flag};", probed)
+            self.assertEqual(probed.count("motorstorm_menu_probe(0x0056C148,"), 1)
 
 
 if __name__ == "__main__":
