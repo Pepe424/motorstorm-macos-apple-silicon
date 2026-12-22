@@ -10,6 +10,7 @@ rescales that copy to the real frame time when the frame cap is lifted
 pre-race countdown, is routed through motorstorm_frame_ticks the same way.
 """
 import argparse
+import hashlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,26 @@ LOBBY_DECLARATION = 'extern "C" uint32_t motorstorm_frame_ticks(void);\n'
 LOBBY_ANCHOR = ("        ctx->gpr[9] = ctx->gpr[9] + (int64_t)(1);\n"
                 "        vm_write32(ctx->gpr[22] + 0x70, ctx->gpr[9]);\n")
 LOBBY_HOOK = LOBBY_ANCHOR.replace("(int64_t)(1)", "(int64_t)motorstorm_frame_ticks()")
+
+# SHA-256 of the unhooked function text (signature up to the closing brace).
+# This tool runs on the original lift before the PPU-locals pass
+# (port/CMakeLists.txt), so the --all locals form never reaches it.
+TIMER_DIGESTS = {"427a84e7e3c29709319cc3a793df2155e50d4108d5966140bf3f1b532e412789"}
+LOBBY_DIGESTS = {"a91c23f48c6bb0216df108b0bec74b896c64973e24cb4066b056dc9593d20ef6"}
+
+
+def audited_body(source, signature, hook, anchor, digests, name):
+    """Return (start, end, body, hooked) after checking the unhooked digest."""
+    if source.count(signature) != 1:
+        raise ValueError(f"Expected one generated {name} function")
+    start = source.index(signature)
+    end = source.index("\n}", start)
+    body = source[start:end]
+    hooked = hook in body
+    original = body.replace(hook, anchor, 1) if hooked else body
+    if hashlib.sha256(original.encode()).hexdigest() not in digests:
+        raise ValueError(f"Generated {name} function changed; review before patching")
+    return start, end, body, hooked
 
 
 def patch_deathcam(source):
@@ -52,30 +73,20 @@ def patch_lobby(source):
     """func_00412D6C adds 1 per update to the race lobby's frame counter
     (+0x70), from which the countdown digits and GO are derived at 30 per
     second; route the increment through motorstorm_frame_ticks."""
-    if source.count(LOBBY_SIGNATURE) != 1:
-        raise ValueError("Expected one generated race-lobby update function")
-    start = source.index(LOBBY_SIGNATURE)
-    end = source.index("\n}", start)
-    body = source[start:end]
-    if LOBBY_HOOK in body:
+    start, end, body, hooked = audited_body(source, LOBBY_SIGNATURE, LOBBY_HOOK, LOBBY_ANCHOR,
+                                            LOBBY_DIGESTS, "race-lobby update")
+    if hooked:
         return source
-    if body.count(LOBBY_ANCHOR) != 1:
-        raise ValueError("Generated race-lobby update changed; review before patching")
     body = body.replace(LOBBY_ANCHOR, LOBBY_HOOK, 1)
     return source[:start] + LOBBY_DECLARATION + body + source[end:]
 
 
 def patch(source):
-    if source.count(SIGNATURE) != 1:
-        raise ValueError("Expected one generated timer-update function")
-    start = source.index(SIGNATURE)
-    end = source.index("\n}", start)
-    body = source[start:end]
-    if ANCHOR + HOOK in body:
+    # The digest pins r31 = timer + 0x10 (its delta) and r4 = config at the copy.
+    start, end, body, hooked = audited_body(source, SIGNATURE, ANCHOR + HOOK, ANCHOR,
+                                            TIMER_DIGESTS, "timer-update")
+    if hooked:
         return source
-    # r31 = timer + 0x10 (its delta) and r4 = config at the copy.
-    if body.count(ANCHOR) != 1 or "ctx->gpr[31] = ctx->gpr[30] + (int64_t)(0x10);" not in body:
-        raise ValueError("Generated timer-update function changed; review before patching")
     body = body.replace(ANCHOR, ANCHOR + HOOK, 1)
     return source[:start] + DECLARATION + body + source[end:]
 
