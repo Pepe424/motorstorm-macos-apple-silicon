@@ -10,10 +10,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
 registry = root / 'port/spu/jobmods_register.c'
+if not registry.exists():
+    print('SKIP: no local lift (port/spu/jobmods_register.c)')
+    sys.exit(0)
 source = registry.read_text()
 names = re.findall(r'extern void (jobmod_\w+_spu_recomp_register)\(void\);', source)
 assert len(names) == 10 and len(set(names)) == 10
