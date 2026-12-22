@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import signal
 import statistics
 import subprocess
@@ -19,7 +20,8 @@ OCR = ROOT / 'build/ocr_frame'
 # override the launcher defaults, and PAD_ values (stop file, autopress) would
 # break the menu script. Pass intended settings with --extra-env.
 DROP_PREFIXES = ('RSX_', 'SPURS_', 'SPU_', 'MOTORSTORM_', 'PAD_', 'PS3_FTRACE')
-DROP_KEYS = ('PS3_WORKER_QOS_CRITICAL',
+# PS3_GAMEDATA_ROOT is dropped too: only --extra-env may pick the save root (#172).
+DROP_KEYS = ('PS3_WORKER_QOS_CRITICAL', 'PS3_GAMEDATA_ROOT',
              'PS3RECOMP_METAL_FRAME_DUMP_EVERY', 'PS3RECOMP_METAL_FRAME_DUMP_PAUSE_DURING_TRACE')
 
 # Menu script selects Bike + The Grizzly.
@@ -72,6 +74,24 @@ def child_env(base, fixed, extra_env):
     return env
 
 
+def isolate_gamedata(out, env):
+    """Point PS3_GAMEDATA_ROOT at a fresh copy of ROOT/gamedata in out, so runs start from the same
+    save and never write the user's real saves (#172). An explicit value in env is kept unless it is
+    the real ./gamedata."""
+    seed = ROOT / 'gamedata'
+    if 'PS3_GAMEDATA_ROOT' in env:
+        if (ROOT / env['PS3_GAMEDATA_ROOT']).resolve() == seed.resolve():
+            raise SystemExit(f'PS3_GAMEDATA_ROOT must not be the real {seed}; pass a copy')
+        return
+    copy = out / 'gamedata'
+    if seed.is_dir():
+        shutil.copytree(seed, copy)
+    else:
+        print(f'warning: no seed {seed}; the run starts with empty gamedata', flush=True)
+        copy.mkdir()
+    env['PS3_GAMEDATA_ROOT'] = str(copy)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--out', type=pathlib.Path, required=True)
@@ -116,6 +136,7 @@ def main():
         'PS3RECOMP_METAL_FPS': '1',
         'PS3_MUTE': '1',
     }, args.extra_env)
+    isolate_gamedata(out, env)
 
     if args.binary is not None:
         wrapper = out / 'launch.command'

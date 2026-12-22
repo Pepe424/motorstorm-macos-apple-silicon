@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """run_race.py and wreck_capture.py must not pass caller RSX_/SPU_/SPURS_/MOTORSTORM_/PAD_
-settings to the game (#160, #162)."""
+settings to the game (#160, #162) and must never run on the real ./gamedata (#172)."""
 import argparse
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'perf'))
 import run_race  # noqa: E402
@@ -19,6 +21,7 @@ class RunRaceEnvTest(unittest.TestCase):
             'RSX_METAL_ASYNC_ENCODE': '0', 'SPURS_TARGETED_WAKE': '0', 'SPU_TRACE': '1',
             'PS3_FTRACE': 'x', 'PS3_FTRACE_MIN_US': '0', 'PS3_WORKER_QOS_CRITICAL': 'all',
             'PAD_SCRIPT_STOP_FILE': '/tmp/stop', 'PAD_AUTOPRESS': '1',
+            'PS3_GAMEDATA_ROOT': '/Users/x/real-saves',
         }
         env = run_race.child_env(caller, {'MOTORSTORM_LOG': '/out/native.log', 'PS3_MUTE': '1'},
                                  ['RSX_ENGINE_VALUE_FILTER=1', 'SPURS_TARGETED_WAKE=1',
@@ -33,6 +36,50 @@ class RunRaceEnvTest(unittest.TestCase):
         for bad in ('NOVALUE', '=1', 'A=\0'):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 run_race.child_env({}, {}, [bad])
+
+
+class IsolateGamedataTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / 'out'
+        self.out.mkdir()
+        save = self.root / 'gamedata/dev_hdd0/home/00000001/savedata/S/PARAM.SFO'
+        save.parent.mkdir(parents=True)
+        save.write_bytes(b'seed')
+        self.save = save
+        patcher = mock.patch.object(run_race, 'ROOT', self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_copies_seed_into_out(self):
+        env = run_race.child_env({'PS3_GAMEDATA_ROOT': str(self.root / 'gamedata')}, {}, [])
+        run_race.isolate_gamedata(self.out, env)
+        copy = Path(env['PS3_GAMEDATA_ROOT'])
+        self.assertEqual(copy, self.out / 'gamedata')
+        copied = copy / self.save.relative_to(self.root / 'gamedata')
+        self.assertEqual(copied.read_bytes(), b'seed')
+        copied.write_bytes(b'game wrote this')
+        self.assertEqual(self.save.read_bytes(), b'seed')
+
+    def test_missing_seed_gives_empty_copy(self):
+        (self.root / 'empty').mkdir()
+        with mock.patch.object(run_race, 'ROOT', self.root / 'empty'):
+            env = {}
+            run_race.isolate_gamedata(self.out, env)
+        self.assertEqual(list(Path(env['PS3_GAMEDATA_ROOT']).iterdir()), [])
+
+    def test_explicit_root_is_kept(self):
+        env = run_race.child_env({}, {}, ['PS3_GAMEDATA_ROOT=/elsewhere/copy'])
+        run_race.isolate_gamedata(self.out, env)
+        self.assertEqual(env['PS3_GAMEDATA_ROOT'], '/elsewhere/copy')
+        self.assertFalse((self.out / 'gamedata').exists())
+
+    def test_real_gamedata_is_refused(self):
+        for value in (str(self.root / 'gamedata'), 'gamedata', './gamedata/'):
+            with self.subTest(value=value), self.assertRaises(SystemExit):
+                run_race.isolate_gamedata(self.out, {'PS3_GAMEDATA_ROOT': value})
 
 
 class WreckCaptureEnvTest(unittest.TestCase):
