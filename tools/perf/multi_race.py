@@ -4,6 +4,7 @@ down 0x0040, left 0x0080, cross 0x4000. RSX_ENGINE_PASS_DUMP_TRIGGER + TRIG_RACE
 import io, os, re, signal, subprocess, sys, time
 from pathlib import Path
 from PIL import Image
+from run_race import isolate_gamedata
 
 root = Path(__file__).resolve().parents[2]
 out = Path(sys.argv[1]).resolve(); out.mkdir(parents=True, exist_ok=False)
@@ -19,6 +20,7 @@ env = dict(os.environ, MOTORSTORM_BIN=binary, MOTORSTORM_LOG=str(out / "native.l
            PAD_FILE=str(pad),
            PAD_SCRIPT=("18:0x4000,26:0x4000,35:0x4000,45:0x4000,49:0x4000,"
                        "53:0x4000,57:0x20,61:0x20,65:0x4000,80:0x4000,100:0x4000"))
+isolate_gamedata(out, env)  # a caller PS3_GAMEDATA_ROOT is kept, as for every other env value here
 child = subprocess.Popen(["sh", "tools/play-1080p60.command"], cwd=root, env=env, start_new_session=True)
 start = time.monotonic()
 

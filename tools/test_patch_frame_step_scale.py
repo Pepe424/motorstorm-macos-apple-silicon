@@ -19,6 +19,8 @@ HOOKS = {
     "006118A0": "motorstorm_frame_step_scale",
     "006E58A4": "motorstorm_frame_step_scale_30",
 }
+RECOMPILED = Path(__file__).resolve().parents[1] / "port" / "recompiled"
+REAL_UNITS = set(frame_step.SITES) | {"051", "056", "057", "058", "064"}
 
 
 class FrameStepPatchTest(unittest.TestCase):
@@ -101,13 +103,14 @@ class FrameStepPatchTest(unittest.TestCase):
                          "r3 f1 ctx->gpr[4] ctx->fpr[13]")
         self.assertEqual(frame_step.locals_form("ctx->gpr[3]", "uint64_t _cs_3 = ctx->gpr[3];"), "ctx->gpr[3]")
 
+    @unittest.skipUnless(all((RECOMPILED / f"ppu_recomp_{unit}.cpp").is_file() for unit in REAL_UNITS),
+                         "SKIP: no local lift")
     def test_real_units(self):
-        recompiled = Path(__file__).resolve().parents[1] / "port" / "recompiled"
-        units = set(frame_step.SITES) | {"056", "057", "058", "064"}
+        units = REAL_UNITS - {"051"}
         real_addresses = set()
         for unit in sorted(units):
             with self.subTest(unit=unit):
-                path = recompiled / f"ppu_recomp_{unit}.cpp"
+                path = RECOMPILED / f"ppu_recomp_{unit}.cpp"
                 self.assertTrue(path.is_file(), f"Missing generated PPU unit: {path}")
                 source = path.read_text()
                 if unit in frame_step.SITES:
@@ -123,7 +126,7 @@ class FrameStepPatchTest(unittest.TestCase):
                 else:
                     self.assertTrue(menu_probe.patch(source, unit) == source)
         self.assertEqual(real_addresses, set(HOOKS))
-        lifted = (recompiled / "ppu_recomp_051.cpp").read_text()
+        lifted = (RECOMPILED / "ppu_recomp_051.cpp").read_text()
         for source, flag in ((lifted, "ctx->gpr[0]"), (ppu_locals.generate_all(lifted)[0], "r0")):
             probed = menu_probe.patch(source, "051")
             self.assertIn(f"menu_delta_flag = (uint32_t){flag};", probed)
@@ -131,4 +134,4 @@ class FrameStepPatchTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)  # test_runtime.sh needs the SKIP reason on stdout

@@ -15,7 +15,7 @@ import time
 
 from PIL import Image, ImageChops, ImageStat
 
-from run_race import child_env
+from run_race import child_env, isolate_gamedata
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OCR = ROOT / 'build/ocr_frame'
@@ -212,6 +212,7 @@ def main():
         subprocess.run(['swiftc', '-O', str(ROOT / 'tools/ocr_frame.swift'), '-o', str(OCR)], check=True)
     out.mkdir(parents=True)
     pad.touch()
+    isolate_gamedata(out, env)
 
     frames = []
     stop = threading.Event()
