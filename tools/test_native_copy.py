@@ -3,7 +3,9 @@
 
 Real production memory helpers, all source/destination alignments, lengths
 around the 16-byte block size, overlapping ranges (lifted fallback) and dirty
-GPU pages. Compares all guest memory, r3 and every non-volatile register.
+GPU pages against the real guest_read_sync.c. Compares all guest memory, r3,
+every non-volatile register and the resulting dirty lines, and checks that a
+copy onto a push-tracked page waits for the push lock.
 Also checks the build pass guard. Host timings are not race FPS.
 """
 import os
@@ -40,7 +42,10 @@ def main():
                         p.ROOT / 'vendor/ps3recomp/runtime/ppu', p.ROOT / 'vendor/ps3recomp/include'):
             command.append('-I' + str(include))
         binary = work / 'test'
-        subprocess.run([*command, str(p.ROOT / 'port/tests/test_native_copy.cpp'), '-o', str(binary)],
+        sync = work / 'guest_read_sync.o'
+        subprocess.run(['clang', '-O2', '-c', str(p.ROOT / 'vendor/ps3recomp/runtime/memory/guest_read_sync.c'),
+                        '-o', str(sync)], check=True)
+        subprocess.run([*command, str(p.ROOT / 'port/tests/test_native_copy.cpp'), str(sync), '-o', str(binary)],
                        check=True)
         subprocess.run([str(binary)], check=True)
     print('PASS build-pass guard')
