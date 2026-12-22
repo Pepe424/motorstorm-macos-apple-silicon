@@ -40,4 +40,40 @@ static inline float motorstorm_scale_frame_step(int64_t real_us, int64_t nominal
     return scale < (double)min_scale ? min_scale : (float)scale;
 }
 
+/* Boost first-window count (vehicle +0x450) on the guest simulation clock.
+ * The guest seeds N = trunc(seconds * rate) and debits one per update; this
+ * keeps the count but debits one per 1e6/rate us of simulation time instead. */
+#define MOTORSTORM_BOOST_TICK_US 33333 /* retail 30 Hz clock step */
+
+typedef struct {
+    int64_t first_us; /* simulation clock at the window's first debit */
+    int32_t seed;     /* guest count at that debit */
+    int32_t count;    /* count last published; 0 = unarmed */
+    int32_t tick_us;  /* simulation time per count; 0 = retail 30 Hz */
+} motorstorm_boost_window;
+
+/* Every guest store to +0x450; seeds pass the integer rate's operands. */
+static inline void motorstorm_boost_window_reset(motorstorm_boost_window* w, uint32_t rate_num, uint32_t rate_den)
+{
+    const uint32_t rate = rate_den ? rate_num / rate_den : 0;
+    w->count = 0;
+    w->tick_us = rate && rate <= 1000000u ? (int32_t)(1000000u / rate) : 0;
+}
+
+/* Replaces the guest's count - 1 for a positive count at simulation time now_us. */
+static inline int32_t motorstorm_boost_window_step(motorstorm_boost_window* w, int32_t count, int64_t now_us)
+{
+    if (count != w->count) { /* a count this window did not publish: debit 1 now */
+        w->first_us = now_us;
+        w->seed = count;
+    }
+    const int64_t tick_us = w->tick_us ? w->tick_us : MOTORSTORM_BOOST_TICK_US;
+    const int64_t elapsed_us = now_us > w->first_us ? now_us - w->first_us : 0;
+    int64_t next = (int64_t)w->seed - 1 - elapsed_us / tick_us;
+    if (next < 0) next = 0;
+    if (next > count) next = count; /* never count up on a clock rewind */
+    w->count = (int32_t)next;
+    return w->count;
+}
+
 #endif

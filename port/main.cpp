@@ -54,9 +54,8 @@
 #include <TargetConditionals.h>
 #include <unistd.h>
 #if !TARGET_OS_IPHONE
-#ifdef MOTORSTORM_MENU_PROBE
 #include <mutex>
-#endif
+#include <unordered_map>
 #define MOTORSTORM_PLAYER_OPTIONS_SYNC_RUNTIME 1
 #include "player_options_sync.h"
 #include "rsx_metal_display_layout.h"
@@ -709,6 +708,22 @@ extern "C" float motorstorm_frame_step_scale_30(void)
     if (!frame_vblanks.load(std::memory_order_relaxed) || !menu_realtime_enabled()) return 1.0f;
     const int64_t race_us = frame_real_us.load(std::memory_order_relaxed);
     return motorstorm_scale_frame_step(race_us ? race_us : measured_frame_step_us(), 33367, 0.125f);
+}
+
+// Per-vehicle boost first-window state for tools/patch_boost_window.py.
+static std::mutex boost_window_lock;
+static std::unordered_map<uint32_t, motorstorm_boost_window> boost_windows;
+
+extern "C" void motorstorm_boost_window_store(uint32_t vehicle, uint32_t rate_num, uint32_t rate_den)
+{
+    std::lock_guard<std::mutex> lock(boost_window_lock);
+    motorstorm_boost_window_reset(&boost_windows[vehicle], rate_num, rate_den);
+}
+
+extern "C" int32_t motorstorm_boost_window_count(uint32_t vehicle, int32_t count, int64_t now_us)
+{
+    std::lock_guard<std::mutex> lock(boost_window_lock);
+    return motorstorm_boost_window_step(&boost_windows[vehicle], count, now_us);
 }
 #endif
 
