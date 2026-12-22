@@ -15,10 +15,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # OCR of the race HUD (Vision framework); built from ocr_frame.swift on first use.
 OCR = ROOT / 'build/ocr_frame'
 # Caller settings must not leak into A/B runs: an exported MOTORSTORM_BIN would
-# run that binary for both sides, and RSX_/SPU_/SPURS_/MOTORSTORM_ values would
-# override the launcher defaults. Pass intended settings with --extra-env.
-DROP_PREFIXES = ('RSX_', 'SPURS_', 'SPU_', 'MOTORSTORM_')
-DROP_KEYS = ('PS3_FTRACE', 'PS3_FTRACE_TRIGGER', 'PS3_WORKER_QOS_CRITICAL',
+# run that binary for both sides, RSX_/SPU_/SPURS_/MOTORSTORM_ values would
+# override the launcher defaults, and PAD_ values (stop file, autopress) would
+# break the menu script. Pass intended settings with --extra-env.
+DROP_PREFIXES = ('RSX_', 'SPURS_', 'SPU_', 'MOTORSTORM_', 'PAD_', 'PS3_FTRACE')
+DROP_KEYS = ('PS3_WORKER_QOS_CRITICAL',
              'PS3RECOMP_METAL_FRAME_DUMP_EVERY', 'PS3RECOMP_METAL_FRAME_DUMP_PAUSE_DURING_TRACE')
 
 # Menu script selects Bike + The Grizzly.
@@ -41,8 +42,8 @@ def child_env(base, fixed, extra_env):
     env.update(fixed)
     for kv in extra_env:
         k, sep, v = kv.partition('=')
-        if not sep:
-            raise SystemExit(f'--extra-env requires KEY=VALUE, got {kv}')
+        if not sep or not k or '\0' in kv:
+            raise SystemExit(f'--extra-env requires KEY=VALUE, got {kv!r}')
         if v == '':
             env.pop(k, None)
         else:

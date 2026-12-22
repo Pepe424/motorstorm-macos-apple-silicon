@@ -15,6 +15,8 @@ import time
 
 from PIL import Image, ImageChops, ImageStat
 
+from run_race import child_env
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OCR = ROOT / 'build/ocr_frame'
 # Same Bike + The Grizzly menu sequence as run_race.py.
@@ -153,6 +155,30 @@ def positive_number(value):
     return number
 
 
+def launch_env(base, args, pad, frame, log):
+    """Caller env scrubbed as in run_race.py, then the capture settings, then --extra-env (#162)."""
+    env = child_env(base, {
+        'MOTORSTORM_BIN': str(args.binary.resolve()),
+        'MOTORSTORM_LOG': str(log),
+        'MOTORSTORM_VBLANK_HZ': str(args.hz if args.hz is not None else 119.88),
+        'MOTORSTORM_FRAME_VBLANKS': '2',
+        'PAD_FILE': str(pad),
+        'PAD_SCRIPT': MENU_SCRIPT,
+        'PS3RECOMP_METAL_FRAME_DUMP': str(frame),
+        'PS3RECOMP_METAL_FRAME_DUMP_EVERY': str(args.every),
+        'PS3RECOMP_METAL_RES_SCALE': str(args.res_scale),
+        'PS3RECOMP_METAL_FPS': '1',
+        'PS3_MUTE': '1',
+    }, args.extra_env)
+    # Owned by this harness even when --extra-env names them.
+    for key in ('PS3RECOMP_METAL_FRAME_DUMP_AFTER', 'PS3RECOMP_METAL_FRAME_DUMP_PAUSE_DURING_TRACE',
+                'PS3RECOMP_METAL_BACKGROUND'):
+        env.pop(key, None)
+    if args.minimized:
+        env['PS3RECOMP_METAL_BACKGROUND'] = 'min'
+    return env
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out', type=pathlib.Path, required=True, help='Fresh output directory')
@@ -173,26 +199,9 @@ def main():
     if not 1 <= args.every <= 600:
         p.error('--every must be between 1 and 600')
 
-    env = dict(os.environ)
-    for key in list(env):
-        if key.startswith('PS3_FTRACE') or key in (
-            'PAD_CLOCK', 'PAD_AUTOPRESS', 'PAD_SWEEP', 'PAD_STICK',
-            'MOTORSTORM_JOB_EVENT_WAIT', 'MOTORSTORM_JOB_BOOST', 'PS3_WORKER_QOS_CRITICAL',
-        ):
-            env.pop(key)
-    for kv in args.extra_env:
-        key, sep, value = kv.partition('=')
-        if not sep or not key or '\0' in kv:
-            p.error(f'--extra-env requires KEY=VALUE, got {kv!r}')
-        if value:
-            env[key] = value
-        else:
-            env.pop(key, None)
-    for key in ('PS3RECOMP_METAL_FRAME_DUMP_AFTER', 'PS3RECOMP_METAL_FRAME_DUMP_PAUSE_DURING_TRACE',
-                'PS3RECOMP_METAL_BACKGROUND'):
-        env.pop(key, None)
-
     out = args.out.absolute()
+    pad, frame, log = (out / name for name in ('pad.txt', 'current.ppm', 'native.log'))
+    env = launch_env(os.environ, args, pad, frame, log)
     if out.exists() or out.is_symlink():
         p.error(f'Choose a fresh output directory: {out}')
     if subprocess.run(['/usr/bin/pgrep', '-x', 'MotorStormRecomp'],
@@ -202,23 +211,7 @@ def main():
         OCR.parent.mkdir(exist_ok=True)
         subprocess.run(['swiftc', '-O', str(ROOT / 'tools/ocr_frame.swift'), '-o', str(OCR)], check=True)
     out.mkdir(parents=True)
-    pad, frame, log = (out / name for name in ('pad.txt', 'current.ppm', 'native.log'))
     pad.touch()
-    env.update({
-        'MOTORSTORM_BIN': str(args.binary.resolve()),
-        'MOTORSTORM_LOG': str(log),
-        'MOTORSTORM_VBLANK_HZ': str(args.hz if args.hz is not None else 119.88),
-        'MOTORSTORM_FRAME_VBLANKS': '2',
-        'PAD_FILE': str(pad),
-        'PAD_SCRIPT': MENU_SCRIPT,
-        'PS3RECOMP_METAL_FRAME_DUMP': str(frame),
-        'PS3RECOMP_METAL_FRAME_DUMP_EVERY': str(args.every),
-        'PS3RECOMP_METAL_RES_SCALE': str(args.res_scale),
-        'PS3RECOMP_METAL_FPS': '1',
-        'PS3_MUTE': '1',
-    })
-    if args.minimized:
-        env['PS3RECOMP_METAL_BACKGROUND'] = 'min'
 
     frames = []
     stop = threading.Event()
