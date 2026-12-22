@@ -186,8 +186,10 @@ option(MOTORSTORM_MENU_PROBE "Instrument lifted menu timing sites on macOS" OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(frame_step_scale_units 034 038 039 054 058)
-    set(menu_timing_units ${frame_step_scale_units})
+    set(boost_window_units 041 042)
+    set(menu_timing_units ${frame_step_scale_units} ${boost_window_units})
     set(frame_step_scale_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_frame_step_scale.py")
+    set(boost_window_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_boost_window.py")
     set(menu_probe_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_menu_probe.py")
     if(MOTORSTORM_MENU_PROBE)
         list(APPEND menu_timing_units 051)
@@ -211,7 +213,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
                 VERBATIM)
             set(timing_input "${scaled}")
         endif()
-        if(MOTORSTORM_MENU_PROBE)
+        if(unit IN_LIST boost_window_units)
+            set(windowed "${CMAKE_CURRENT_BINARY_DIR}/boost_window/ppu_recomp_${unit}.cpp")
+            add_custom_command(OUTPUT "${windowed}"
+                COMMAND "${Python3_EXECUTABLE}" "${boost_window_tool}"
+                    --unit "${unit}" --input "${timing_input}" --output "${windowed}"
+                DEPENDS "${timing_input}" "${boost_window_tool}" "${frame_step_scale_tool}"
+                VERBATIM)
+            set(timing_input "${windowed}")
+        endif()
+        if(MOTORSTORM_MENU_PROBE AND NOT unit IN_LIST boost_window_units)
             set(probed "${CMAKE_CURRENT_BINARY_DIR}/menu_probe/ppu_recomp_${unit}.cpp")
             add_custom_command(OUTPUT "${probed}"
                 COMMAND "${Python3_EXECUTABLE}" "${menu_probe_tool}"
