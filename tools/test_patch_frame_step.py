@@ -47,7 +47,7 @@ class PatchFrameStepTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     fn(patched.replace(hook, hook + hook, 1))
 
-    @unittest.skipUnless((frame_step.ROOT / "port/recompiled/ppu_recomp_058.cpp").exists(), "no local lift")
+    @unittest.skipUnless((frame_step.ROOT / "port/recompiled/ppu_recomp_058.cpp").exists(), "SKIP: no local lift")
     def test_real_lift(self):
         for unit, fn in (("058", frame_step.patch), ("044", frame_step.patch_lobby)):
             source = (frame_step.ROOT / f"port/recompiled/ppu_recomp_{unit}.cpp").read_text()
