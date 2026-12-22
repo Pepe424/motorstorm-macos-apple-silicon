@@ -875,10 +875,18 @@ index b975293d..79c736ca 100644
  }
  
 diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
-index a21adb80..ea57d0cf 100644
+index a21adb80..1044a750 100644
 --- a/libs/audio/cellAudio.c
 +++ b/libs/audio/cellAudio.c
-@@ -23,6 +23,12 @@
+@@ -16,6 +16,7 @@
+ #include "cellAudio.h"
+ #include "audio_pace.h"
+ #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_read64, vm_write32 */
++#include "../../runtime/ppu/ppu_context.h"  /* SetPortLevel's float is in f1 */
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
+@@ -23,6 +24,12 @@
  #include <math.h>
  #include "ps3emu/log_first.h"
  #include "ps3emu/thread_name.h"
@@ -891,7 +899,7 @@ index a21adb80..ea57d0cf 100644
  
  /* Event-queue push/lookup (runtime/syscalls/sys_event.c). Forward-declared
   * rather than including sys_event.h to avoid pulling PPU context/syscall
-@@ -91,7 +97,7 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
+@@ -91,7 +98,7 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
  /* Portable threading */
  #ifdef _WIN32
    #include <windows.h>
@@ -900,7 +908,7 @@ index a21adb80..ea57d0cf 100644
    typedef CRITICAL_SECTION mutex_t;
    #define mutex_init(m)    InitializeCriticalSection(m)
    #define mutex_destroy(m) DeleteCriticalSection(m)
-@@ -102,7 +108,7 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
+@@ -102,7 +109,7 @@ extern uint32_t sys_event_queue_create_direct(uint64_t key, int32_t size);
    #include <unistd.h>
    #include <time.h>
    #include <errno.h>   /* EINTR from clock_nanosleep */
@@ -909,7 +917,7 @@ index a21adb80..ea57d0cf 100644
    typedef pthread_mutex_t mutex_t;
    #define mutex_init(m)    pthread_mutex_init(m, NULL)
    #define mutex_destroy(m) pthread_mutex_destroy(m)
-@@ -151,7 +157,7 @@ static unsigned long long g_audio_dropped;   /* frames the device had no room fo
+@@ -151,7 +158,7 @@ static unsigned long long g_audio_dropped;   /* frames the device had no room fo
  static unsigned g_audio_holes[CELL_AUDIO_PORT_MAX];   /* AUDIO_RATE: empty blocks right after a block with sound */
  #endif
  static volatile int  s_mix_thread_running = 0;
@@ -918,7 +926,7 @@ index a21adb80..ea57d0cf 100644
  #ifndef _WIN32
  /* Is s_mix_thread a thread that exists and has not been joined? The Win32
   * branch asks that of the HANDLE itself, which it nulls after closing;
-@@ -195,6 +201,8 @@ static int audio_backend_init(void)
+@@ -195,6 +202,8 @@ static int audio_backend_init(void)
      }
  
      SDL_PauseAudioDevice(s_sdl_audio_dev, 0); /* Start playback */
@@ -927,7 +935,7 @@ index a21adb80..ea57d0cf 100644
      return 0;
  }
  
-@@ -209,8 +217,44 @@ static void audio_backend_shutdown(void)
+@@ -209,8 +218,44 @@ static void audio_backend_shutdown(void)
  static void audio_backend_submit(const float* stereo_samples, u32 num_samples)
  {
      if (s_sdl_audio_dev) {
@@ -974,7 +982,7 @@ index a21adb80..ea57d0cf 100644
      }
  }
  
-@@ -443,7 +487,9 @@ static void audio_mix_one_block(void)
+@@ -443,7 +488,9 @@ static void audio_mix_one_block(void)
  {
      memset(s_mix_buffer, 0, sizeof(s_mix_buffer));
  
@@ -984,7 +992,20 @@ index a21adb80..ea57d0cf 100644
  
      for (int p = 0; p < CELL_AUDIO_PORT_MAX; p++) {
          AudioPortSlot* port = &s_ports[p];
-@@ -478,13 +524,14 @@ static void audio_mix_one_block(void)
+@@ -469,22 +516,25 @@ static void audio_mix_one_block(void)
+ 
+         u32 nch    = (u32)port->param.nChannel;
+         u32 nblock = (u32)port->param.nBlock;
++        /* 0 is an explicit mute. RPCS3 has no ceiling; 16 (+24 dB) only bounds
++         * a garbage INITLEVEL, and !(>= 0) also catches a NaN one. */
+         float level = port->param.level;
+-        if (level <= 0.0f) level = 1.0f;
+-        if (level > 1.0f) level = 1.0f;
++        if (!(level >= 0.0f)) level = 0.0f;
++        if (level > 16.0f) level = 16.0f;
+ 
+         /* Read one block at the current read_index */
+         u32 block_idx = (u32)(port->read_index % nblock);
          u32 block_offset = block_idx * CELL_AUDIO_BLOCK_SAMPLES * nch;
          float* src = port->buffer + block_offset;
  
@@ -1006,7 +1027,7 @@ index a21adb80..ea57d0cf 100644
                  for (b = 0; b < nblock && b < 32; b++) {
                      const float* bp = port->buffer + b * CELL_AUDIO_BLOCK_SAMPLES * nch;
                      int nz = 0;
-@@ -493,8 +540,19 @@ static void audio_mix_one_block(void)
+@@ -493,8 +543,19 @@ static void audio_mix_one_block(void)
                      map[b] = nz ? '#' : '.';
                  }
                  map[b] = 0;
@@ -1028,7 +1049,7 @@ index a21adb80..ea57d0cf 100644
              } } }
  
  #ifdef _WIN32   /* reported by the Windows mix thread's AUDIO_RATE */
-@@ -518,16 +576,20 @@ static void audio_mix_one_block(void)
+@@ -518,16 +579,20 @@ static void audio_mix_one_block(void)
                  left = right = ld_be_f32(&src[s]) * level;
              }
  
@@ -1058,7 +1079,7 @@ index a21adb80..ea57d0cf 100644
              }
  
              s_mix_buffer[s * 2 + 0] += left;
-@@ -549,11 +611,28 @@ static void audio_mix_one_block(void)
+@@ -549,11 +614,28 @@ static void audio_mix_one_block(void)
  
      mutex_unlock(&s_audio_mutex);
  
@@ -1091,7 +1112,7 @@ index a21adb80..ea57d0cf 100644
  }
  
  /* ---------------------------------------------------------------------------
-@@ -683,6 +762,17 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+@@ -683,6 +765,17 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
  static void* audio_mix_thread_func(void* arg)
  {
      (void)arg;
@@ -1109,17 +1130,123 @@ index a21adb80..ea57d0cf 100644
      printf("[cellAudio] Mixing thread started\n");
  
      /* One block per guest audio period on the monotonic clock, the device's
+@@ -873,6 +966,10 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
+ 
+     u64 nch  = vm_read64(param_ea + 0);   /* nChannel */
+     u64 nblk = vm_read64(param_ea + 8);   /* nBlock   */
++    u64 attr = vm_read64(param_ea + 16);  /* attr     */
++    u32 level_bits = vm_read32(param_ea + 24);   /* level, BE float */
++    float level = 1.0f;
++    if (attr & CELL_AUDIO_PORTATTR_INITLEVEL) memcpy(&level, &level_bits, sizeof level);
+     printf("[cellAudio] PortOpen(nChannel=%llu, nBlock=%llu)\n",
+            (unsigned long long)nch, (unsigned long long)nblk);
+ 
+@@ -904,6 +1001,8 @@ s32 cellAudioPortOpen(const CellAudioPortParam* param, u32* portNum)
+     memset(&port->param, 0, sizeof(port->param));
+     port->param.nChannel = nch;
+     port->param.nBlock   = nblk;
++    port->param.attr     = attr;
++    port->param.level    = level;
+     port->read_index  = 0;
+     port->write_index = 0;
+ 
+@@ -1008,6 +1107,41 @@ s32 cellAudioPortStop(u32 portNum)
+     return CELL_OK;
+ }
+ 
++s32 cellAudioSetPortLevel(u32 portNum, float level)
++{
++    printf("[cellAudio] SetPortLevel(port=%u, level=%f)\n", portNum, level);
++
++    if (!s_audio_initialized)
++        return CELL_AUDIO_ERROR_NOT_INIT;
++    if (portNum >= CELL_AUDIO_PORT_MAX)
++        return CELL_AUDIO_ERROR_PARAM;
++    /* RPCS3 logs a negative level as a todo and ignores it; refuse it (and NaN/inf) instead. */
++    if (!isfinite(level) || level < 0.0f)
++        return CELL_AUDIO_ERROR_PARAM;
++
++    mutex_lock(&s_audio_mutex);
++    if (!s_ports[portNum].in_use) {
++        mutex_unlock(&s_audio_mutex);
++        return CELL_AUDIO_ERROR_PORT_NOT_OPEN;
++    }
++    s_ports[portNum].param.level = level;
++    mutex_unlock(&s_audio_mutex);
++    return CELL_OK;
++}
++
++/* The level is a float, which the PPU ABI passes in f1: a plain C prototype
++ * would read it from r4. */
++static void hle_audio_set_port_level(ppu_context* ctx)
++{
++    ctx->gpr[3] = (u64)(s64)cellAudioSetPortLevel((u32)ctx->gpr[3], (float)ctx->fpr[1]);
++}
++
++void audio_register_ctx(void)
++{
++    extern void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
++    ps3_hle_register_ctx(0x56DFE179u, "cellAudioSetPortLevel", hle_audio_set_port_level);
++}
++
+ s32 cellAudioGetPortBlockTag(u32 portNum, u64 blockNo, u64* tag)
+ {
+     uint32_t tag_ea = (uint32_t)(uintptr_t)tag;
+diff --git a/libs/audio/cellAudio.h b/libs/audio/cellAudio.h
+index 696ed357..907f6251 100644
+--- a/libs/audio/cellAudio.h
++++ b/libs/audio/cellAudio.h
+@@ -40,6 +40,9 @@ extern "C" {
+ #define CELL_AUDIO_STATUS_READY             1
+ #define CELL_AUDIO_STATUS_RUN               2
+ 
++/* CellAudioPortParam.attr: take the initial level from param.level (else 1.0) */
++#define CELL_AUDIO_PORTATTR_INITLEVEL       0x0000000000001000ULL
++
+ /* Audio period in microseconds (~5.333ms for 256 samples @ 48kHz) */
+ #define CELL_AUDIO_PERIOD_US                5333
+ 
+@@ -87,6 +90,10 @@ s32 cellAudioPortStart(u32 portNum);
+ /* NID: 0x5B1E2C73 */
+ s32 cellAudioPortStop(u32 portNum);
+ 
++/* NID: 0x56DFE179 (float level arrives in f1: registered by audio_register_ctx) */
++s32 cellAudioSetPortLevel(u32 portNum, float level);
++void audio_register_ctx(void);
++
+ /* NID: 0x04AF134E */
+ s32 cellAudioCreateNotifyEventQueue(u32* id, u64* key);
+ 
 diff --git a/libs/audio/tests/test_audio_ring.c b/libs/audio/tests/test_audio_ring.c
-index b6252c94..bb1a7e1c 100644
+index b6252c94..9309983f 100644
 --- a/libs/audio/tests/test_audio_ring.c
 +++ b/libs/audio/tests/test_audio_ring.c
-@@ -16,6 +16,22 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+@@ -16,6 +16,41 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
  void spu_coh_notify_write(uint32_t a) { (void)a; }
  void spu_lockline_lock(void) {}
  void spu_lockline_unlock(void) {}
 +/* Range API shim: these fixtures intentionally stub out all coherence. */
 +uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
 +void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
++
++static void (*s_set_level)(ppu_context*);
++void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*))
++{
++    (void)name;
++    if (nid == 0x56DFE179u) s_set_level = fn;   /* cellAudioSetPortLevel */
++}
++
++/* cellAudioSetPortLevel as the guest calls it: port in r3, level in f1. */
++static s32 set_level(u32 port, double level)
++{
++    static ppu_context ctx;
++    memset(&ctx, 0, sizeof ctx);
++    ctx.gpr[3] = port;
++    ctx.gpr[4] = 0x3F800000;   /* what a plain C prototype would have read */
++    ctx.fpr[1] = level;
++    s_set_level(&ctx);
++    return (s32)ctx.gpr[3];
++}
 +
 +
 +static void put_be_f32(float* where, float value)
@@ -1136,7 +1263,7 @@ index b6252c94..bb1a7e1c 100644
  
  int main(void)
  {
-@@ -40,6 +56,49 @@ int main(void)
+@@ -40,10 +75,77 @@ int main(void)
          }
          free(port->buffer);
      }
@@ -1155,6 +1282,18 @@ index b6252c94..bb1a7e1c 100644
 +    audio_mix_one_block();
 +    assert(fabsf(s_mix_buffer[0] - 0.25f) < 0.0001f);
 +    assert(fabsf(s_mix_buffer[1] + 0.5f) < 0.0001f);
++    /* The port level scales linearly, and 0 is an explicit mute (#129). */
++    test_port->param.level = 0.5f;
++    put_be_f32(&test_port->buffer[1 * CELL_AUDIO_BLOCK_SAMPLES * 2 + 0], 0.25f);
++    put_be_f32(&test_port->buffer[1 * CELL_AUDIO_BLOCK_SAMPLES * 2 + 1], -0.5f);
++    audio_mix_one_block();
++    assert(fabsf(s_mix_buffer[0] - 0.125f) < 0.0001f);
++    assert(fabsf(s_mix_buffer[1] + 0.25f) < 0.0001f);
++    test_port->param.level = 0.0f;
++    put_be_f32(&test_port->buffer[2 * CELL_AUDIO_BLOCK_SAMPLES * 2 + 0], 0.25f);
++    put_be_f32(&test_port->buffer[2 * CELL_AUDIO_BLOCK_SAMPLES * 2 + 1], -0.5f);
++    audio_mix_one_block();
++    assert(s_mix_buffer[0] == 0.0f && s_mix_buffer[1] == 0.0f);
 +    free(test_port->buffer);
 +
 +    memset(test_port, 0, sizeof(*test_port));
@@ -1180,12 +1319,68 @@ index b6252c94..bb1a7e1c 100644
 +    put_be_f32(&test_port->buffer[0], 1.25f);
 +    put_be_f32(&test_port->buffer[1], -1.1f);
 +    audio_mix_one_block();
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    /* macOS: the final-mix peak limiter (PS3_AUDIO_LIMIT, on by default) holds
++     * the 0.97 ceiling with instant attack and keeps the L/R ratio. */
++    assert(fabsf(s_mix_buffer[0] - 0.97f) < 0.0001f);
++    assert(fabsf(s_mix_buffer[1] + 1.1f * 0.97f / 1.25f) < 0.0001f);
++#else
 +    assert(fabsf(s_mix_buffer[0] - 1.25f) < 0.0001f);
 +    assert(fabsf(s_mix_buffer[1] + 1.1f) < 0.0001f);
++#endif
 +    free(test_port->buffer);
      memset(s_ports, 0, sizeof(s_ports));
++    audio_register_ctx();
++    assert(s_set_level);
++    assert(set_level(0, 1.0) == CELL_AUDIO_ERROR_NOT_INIT);
      s_audio_initialized = 1;
      vm_write64(0x100, 8);
+     vm_write64(0x108, 32);
++    vm_write64(0x110, 0);                 /* attr: no INITLEVEL ... */
++    vm_write32(0x118, 0x3E800000);        /* ... so this 0.25 is ignored */
+     vm_write64(0x60000000, 0x123456789abcdef0ULL);
+     for (unsigned i = 0; i < CELL_AUDIO_PORT_MAX; ++i) {
+         assert(cellAudioPortOpen((void*)0x100, (void*)0x200) == CELL_OK);
+@@ -51,6 +153,7 @@ int main(void)
+         assert(s_ports[i].port_addr >= 0x58000000);
+         assert(s_ports[i].read_idx_addr + 8 <= 0x59000000);
+         if (i) assert(s_ports[i].port_addr > s_ports[i-1].read_idx_addr);
++        assert(s_ports[i].param.level == 1.0f);
+     }
+     assert(vm_read64(0x60000000) == 0x123456789abcdef0ULL);
+     u64 first = s_ports[0].port_addr;
+@@ -70,7 +173,30 @@ int main(void)
+     assert(vm_read64(0x308) == 1000000 + 35 * 256000000ULL / 48000);
+     assert(cellAudioGetPortTimestamp(0, 36, (void*)0x308) == CELL_AUDIO_ERROR_TAG_NOT_FOUND);
+     assert(cellAudioGetPortBlockTag(0, 32, (void*)0x300) == CELL_AUDIO_ERROR_PARAM);
++
++    /* INITLEVEL takes param.level (BE float at +0x18). */
++    assert(cellAudioPortClose(1) == CELL_OK);
++    vm_write64(0x110, CELL_AUDIO_PORTATTR_INITLEVEL);
++    vm_write32(0x118, 0x3F000000);        /* 0.5 */
++    assert(cellAudioPortOpen((void*)0x100, (void*)0x200) == CELL_OK);
++    assert(vm_read32(0x200) == 1 && s_ports[1].param.level == 0.5f);
++
++    /* SetPortLevel: f1 reaches the port, 0.0 mutes the mix, bad input is refused. */
++    assert(set_level(0, 0.75) == CELL_OK && s_ports[0].param.level == 0.75f);
++    assert(set_level(0, 0.0) == CELL_OK && s_ports[0].param.level == 0.0f);
++    s_ports[0].read_index = 0;
++    put_be_f32(&s_ports[0].buffer[0], 0.5f);
++    put_be_f32(&s_ports[0].buffer[1], -0.5f);
++    audio_mix_one_block();
++    assert(s_mix_buffer[0] == 0.0f && s_mix_buffer[1] == 0.0f);
++    assert(set_level(0, -0.5) == CELL_AUDIO_ERROR_PARAM);
++    assert(set_level(0, NAN) == CELL_AUDIO_ERROR_PARAM);
++    assert(set_level(0, INFINITY) == CELL_AUDIO_ERROR_PARAM);
++    assert(s_ports[0].param.level == 0.0f);
++    assert(set_level(CELL_AUDIO_PORT_MAX, 1.0) == CELL_AUDIO_ERROR_PARAM);
++    assert(cellAudioPortClose(2) == CELL_OK);
++    assert(set_level(2, 1.0) == CELL_AUDIO_ERROR_PORT_NOT_OPEN);
+     munmap(vm_base, 0x100000000ULL);
+-    puts("audio ring: 3 sizes, 3 wraps each passed");
++    puts("audio ring: 3 sizes, 3 wraps each passed; port levels passed");
+     return 0;
+ }
 diff --git a/libs/codec/cellVdec.c b/libs/codec/cellVdec.c
 index 7e222c92..fcf1352b 100644
 --- a/libs/codec/cellVdec.c
@@ -1608,6 +1803,124 @@ index c710fbc3..1b445b35 100644
  int np_psnr_enabled(void) { return 0; }
  const char* np_psnr_online_id(void) { return "PS3Player"; }
  s32 cellSysutilQueueGuestCallbackArgs(u32 opd, const u64 args[8]) { (void)opd; (void)args; return 0; }
+diff --git a/libs/font/cellL10n.c b/libs/font/cellL10n.c
+index d1b4b1e5..62125836 100644
+--- a/libs/font/cellL10n.c
++++ b/libs/font/cellL10n.c
+@@ -8,6 +8,8 @@
+  */
+ 
+ #include "cellL10n.h"
++#include "../../runtime/ppu/ppu_memory.h"   /* guest strings: translate + byte-swap */
++#include "../../runtime/ppu/ppu_context.h"  /* guest-ABI handlers below */
+ #include <stdio.h>
+ #include <string.h>
+ 
+@@ -551,3 +553,90 @@ s32 l10n_convert_str(s32 src_code, const void* src, u32* src_len,
+                           (u32)dst_code, dst, out_len, dst_len);
+     return rc;
+ }
++
++/* ---------------------------------------------------------------------------
++ * Guest-ABI handlers (l10n_register_ctx)
++ *
++ * The firmware UCS2toUTF8 / UCS2stoUTF8s / UTF8stoUCS2s take guest pointers
++ * and big-endian u16, which the host-signature functions above cannot serve,
++ * and gen_hle_nids.py only scans cell/sys/sce names. Semantics follow RPCS3's
++ * cellL10n.cpp (decompiled from firmware): the string forms convert exactly
++ * *src_len units (a NUL is converted, not a stop), a NULL dst only measures,
++ * and they return the L10n result codes rather than CELL_L10N_ERROR_*.
++ * -----------------------------------------------------------------------*/
++enum { L10N_CONVERSION_OK = 0, L10N_SRC_ILLEGAL = 1, L10N_DST_EXHAUSTED = 2 };
++
++/* UCS2toUTF8(u16 ucs2, u8* utf8): UTF-8 byte count, 0 for a surrogate. */
++static void hle_ucs2_to_utf8(ppu_context* ctx)
++{
++    u8 tmp[3];
++    const int n = encode_utf8((u16)ctx->gpr[3], tmp, sizeof tmp);
++    for (int i = 0; i < n; i++) vm_write8((u32)ctx->gpr[4] + (u32)i, tmp[i]);
++    ctx->gpr[3] = (u64)n;
++}
++
++/* UCS2stoUTF8s(const u16* src, u32* src_len, u8* dst, u32* dst_len) */
++static void hle_ucs2s_to_utf8s(ppu_context* ctx)
++{
++    const u32 src = (u32)ctx->gpr[3], src_len = (u32)ctx->gpr[4];
++    const u32 dst = (u32)ctx->gpr[5], dst_len = (u32)ctx->gpr[6];
++    const u32 n_src = vm_read32(src_len), dst_max = vm_read32(dst_len);
++    u32 len = 0;
++    for (u32 pos = 0; pos < n_src; pos++) {
++        u8 tmp[3];
++        const int n = encode_utf8(vm_read16(src + 2 * pos), tmp, sizeof tmp);
++        if (n == 0) {
++            vm_write32(src_len, n_src - pos); vm_write32(dst_len, len);
++            ctx->gpr[3] = L10N_SRC_ILLEGAL; return;
++        }
++        if (dst) {
++            if (dst_max < len + (u32)n) {
++                vm_write32(src_len, n_src - pos); vm_write32(dst_len, len);
++                ctx->gpr[3] = L10N_DST_EXHAUSTED; return;
++            }
++            for (int i = 0; i < n; i++) vm_write8(dst + len + (u32)i, tmp[i]);
++        }
++        len += (u32)n;
++    }
++    vm_write32(dst_len, len);
++    ctx->gpr[3] = L10N_CONVERSION_OK;
++}
++
++/* UTF8stoUCS2s(const u8* src, u32* src_len, u16* dst, u32* dst_len) */
++static void hle_utf8s_to_ucs2s(ppu_context* ctx)
++{
++    const u32 src = (u32)ctx->gpr[3], src_len = (u32)ctx->gpr[4];
++    const u32 dst = (u32)ctx->gpr[5], dst_len = (u32)ctx->gpr[6];
++    const u32 n_src = vm_read32(src_len), dst_max = vm_read32(dst_len);
++    u32 len = 0;
++    for (u32 pos = 0; pos < n_src;) {
++        u8 tmp[4];
++        const u32 avail = n_src - pos < 4 ? n_src - pos : 4;
++        for (u32 i = 0; i < avail; i++) tmp[i] = vm_read8(src + pos + i);
++        u32 cp;
++        const int n = decode_utf8(tmp, avail, &cp);
++        if (n == 0 || cp > 0xFFFF) {   /* UCS-2: no 4-byte forms */
++            vm_write32(src_len, n_src - pos); vm_write32(dst_len, len);
++            ctx->gpr[3] = L10N_SRC_ILLEGAL; return;
++        }
++        if (dst) {
++            if (dst_max < len + 1) {
++                vm_write32(src_len, n_src - pos); vm_write32(dst_len, len);
++                ctx->gpr[3] = L10N_DST_EXHAUSTED; return;
++            }
++            vm_write16(dst + 2 * len, (u16)cp);
++        }
++        len++;
++        pos += (u32)n;
++    }
++    vm_write32(dst_len, len);
++    ctx->gpr[3] = L10N_CONVERSION_OK;
++}
++
++void l10n_register_ctx(void)
++{
++    extern void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*));
++    ps3_hle_register_ctx(0xA9A76FB8u, "UCS2toUTF8",   hle_ucs2_to_utf8);
++    ps3_hle_register_ctx(0x2AD091C6u, "UCS2stoUTF8s", hle_ucs2s_to_utf8s);
++    ps3_hle_register_ctx(0xFDBF6AC5u, "UTF8stoUCS2s", hle_utf8s_to_ucs2s);
++}
+diff --git a/libs/font/cellL10n.h b/libs/font/cellL10n.h
+index 7ac5aac6..9895ad90 100644
+--- a/libs/font/cellL10n.h
++++ b/libs/font/cellL10n.h
+@@ -113,6 +113,9 @@ s32 UTF8Len(const u8* utf8);
+ /* Single codepoint length in UTF-16 */
+ s32 UTF16Len(const u16* utf16);
+ 
++/* Guest-ABI UCS2toUTF8 / UCS2stoUTF8s / UTF8stoUCS2s (called from ppu_sysprx_register). */
++void l10n_register_ctx(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/libs/font/tests/test_font_initialize_with_revision.c b/libs/font/tests/test_font_initialize_with_revision.c
 index 9ef5a4e0..255a7595 100644
 --- a/libs/font/tests/test_font_initialize_with_revision.c
@@ -1623,6 +1936,137 @@ index 9ef5a4e0..255a7595 100644
  void spu_coh_notify_write(uint32_t addr) { (void)addr; }
  void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width) { (void)addr; (void)val; (void)width; }
  
+diff --git a/libs/font/tests/test_l10n_guest_abi.c b/libs/font/tests/test_l10n_guest_abi.c
+new file mode 100644
+index 00000000..a9bcb276
+--- /dev/null
++++ b/libs/font/tests/test_l10n_guest_abi.c
+@@ -0,0 +1,125 @@
++/*
++ * test_l10n_guest_abi - UCS2toUTF8, UCS2stoUTF8s and UTF8stoUCS2s through
++ * their context handlers (l10n_register_ctx), on guest memory.
++ *
++ * MotorStorm calls UCS2toUTF8(0x2122, buf) from its sysutil_operation thread
++ * (#134); unregistered it was faked as an error. Semantics follow RPCS3's
++ * firmware-derived cellL10n.cpp: byte count / 0 for a surrogate, the string
++ * forms convert exactly *src_len units, a NULL dst only measures, and the
++ * results are ConversionOK / SRCIllegal / DSTExhausted.
++ *
++ *   cc -std=gnu17 -I include -o test_l10n_guest_abi libs/font/tests/test_l10n_guest_abi.c
++ */
++
++#include "../cellL10n.c"
++
++#include <assert.h>
++
++/* ppu_memory.h hooks the runtime supplies; inert here. */
++uint8_t* vm_base;
++int g_resv_store_active = 0;
++uint32_t g_ww_lo = 0, g_ww_hi = 0;
++void ppu_resv_break_store(uint64_t ea) { (void)ea; }
++int  spu_coh_is_reserved(uint32_t addr) { (void)addr; return 0; }
++void spu_lockline_lock(void) {}
++void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; }
++void spu_coh_notify_write(uint32_t addr) { (void)addr; }
++void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width) { (void)addr; (void)val; (void)width; }
++
++static struct { uint32_t nid; void (*fn)(ppu_context*); } s_reg[8];
++static int s_nreg;
++void ps3_hle_register_ctx(uint32_t nid, const char* name, void (*fn)(ppu_context*))
++{
++    (void)name;
++    s_reg[s_nreg].nid = nid;
++    s_reg[s_nreg++].fn = fn;
++}
++
++static void (*handler(uint32_t nid))(ppu_context*)
++{
++    for (int i = 0; i < s_nreg; i++) if (s_reg[i].nid == nid) return s_reg[i].fn;
++    return NULL;
++}
++
++static uint64_t call(uint32_t nid, uint64_t r3, uint64_t r4, uint64_t r5, uint64_t r6)
++{
++    static ppu_context ctx;
++    memset(&ctx, 0, sizeof ctx);
++    ctx.gpr[3] = r3; ctx.gpr[4] = r4; ctx.gpr[5] = r5; ctx.gpr[6] = r6;
++    handler(nid)(&ctx);
++    return ctx.gpr[3];
++}
++
++enum { NID_C = 0xA9A76FB8u, NID_U2S = 0x2AD091C6u, NID_S2U = 0xFDBF6AC5u };
++enum { SRC = 0x100, SRCLEN = 0x200, DST = 0x300, DSTLEN = 0x400, BACK = 0x500 };
++static uint8_t arena[0x1000];
++
++static void ucs2toutf8(uint16_t c, int n, const char* want)
++{
++    memset(arena + DST, 0xCC, 4);
++    assert(call(NID_C, c, DST, 0, 0) == (uint64_t)n);
++    assert(memcmp(arena + DST, want, (size_t)n) == 0);
++    assert(arena[DST + n] == 0xCC);   /* nothing past the count */
++}
++
++int main(void)
++{
++    vm_base = arena;
++    l10n_register_ctx();
++    assert(s_nreg == 3 && handler(NID_C) && handler(NID_U2S) && handler(NID_S2U));
++
++    ucs2toutf8(0x0041, 1, "A");
++    ucs2toutf8(0x00E9, 2, "\xC3\xA9");
++    ucs2toutf8(0x2122, 3, "\xE2\x84\xA2");   /* the live MotorStorm call */
++    ucs2toutf8(0xFFFF, 3, "\xEF\xBF\xBF");
++    memset(arena + DST, 0xCC, 4);
++    assert(call(NID_C, 0xD800, DST, 0, 0) == 0 && arena[DST] == 0xCC);   /* surrogate */
++
++    /* "Aé™\0" (BE u16) -> UTF-8, the NUL converted as one byte. */
++    const uint16_t s[] = { 0x0041, 0x00E9, 0x2122, 0x0000 };
++    for (int i = 0; i < 4; i++) vm_write16(SRC + 2 * i, s[i]);
++    const char u8[] = "A\xC3\xA9\xE2\x84\xA2";   /* 6 bytes + NUL */
++    vm_write32(SRCLEN, 4); vm_write32(DSTLEN, 0);
++    assert(call(NID_U2S, SRC, SRCLEN, 0, DSTLEN) == L10N_CONVERSION_OK);   /* NULL dst: measure */
++    assert(vm_read32(DSTLEN) == 7);
++    vm_write32(DSTLEN, 16);
++    assert(call(NID_U2S, SRC, SRCLEN, DST, DSTLEN) == L10N_CONVERSION_OK);
++    assert(vm_read32(DSTLEN) == 7 && memcmp(arena + DST, u8, 7) == 0);
++
++    /* ...and back to UCS-2. */
++    vm_write32(SRCLEN, 7); vm_write32(DSTLEN, 16);
++    assert(call(NID_S2U, DST, SRCLEN, BACK, DSTLEN) == L10N_CONVERSION_OK);
++    assert(vm_read32(DSTLEN) == 4);
++    for (int i = 0; i < 4; i++) assert(vm_read16(BACK + 2 * i) == s[i]);
++    vm_write32(SRCLEN, 7); vm_write32(DSTLEN, 0);
++    assert(call(NID_S2U, DST, SRCLEN, 0, DSTLEN) == L10N_CONVERSION_OK && vm_read32(DSTLEN) == 4);
++
++    /* DSTExhausted: room for "A" + 2-byte e-acute, not the 3-byte TM. */
++    vm_write32(SRCLEN, 4); vm_write32(DSTLEN, 4);
++    assert(call(NID_U2S, SRC, SRCLEN, DST, DSTLEN) == L10N_DST_EXHAUSTED);
++    assert(vm_read32(DSTLEN) == 3 && vm_read32(SRCLEN) == 2);   /* written; units left */
++    vm_write32(SRCLEN, 7); vm_write32(DSTLEN, 2);
++    assert(call(NID_S2U, DST, SRCLEN, BACK, DSTLEN) == L10N_DST_EXHAUSTED);
++    assert(vm_read32(DSTLEN) == 2 && vm_read32(SRCLEN) == 4);
++
++    /* SRCIllegal: a lone surrogate, a stray continuation byte, a 4-byte form. */
++    vm_write16(SRC + 2, 0xDC00); vm_write32(SRCLEN, 4); vm_write32(DSTLEN, 16);
++    assert(call(NID_U2S, SRC, SRCLEN, DST, DSTLEN) == L10N_SRC_ILLEGAL);
++    assert(vm_read32(DSTLEN) == 1 && vm_read32(SRCLEN) == 3);
++    memcpy(arena + SRC, "A\x80", 2); vm_write32(SRCLEN, 2); vm_write32(DSTLEN, 16);
++    assert(call(NID_S2U, SRC, SRCLEN, BACK, DSTLEN) == L10N_SRC_ILLEGAL);
++    assert(vm_read32(DSTLEN) == 1 && vm_read32(SRCLEN) == 1);
++    memcpy(arena + SRC, "\xF0\x9F\x98\x80", 4); vm_write32(SRCLEN, 4); vm_write32(DSTLEN, 16);
++    assert(call(NID_S2U, SRC, SRCLEN, BACK, DSTLEN) == L10N_SRC_ILLEGAL);
++    memcpy(arena + SRC, "\xE2\x84", 2); vm_write32(SRCLEN, 2); vm_write32(DSTLEN, 16);   /* truncated */
++    assert(call(NID_S2U, SRC, SRCLEN, BACK, DSTLEN) == L10N_SRC_ILLEGAL);
++
++    /* Empty source. */
++    vm_write32(SRCLEN, 0); vm_write32(DSTLEN, 9);
++    assert(call(NID_U2S, SRC, SRCLEN, DST, DSTLEN) == L10N_CONVERSION_OK && vm_read32(DSTLEN) == 0);
++
++    puts("test_l10n_guest_abi: OK");
++    return 0;
++}
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
 index ab241cfa..77c5a074 100644
 --- a/libs/input/cellPad.c
@@ -28165,7 +28609,7 @@ index df2e6ec4..c965c5fe 100644
  /* The walker's other consumers: no graphics backend, no lifted program. */
  PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 diff --git a/libs/video/tests/test_gcm_spu_put_kick.c b/libs/video/tests/test_gcm_spu_put_kick.c
-index 9fbf695f..fb247fd3 100644
+index 9fbf695f..bff3670e 100644
 --- a/libs/video/tests/test_gcm_spu_put_kick.c
 +++ b/libs/video/tests/test_gcm_spu_put_kick.c
 @@ -12,6 +12,7 @@
@@ -28196,7 +28640,7 @@ index 9fbf695f..fb247fd3 100644
  void rsx_draw_engine_note_flip(u32 buffer_id) { (void)buffer_id; }
  void rsx_draw_engine_guest_read(u32 l, u32 o, u32 p, u32 w, u32 h) { (void)l; (void)o; (void)p; (void)w; (void)h; }
  void rsx_draw_engine_guest_wrote(u32 l, u32 o, u32 p, u32 w, u32 h) { (void)l; (void)o; (void)p; (void)w; (void)h; }
-@@ -94,6 +101,140 @@ static double idle_wait_ms_with(unsigned timeout, void* (*writer)(void*))
+@@ -94,6 +101,144 @@ static double idle_wait_ms_with(unsigned timeout, void* (*writer)(void*))
  }
  static double idle_wait_ms(unsigned timeout) { return idle_wait_ms_with(timeout, spu_writes_put); }
  
@@ -28298,6 +28742,10 @@ index 9fbf695f..fb247fd3 100644
 +    }
 +    for (size_t i = 0; i < 2; ++i)
 +        assert(!pthread_join(writers[i], NULL));
++    const u32 joined = gcm_spu_block_for_put(block_io + 8);
++    check(joined == 0xFFFFFFFFu || joined == block_io || joined == block_io + 4,
++          "after the writers join, the lookup is the sentinel or a valid start");
++    gcm_note_spu_put(GCM_CONTROL_GUEST_ADDR, 4); /* writers may finish before the last reset */
 +    check(gcm_spu_block_for_put(block_io + 8) != 0xFFFFFFFFu,
 +          "concurrent SPU writers, lookup and reset leave a valid recorded block");
 +}
@@ -28337,7 +28785,7 @@ index 9fbf695f..fb247fd3 100644
  int main(void)
  {
      setvbuf(stdout, NULL, _IONBF, 0);
-@@ -133,6 +274,9 @@ int main(void)
+@@ -133,6 +278,9 @@ int main(void)
          if (on) check(took < 200.0, "on: the idle wait ends at the PPU's put store");
          else    check(took >= 390.0, "off: the idle wait runs to its timeout");
      }
@@ -29321,15 +29769,20 @@ index 00000000..9b7373fe
 +} }
 diff --git a/libs/video/tests/test_metal_depth_bias.m b/libs/video/tests/test_metal_depth_bias.m
 new file mode 100644
-index 00000000..d34733d5
+index 00000000..45256473
 --- /dev/null
 +++ b/libs/video/tests/test_metal_depth_bias.m
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,218 @@
 +/* Exercise the recorded backend draw on a real device, including reset. */
 +#include "../rsx_metal_backend.m"
 +#include <assert.h>
 +float cellAvconfExt_display_gamma(void) { return 1; }
 +static id<MTLTexture> test_depth;
++/* Encode the pending records as eng_encode_and_commit_mode does: the encoder
++ * walks s_enc_rec/s_enc_rec_n, not s_eng_rec directly. */
++static void encode_pending(id<MTLCommandBuffer> cb) {
++    s_enc_rec=s_eng_rec;s_enc_rec_n=s_eng_rec_count;eng_encode_records(cb,nil);
++}
 +static void test_rg16_sample_order(void) {
 +    /* Stored halves +0.25, -0.5 must sample as (-0.5,+0.25,-0.5,+0.25).
 +     * Exercise both guest uploads and the production colour-alias view. */
@@ -29343,7 +29796,7 @@ index 00000000..d34733d5
 +        "constexpr sampler s(coord::normalized,filter::nearest);out[0]=t.sample(s,float2(0.5));}";
 +    id<MTLLibrary> lib=[s_dev newLibraryWithSource:code options:nil error:&error];assert(lib);
 +    id<MTLComputePipelineState> pso=[s_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"probe"] error:&error];assert(pso);
-+    id<MTLCommandBuffer> cb=[s_queue commandBuffer];eng_encode_records(cb,nil);
++    id<MTLCommandBuffer> cb=[s_queue commandBuffer];encode_pending(cb);
 +    [cb commit];[cb waitUntilCompleted];assert(!cb.error);s_eng_rec_count=0;
 +    u32 views[2]={0};
 +    for(unsigned override=0;override<2;++override) {
@@ -29391,7 +29844,7 @@ index 00000000..d34733d5
 +    clear->clear_rgba[0]=1;clear->clear_rgba[3]=1;
 +    u32 after=eng_color_rg16_snapshot(NULL,source,w,h);assert(after);
 +    id<MTLBuffer> rb=[s_dev newBufferWithLength:n*4 options:MTLResourceStorageModeShared];assert(rb);
-+    id<MTLCommandBuffer> cb=[s_queue commandBuffer];eng_encode_records(cb,nil);
++    id<MTLCommandBuffer> cb=[s_queue commandBuffer];encode_pending(cb);
 +    id<MTLBlitCommandEncoder> blit=[cb blitCommandEncoder];
 +    [blit copyFromTexture:eng_obj(out) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
 +        sourceSize:MTLSizeMake(w,h,1) toBuffer:rb destinationOffset:0 destinationBytesPerRow:w*4 destinationBytesPerImage:n*4];
@@ -29472,7 +29925,7 @@ index 00000000..d34733d5
 +    r.vp[2]=r.vp[3]=16;r.sc[2]=r.sc[3]=16;
 +    for(unsigned i=0;i<RSX_BE_MAX_TEXTURES;i++)r.samp[i]=-1;
 +    for(unsigned i=0;i<RSX_BE_MAX_VERTEX_TEXTURES;i++)r.vsamp[i]=-1;
-+    eng_encode_draw(enc,&r,nil);[enc endEncoding];
++    EngDrawBindings bound={0};eng_encode_draw(enc,&r,nil,1,&bound);[enc endEncoding];
 +    id<MTLBuffer> out=[s_dev newBufferWithLength:4096 options:MTLResourceStorageModeShared];
 +    id<MTLBlitCommandEncoder> blit=[cb blitCommandEncoder];
 +    [blit copyFromTexture:depth sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(16,16,1) toBuffer:out destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:4096];
@@ -36674,7 +37127,7 @@ index 1ed97f7c..a3219aed 100644
          ok = atomic_compare_exchange_strong_explicit(
              atom, &expected, desired,
 diff --git a/runtime/ppu/ppu_sysprx.cpp b/runtime/ppu/ppu_sysprx.cpp
-index 01ff75c8..fc595a66 100644
+index 01ff75c8..b59d3135 100644
 --- a/runtime/ppu/ppu_sysprx.cpp
 +++ b/runtime/ppu/ppu_sysprx.cpp
 @@ -13,6 +13,7 @@
@@ -36685,6 +37138,26 @@ index 01ff75c8..fc595a66 100644
  #include <stdint.h>
  #include <stdio.h>
  #include <stdlib.h>
+@@ -655,6 +656,8 @@ extern "C" void np_score_register_ctx(void);   /* libs/network/sceNpScore.c */
+ extern "C" void cellSpurs_register_ctx_handlers(void); /* libs/spurs/cellSpurs.c */
+ extern "C" void cellSaveData_register_ctx_handlers(void); /* libs/system/cellSaveData.c */
+ extern "C" void avconf_register_ctx(void);     /* libs/misc/cellAvconfExt.c */
++extern "C" void l10n_register_ctx(void);       /* libs/font/cellL10n.c */
++extern "C" void audio_register_ctx(void);      /* libs/audio/cellAudio.c */
+ static uint32_t g_net_errno_ea = 0;
+ static void hle_net_errno_loc(ppu_context* ctx)
+ {
+@@ -993,6 +996,10 @@ extern "C" void ppu_sysprx_register(void)
+     cellSpurs_register_ctx_handlers();
+     /* cellVideoOutSetGamma's float argument is in f1. */
+     avconf_register_ctx();
++    /* UCS2toUTF8 & co. take guest pointers and BE u16 (gen_hle_nids skips the names). */
++    l10n_register_ctx();
++    /* cellAudioSetPortLevel's float level is in f1. */
++    audio_register_ctx();
+     /* sys_net offline model (NIDs from PSL1GHT libnet exports). Covers every
+      * sys_net NID LBP imports so none fall to the unresolved-NID default. */
+     ps3_hle_register_ctx(0x6005CDE1u, "_sys_net_errno_loc",     hle_net_errno_loc);
 diff --git a/runtime/ppu/tests/test_ppu_dispatch_depth.cpp b/runtime/ppu/tests/test_ppu_dispatch_depth.cpp
 index d2a746b3..3f928a32 100644
 --- a/runtime/ppu/tests/test_ppu_dispatch_depth.cpp
@@ -60224,6 +60697,28 @@ index 69fc7594..2b8984d9 100644
          usable = not report['errors'] and (report['complete'] or args.allow_partial)
          if usable:
              registry_args = type('RegistryArgs', (), dict(out=str(stage / registry.name), title='discovered SPU programs',
+diff --git a/tools/test_font_hle_nids.py b/tools/test_font_hle_nids.py
+index b3f12035..dd19e253 100644
+--- a/tools/test_font_hle_nids.py
++++ b/tools/test_font_hle_nids.py
+@@ -30,6 +30,17 @@ def test_cellfont_registers_it():
+         "libs/font/cellFont.c defines no cellFontInitializeWithRevision: the import is faked as CELL_OK"
+ 
+ 
++def test_l10n_ctx_nids_match_names():
++    """cellL10n's guest-ABI imports are registered by hand (l10n_register_ctx, #134):
++    each hard-coded NID must be the one computed from its name."""
++    import re
++    txt = open(os.path.join(ROOT, "libs/font/cellL10n.c")).read()
++    regs = re.findall(r'ps3_hle_register_ctx\((0x[0-9A-Fa-f]+)u, "(\w+)"', txt)
++    assert sorted(n for _, n in regs) == ["UCS2stoUTF8s", "UCS2toUTF8", "UTF8stoUCS2s"], regs
++    for nid, name in regs:
++        assert gen_hle_nids.compute_nid(name) == int(nid, 16), name
++
++
+ if __name__ == "__main__":
+     for name, fn in list(globals().items()):
+         if name.startswith("test_") and callable(fn):
 diff --git a/tools/test_ftrace_trigger.py b/tools/test_ftrace_trigger.py
 new file mode 100644
 index 00000000..0605037a

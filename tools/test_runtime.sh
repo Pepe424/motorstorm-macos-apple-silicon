@@ -18,7 +18,7 @@ run() {
         echo "PASS $t"; pass=$((pass + 1))
     fi
 }
-for t in test_rsx_draw_engine test_fp_cached_size test_surface_seed test_rsx_prework test_shader_msl test_pad_reports test_player_options_sync test_vdec_stub test_metal_runtime test_sync_stress test_frame_timing test_macos_display_layout; do
+for t in test_rsx_draw_engine test_fp_cached_size test_surface_seed test_rsx_prework test_shader_msl test_pad_reports test_player_options_sync test_vdec_stub test_metal_runtime test_sync_stress test_frame_timing test_macos_display_layout test_audio_ring test_l10n_guest_abi test_metal_bias; do
     run "$t" sh "./$t.sh"
 done
 run test_patch_frame_step_scale python3 ./test_patch_frame_step_scale.py
@@ -28,7 +28,8 @@ run test_native_job_startup python3 ./test_native_job_startup.py
 run test_run_race_env python3 ./test_run_race_env.py
 run test_run_race_hud python3 ./test_run_race_hud.py
 run test_native_copy python3 ./test_native_copy.py
-for t in test_gcm_spu_put_kick test_spu_context_registries test_spu_interpreter_handoff test_ppu_entry_arguments test_trophy_registration test_lwmutex_semantics; do
+run test_ppu_locals python3 ./test_ppu_locals.py
+for t in test_gcm_spu_put_kick test_spu_context_registries test_spu_interpreter_handoff test_ppu_entry_arguments test_trophy_registration test_lwmutex_semantics test_font_hle_nids; do
     run "$t" python3 "../vendor/ps3recomp/tools/$t.py"
 done
 if [ "$skip" -eq 0 ]; then
