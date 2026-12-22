@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""run_race.py HUD check: report the race start and reject late starts and WRONG WAY frames (#166)."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'perf'))
+import run_race  # noqa: E402
+
+LIMIT = run_race.MAX_RACE_START_S
+
+
+class VerifyHudTest(unittest.TestCase):
+    def test_on_time_race(self):
+        # Typical bench.sh run: clock 56.6 s at --start-after 140.
+        race_t, start = run_race.verify_hud('00:56.60\nBOOST\nLAP\n1 /15\nPOS\n', 140, LIMIT)
+        self.assertEqual(race_t, 56.6)
+        self.assertAlmostEqual(start, 83.4)
+
+    def test_late_race_with_readable_hud(self):
+        # The #166 run: race clock ~29.95 s at 140 s, i.e. ~27 s late.
+        with self.assertRaisesRegex(RuntimeError, r'Race started 110\.0 s after launch, 24\.0 s past'):
+            run_race.verify_hud('00:29.95\nBOOST\nLAP\nPOS\n', 140, LIMIT)
+        # A looser limit accepts it.
+        self.assertEqual(run_race.verify_hud('00:29.95\nBOOST\nLAP\nPOS\n', 140, 120)[0], 29.95)
+
+    def test_wrong_way(self):
+        # Exact OCR text of the rejected b-cpu-cand-1 frame.
+        label = '29 95:00\nWRONG WAY!\nBOOST\n0 12\nLAP\n15 /15\nPOS\n'
+        with self.assertRaisesRegex(RuntimeError, 'wrong way'):
+            run_race.verify_hud(label, 140, LIMIT)
+        with self.assertRaisesRegex(RuntimeError, r'wrong way \(race clock 56\.6\)'):
+            run_race.verify_hud('00:56.60\nWRONG WAY!\nBOOST\nLAP\nPOS\n', 140, LIMIT)
+
+    def test_no_hud(self):
+        for label in ('', 'LOADING', '00:56.60\n', 'BOOST LAP POS'):
+            with self.subTest(label=label), self.assertRaisesRegex(RuntimeError, 'active racing HUD'):
+                run_race.verify_hud(label, 140, LIMIT)
+
+
+if __name__ == '__main__':
+    unittest.main()

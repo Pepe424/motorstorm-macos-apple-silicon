@@ -30,12 +30,16 @@ def changes(before, after):
     return [line for line in diff if line[:1] in "+-"]
 
 
+RECOMPILED = Path(__file__).resolve().parents[1] / "port" / "recompiled"
+
+
 class BoostWindowPatchTest(unittest.TestCase):
+    @unittest.skipUnless(all((RECOMPILED / f"ppu_recomp_{unit}.cpp").exists() for unit in boost.SITES),
+                         "SKIP: no local lift")
     def test_real_units(self):
-        recompiled = Path(__file__).resolve().parents[1] / "port" / "recompiled"
         for unit in boost.SITES:
             with self.subTest(unit=unit):
-                path = recompiled / f"ppu_recomp_{unit}.cpp"
+                path = RECOMPILED / f"ppu_recomp_{unit}.cpp"
                 self.assertTrue(path.is_file(), f"Missing generated PPU unit: {path}")
                 lifted = path.read_text()
                 for source, spell in ((lifted, lambda t: t),  # and the --all locals build input

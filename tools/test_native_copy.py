@@ -18,7 +18,11 @@ import specialize_ppu_locals as p
 
 def main():
     os.environ.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
-    source = (p.ROOT / 'port/recompiled/ppu_recomp_091.cpp').read_text()
+    lift = p.ROOT / 'port/recompiled/ppu_recomp_091.cpp'
+    if not lift.exists():
+        print(f'SKIP: no local lift ({lift.relative_to(p.ROOT)})')
+        return
+    source = lift.read_text()
     # The build pass must accept the pinned body and reject a changed one.
     assert 'ms_lifted_00D18624' in patcher.patch(source, source)
     try:

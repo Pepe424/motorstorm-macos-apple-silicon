@@ -113,7 +113,9 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 - `tools/perf/bench.sh NAME cpu`: same window, 720p render, extras off: the
   CPU ceiling.
 - `run_race.py`: the underlying runner (Bike + The Grizzly, OCR-verified HUD,
-  `--start-after 140` lands about 40 s into the race; `--sample-out` takes a
+  `--start-after 140` lands at race clock ~56.6 s; the race starts ~83.4 s after
+  launch, `fps.json` records it as `race_start_s`, and a start later than
+  `--max-race-start` (86 s) or a WRONG WAY frame is rejected; `--sample-out` takes a
   `sample(1)` profile; `--extra-env` passes env).
 - Frame trace: `PS3_FTRACE=1:<sec>:<file>` + `PS3_FTRACE_TRIGGER=<file>`
   (write `1` to arm) + `PS3_FTRACE_MIN_US=200` (0 halves FPS). Analyse with
