@@ -36,6 +36,27 @@ def extract_clock(ocr_text):
     return int(m[1]) * 60 + int(m[2]) + int(m[3]) / 100.0
 
 
+# MENU_SCRIPT's last menu press is at 80 s; good runs start the race clock 78-84 s after launch.
+# A later start means a press was eaten, so the timed window covers another part of the track (#166).
+MAX_RACE_START_S = 86.0
+
+
+def verify_hud(label, start_after, max_race_start):
+    """Return (race clock, race start s after launch) or raise why the frame is not the bench scene."""
+    race_t = extract_clock(label)
+    upper = label.upper()
+    if 'WRONG WAY' in upper:
+        raise RuntimeError(f'Car faces the wrong way (race clock {race_t}); late race start? OCR: {label!r}')
+    if race_t is None or not any(w in upper for w in ('BOOST', 'LAP', 'POS')):
+        raise RuntimeError(f'Screenshot does not verify active racing HUD: {label!r}')
+    start = start_after - race_t
+    if start > max_race_start:
+        raise RuntimeError(f'Race started {start:.1f} s after launch, {start - max_race_start:.1f} s past '
+                           f'--max-race-start {max_race_start:g} (clock {race_t:.2f} s at {start_after:g} s): '
+                           'menu script lost sync')
+    return race_t, start
+
+
 def child_env(base, fixed, extra_env):
     """Clean caller env, then the fixed benchmark set, then --extra-env (empty value unsets)."""
     env = {k: v for k, v in base.items() if k not in DROP_KEYS and not k.startswith(DROP_PREFIXES)}
@@ -62,6 +83,8 @@ def main():
     p.add_argument('--binary', type=pathlib.Path, default=None,
                    help='Optional binary override instead of build/game/MotorStormRecomp')
     p.add_argument('--extra-env', action='append', default=[], metavar='KEY=VALUE')
+    p.add_argument('--max-race-start', type=float, default=MAX_RACE_START_S,
+                   help='Reject a race whose clock started later than this many s after launch')
     p.add_argument('--sample-out', type=pathlib.Path, default=None,
                    help='Optional sample output path captured AFTER the timed window')
     p.add_argument('--sample-secs', type=int, default=8)
@@ -130,12 +153,9 @@ def main():
         subprocess.run(['sips', '-s', 'format', 'png', str(frame), '--out', str(png)],
                        check=True, capture_output=True)
         label = subprocess.check_output([str(OCR), str(png)], text=True)
-        race_t = extract_clock(label)
-        upper = label.upper()
-        has_hud = bool(race_t is not None and any(w in upper for w in ('BOOST', 'LAP', 'POS')))
-        print(f'[{out.name}] before.png race_t={race_t} hud={has_hud} ocr={label.strip()!r}', flush=True)
-        if not has_hud:
-            raise RuntimeError(f'Screenshot does not verify active racing HUD: {label!r}')
+        print(f'[{out.name}] before.png ocr={label.strip()!r}', flush=True)
+        race_t, race_start = verify_hud(label, args.start_after, args.max_race_start)
+        print(f'[{out.name}] race_t={race_t} race_start_s={race_start:.2f}', flush=True)
 
         # Lead-in before resetting offset, holding forward throttle (R2 = 0x0200).
         t_lead = time.monotonic()
@@ -178,6 +198,7 @@ def main():
             'res_scale': args.res_scale,
             'start_after_s': args.start_after,
             'before_race_clock_s': race_t,
+            'race_start_s': round(race_start, 2),
             'samples': len(trimmed),
             'guest_fps_mean': round(statistics.mean(guest), 2),
             'guest_fps_min': round(min(guest), 2),
