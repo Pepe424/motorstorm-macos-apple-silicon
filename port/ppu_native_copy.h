@@ -19,12 +19,8 @@ static inline int ms_native_copy_00D18624(ppu_context* ctx)
     if (head >= n) head = n;
     if (n) {
         ps3_gpu_read_sync(src, n);
-        for (uint32_t page = dst >> 12; page <= (dst + n - 1u) >> 12; ++page)
-            if (__builtin_expect(ps3_gpu_dirty_pages[page], 0)) {
-                ps3_gpu_sync_invalidate(dst, n);
-                break;
-            }
-        memcpy(vm_base + dst, vm_base + src, n);
+        /* Same protocol as lifted stores: push lock on PUSH pages, invalidate, copy. */
+        ps3_gpu_spu_store(dst, vm_base + dst, vm_base + src, n);
     }
     ctx->gpr[3] = (uint32_t)(dst + head + ((n - head) & ~15u));
     return 1;

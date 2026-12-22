@@ -14,9 +14,12 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # OCR of the race HUD (Vision framework); built from ocr_frame.swift on first use.
 OCR = ROOT / 'build/ocr_frame'
-if not OCR.exists():
-    OCR.parent.mkdir(exist_ok=True)
-    subprocess.run(['swiftc', '-O', str(ROOT / 'tools/ocr_frame.swift'), '-o', str(OCR)], check=True)
+# Caller settings must not leak into A/B runs: an exported MOTORSTORM_BIN would
+# run that binary for both sides, and RSX_/SPU_/SPURS_/MOTORSTORM_ values would
+# override the launcher defaults. Pass intended settings with --extra-env.
+DROP_PREFIXES = ('RSX_', 'SPURS_', 'SPU_', 'MOTORSTORM_')
+DROP_KEYS = ('PS3_FTRACE', 'PS3_FTRACE_TRIGGER', 'PS3_WORKER_QOS_CRITICAL',
+             'PS3RECOMP_METAL_FRAME_DUMP_EVERY', 'PS3RECOMP_METAL_FRAME_DUMP_PAUSE_DURING_TRACE')
 
 # Menu script selects Bike + The Grizzly.
 MENU_SCRIPT = (
@@ -30,6 +33,21 @@ def extract_clock(ocr_text):
     if not m:
         return None
     return int(m[1]) * 60 + int(m[2]) + int(m[3]) / 100.0
+
+
+def child_env(base, fixed, extra_env):
+    """Clean caller env, then the fixed benchmark set, then --extra-env (empty value unsets)."""
+    env = {k: v for k, v in base.items() if k not in DROP_KEYS and not k.startswith(DROP_PREFIXES)}
+    env.update(fixed)
+    for kv in extra_env:
+        k, sep, v = kv.partition('=')
+        if not sep:
+            raise SystemExit(f'--extra-env requires KEY=VALUE, got {kv}')
+        if v == '':
+            env.pop(k, None)
+        else:
+            env[k] = v
+    return env
 
 
 def main():
@@ -47,6 +65,9 @@ def main():
                    help='Optional sample output path captured AFTER the timed window')
     p.add_argument('--sample-secs', type=int, default=8)
     args = p.parse_args()
+    if not OCR.exists():
+        OCR.parent.mkdir(exist_ok=True)
+        subprocess.run(['swiftc', '-O', str(ROOT / 'tools/ocr_frame.swift'), '-o', str(OCR)], check=True)
 
     out = args.out.resolve()
     if out.exists():
@@ -61,14 +82,7 @@ def main():
     log = out / 'native.log'
     pad.write_text('0x0000 0\n')
 
-    env = dict(os.environ)
-    for key in ('PS3_FTRACE', 'PS3_FTRACE_TRIGGER', 'PS3_WORKER_QOS_CRITICAL',
-                'MOTORSTORM_JOB_EVENT_WAIT', 'MOTORSTORM_JOB_BOOST',
-                'PS3RECOMP_METAL_FRAME_DUMP_EVERY',
-                'PS3RECOMP_METAL_FRAME_DUMP_PAUSE_DURING_TRACE'):
-        env.pop(key, None)
-
-    env.update({
+    env = child_env(os.environ, {
         'MOTORSTORM_LOG': str(log),
         'PAD_FILE': str(pad),
         'PAD_SCRIPT': MENU_SCRIPT,
@@ -77,15 +91,7 @@ def main():
         'PS3RECOMP_METAL_RES_SCALE': str(args.res_scale),
         'PS3RECOMP_METAL_FPS': '1',
         'PS3_MUTE': '1',
-    })
-    for kv in args.extra_env:
-        k, sep, v = kv.partition('=')
-        if not sep:
-            raise SystemExit(f'--extra-env requires KEY=VALUE, got {kv}')
-        if v == '':
-            env.pop(k, None)
-        else:
-            env[k] = v
+    }, args.extra_env)
 
     if args.binary is not None:
         wrapper = out / 'launch.command'

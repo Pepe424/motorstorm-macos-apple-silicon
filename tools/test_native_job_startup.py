@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Check real generated WWS registration with early and late launch settings.
 
+Only MOTORSTORM_NATIVE_JOBS=1 registers; missing, 0 and empty register nothing.
+
 Native job bodies are replaced by counters; the generated image IDs, signatures,
 constructor and idempotency gate run unchanged. No game data enters this test.
 """
@@ -44,10 +46,10 @@ int main(int argc, char **argv) {
         assert(total_bodies == 10 && total_signatures == 10);
     } else {
         assert(total_bodies == 0 && total_signatures == 0);
-        if (!strcmp(argv[1], "disabled")) {
+        if (strcmp(argv[1], "late")) {  /* disabled, zero, empty */
             port_jobmods_register_all(); port_jobmods_register_all();
             assert(total_bodies == 0 && total_signatures == 0);
-            puts("disabled: no modules registered"); return 0;
+            printf("%s: no modules registered\n", argv[1]); return 0;
         }
         /* Reproduce UIKit: constructors ran before bundle settings were read. */
         setenv("MOTORSTORM_NATIVE_JOBS", "1", 1);
@@ -67,7 +69,8 @@ with tempfile.TemporaryDirectory(prefix='motorstorm-native-startup-') as temp:
                     str(path / 'harness.c'), '-o', str(binary)], check=True)
     env = dict(os.environ)
     env.pop('MOTORSTORM_NATIVE_JOBS', None)
-    for mode in ('disabled', 'late', 'early'):
+    values = {'early': '1', 'zero': '0', 'empty': ''}
+    for mode in ('disabled', 'zero', 'empty', 'late', 'early'):
         subprocess.run([str(binary), mode],
-                       env=env if mode != 'early' else dict(env, MOTORSTORM_NATIVE_JOBS='1'),
+                       env=dict(env, MOTORSTORM_NATIVE_JOBS=values[mode]) if mode in values else env,
                        check=True, timeout=10)
