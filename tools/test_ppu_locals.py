@@ -122,6 +122,19 @@ def main():
             subprocess.run([*common, *map(str, sources), str(p.ROOT / f'port/tests/test_ppu_locals_{name}.cpp'),
                             '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
+    # The lifter's PPU_MM_SNAP stays the first line, ahead of the locals (#161).
+    out = p.rewrite(p.MM_SNAP + SYNTHETIC, '00001000').splitlines()
+    assert out[0] == p.MM_SNAP.rstrip('\n') and out.count(out[0]) == 1, out[:3]
+    assert any(l.startswith('    uint64_t r3 = ctx->gpr[3]') for l in out[1:]), out[:4]
+    assert 'ctx->gpr[4] +=' not in '\n'.join(out), 'registers not converted'
+    unit = p.ROOT / 'port/recompiled/ppu_recomp_075.cpp'
+    if unit.exists():
+        _, report = p.generate_all(unit.read_text())
+        total = report['converted'] + report['kept']
+        assert report['converted'] > p.MIN_CONVERTED * total, report
+        print(f"PASS unit 075 --all: {report['converted']}/{total} converted")
+    else:
+        print('SKIP: unit 075 --all conversion (no local lift)')
     # Fail closed when an input changes or an opaque context observer appears.
     try:
         p.rewrite('        observer(ctx);\n        return;\n', '00001000')

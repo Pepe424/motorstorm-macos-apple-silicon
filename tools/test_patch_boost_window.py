@@ -3,10 +3,12 @@
 import difflib
 import hashlib
 from pathlib import Path
+import re
 import unittest
 from unittest.mock import patch as mock_patch
 
 import patch_boost_window as boost
+import specialize_ppu_locals as ppu_locals
 
 STORE = "        motorstorm_boost_window_store((uint32_t)ctx->gpr[{}], {});\n"
 EXPECTED = {
@@ -35,23 +37,25 @@ class BoostWindowPatchTest(unittest.TestCase):
             with self.subTest(unit=unit):
                 path = recompiled / f"ppu_recomp_{unit}.cpp"
                 self.assertTrue(path.is_file(), f"Missing generated PPU unit: {path}")
-                source = path.read_text()
-                patched = boost.patch(source, unit)
-                self.assertEqual(boost.patch(patched, unit), patched)
-                added = [line[2:] for line in changes(source, patched) if line[0] == "+"]
-                removed = [line[2:] for line in changes(source, patched) if line[0] == "-"]
-                self.assertEqual(added, boost.DECLARATIONS.splitlines(True) + EXPECTED[unit])
-                self.assertEqual(removed, boost.DEBIT.splitlines(True) if unit == "042" else [])
-                self.assertLess(patched.index(boost.DECLARATIONS), patched.index("motorstorm_boost_window_store(("))
-                # Every explicit guest store to +0x450 in the patched functions is followed by a reset,
-                # except the debit store that publishes the timed count.
-                for address in boost.SITES[unit]:
-                    lines = boost.find_function(patched, address)[0].splitlines()
-                    for i, line in enumerate(lines):
-                        if "+ 0x450, " in line and "vm_write32" in line:
-                            hooked = "motorstorm_boost_window_store" in lines[i + 1]
-                            debit = "motorstorm_boost_window_count" in lines[i - 2]
-                            self.assertNotEqual(hooked, debit)
+                lifted = path.read_text()
+                for source, spell in ((lifted, lambda t: t),  # and the --all locals build input
+                                      (ppu_locals.generate_all(lifted)[0], lambda t: re.sub(r"ctx->gpr\[(\d+)\]", r"r\1", t))):
+                    patched = boost.patch(source, unit)
+                    self.assertEqual(boost.patch(patched, unit), patched)
+                    added = [line[2:] for line in changes(source, patched) if line[0] == "+"]
+                    removed = [line[2:] for line in changes(source, patched) if line[0] == "-"]
+                    self.assertEqual(added, boost.DECLARATIONS.splitlines(True) + [spell(t) for t in EXPECTED[unit]])
+                    self.assertEqual(removed, spell(boost.DEBIT).splitlines(True) if unit == "042" else [])
+                    self.assertLess(patched.index(boost.DECLARATIONS), patched.index("motorstorm_boost_window_store(("))
+                    # Every explicit guest store to +0x450 in the patched functions is followed by a reset,
+                    # except the debit store that publishes the timed count.
+                    for address in boost.SITES[unit]:
+                        lines = boost.find_function(patched, address)[0].splitlines()
+                        for i, line in enumerate(lines):
+                            if "+ 0x450, " in line and "vm_write32" in line:
+                                hooked = "motorstorm_boost_window_store" in lines[i + 1]
+                                debit = "motorstorm_boost_window_count" in lines[i - 2]
+                                self.assertNotEqual(hooked, debit)
 
     def synthetic(self, body_lines):
         body = "void func_00000001(ppu_context* ctx) {\n" + "".join(body_lines) + "}\n"

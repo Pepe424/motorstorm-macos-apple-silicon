@@ -21,11 +21,12 @@ spec.loader.exec_module(nv)
 
 # Historical main/physics CPU samples. Validate each body independently so
 # unrelated regeneration in these large units does not invalidate the pilot.
+# 2026-12-22: re-audited vs build/macos-stable; only PPU_MM_SNAP and ppu_vperm changed.
 FUNCTIONS = {
-    '075': {'00A2ECAC': 'c8fa05528f39eaf31846665f1b0b75b6bbb72274905f78a189c879b51801fdab',
-            '00A3AD78': '9352c435a2b049529ef37ca6f471a67fe9b1b2c03d0bae36668aeba09fe04880'},
-    '091': {'00D18624': 'caac6f143c9ba2008193448e35717014cfbb7c3d4ffb68a37bf0b528339acc8c'},
-    '092': {'00D4CCC4': '03f7af940b905c7ec5ab876d90a9a683e2d181cfd96d9400ad321e3c570b581e'},
+    '075': {'00A2ECAC': 'be77e7a8c6bdcc9906a74c24e293459e1f1efeb9ace0c6a3dd94822553aac4e7',
+            '00A3AD78': '2a9467946c48e829c7ab5024866670810fc6dce60f0d327ef44687fc56f74072'},
+    '091': {'00D18624': '1bcb7ad7d46e78909020dedd8b793c40d8a734dc483adb7a041a4be323269414'},
+    '092': {'00D4CCC4': '83cdce3daa40a8e3218ab41756ed9b589a1aba3d94bcc8a3fb99f6002e635067'},
 }
 FUNCTION = re.compile(r'^void func_([0-9A-F]{8})\(ppu_context\* ctx\) \{\n(.*?)^\}', re.M | re.S)
 PURE_HELPERS = {
@@ -52,6 +53,7 @@ PURE_HELPERS = {
 STACK_ACCESS = re.compile(r'\bvm_(read|write)(8|16|32|64)\((ctx->gpr\[1\])(?=[ ,)])')
 # TOC-relative (r2) reads load the ELF data segment the GPU never writes.
 TOC_READ = re.compile(r'\bvm_read(8|16|32|64)\((ctx->gpr\[2\] \+ -?0x[0-9A-F]+\))')
+MIN_CONVERTED = 0.95  # every unit converts >= 97% (2026-12-22)
 TRANSFERS = {'DRAIN_TRAMPOLINE', 'ps3_indirect_call', 'ps3_hle_call', 'lv2_syscall'}
 
 
@@ -62,7 +64,15 @@ def body(source, address):
     return found[0][2]
 
 
+MM_SNAP = '    PPU_MM_SNAP\n'
+
+
 def rewrite(original, address, stats=None):
+    # The lifter opens each body with PPU_MM_SNAP (declares _mm, no semicolon);
+    # the upstream parser rejects it, so keep it ahead of the locals instead.
+    snap = original.startswith(MM_SNAP)
+    if snap:
+        original = original[len(MM_SNAP):]
     # The upstream parser knows the lifter's statement grammar, not arbitrary
     # C++. Do not let a new context observer, escaped alias or helper slip by.
     masked = '\n'.join(nv._mask(line) for line in original.splitlines())
@@ -88,7 +98,7 @@ def rewrite(original, address, stats=None):
                            '    ' + regs.decl(), reload, stats=stats, live=False)
     if result is None:
         raise ValueError(f'Unsupported control flow in {address}: {stats}')
-    return '\n'.join(result) + '\n'
+    return (MM_SNAP if snap else '') + '\n'.join(result) + '\n'
 
 
 def generate(source, unit):
@@ -152,6 +162,10 @@ def main():
         parser.error(f'unit {args.unit} has no reviewed functions; use --all')
     output, report = (generate_all(args.input.read_text()) if args.all
                       else generate(args.input.read_text(), args.unit))
+    if args.all and report['converted'] < MIN_CONVERTED * (report['converted'] + report['kept']):
+        # The pass silently converted 0 functions for weeks once (#161).
+        raise SystemExit(f"PPU locals: unit {args.unit}: only {report['converted']} of "
+                         f"{report['converted'] + report['kept']} converted: {report['reasons']}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(output)
     args.output.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')

@@ -12,6 +12,9 @@ uint8_t* vm_base;
 unsigned char ps3_gpu_dirty_pages[1u << 20];
 static unsigned syncs;
 void ps3_gpu_sync_dispatch(uint32_t, uint32_t) { ++syncs; }
+void ps3_gpu_sync_invalidate(uint32_t, uint32_t) { ++syncs; }
+void ps3_gpu_push_lock(void) { ++syncs; }
+void ps3_gpu_push_unlock(void) { ++syncs; }
 }
 static uint64_t rng=0x123456789;
 static uint64_t next() { rng^=rng<<13; rng^=rng>>7; return rng^=rng<<17; }
