@@ -18,7 +18,7 @@ run() {
         echo "PASS $t"; pass=$((pass + 1))
     fi
 }
-for t in test_rsx_draw_engine test_fp_cached_size test_surface_seed test_rsx_prework test_shader_msl test_pad_reports test_player_options_sync test_vdec_stub test_metal_runtime test_sync_stress test_frame_timing test_macos_display_layout test_audio_ring test_lwmutex_contention test_l10n_guest_abi test_metal_bias; do
+for t in test_rsx_draw_engine test_fp_cached_size test_surface_seed test_rsx_prework test_shader_msl test_pad_reports test_player_options_sync test_vdec_stub test_metal_runtime test_sync_stress test_frame_timing test_macos_display_layout test_audio_ring test_lwmutex_contention test_audio_output test_l10n_guest_abi test_metal_bias; do
     run "$t" sh "./$t.sh"
 done
 run test_patch_frame_step_scale python3 ./test_patch_frame_step_scale.py

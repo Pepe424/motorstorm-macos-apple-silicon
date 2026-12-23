@@ -10,6 +10,8 @@ void ppu_resv_break_store(uint64_t ea) { (void)ea; }
 int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
+uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
+void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
 void spu_coh_notify_write(uint32_t a) { (void)a; }
 void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
 void ps3_hle_register_ctx(uint32_t n, const char* s, void (*f)(ppu_context*))
@@ -20,18 +22,27 @@ int main(void)
     static uint8_t memory[1024];
     vm_base = memory;
     memset(memory, 0xcd, sizeof(memory));
+    const u32 max_ch = max_audio_channels();
+    /* The run script covers both the macOS stereo default and PS3_AUDIO_CHANNELS=8. */
+    const char* env = getenv("PS3_AUDIO_CHANNELS");
+    assert(env ? max_ch == (u32)atoi(env) : max_ch == 2);
+    const unsigned expected_modes = max_ch == 8 ? 3 : max_ch == 6 ? 2 : 1;
     assert(cellAudioOutGetDeviceInfo(0, 0, (void*)128) == 0);
-    assert(memory[128] == 0 && memory[129] == 3 && memory[130] == 1);
+    assert(memory[128] == 0 && memory[129] == expected_modes && memory[130] == 1);
     const uint8_t channels[] = {2, 6, 8};
     const uint32_t layouts[] = {1, 0x10000, 0x40000000};
     for (unsigned i = 0; i < 3; ++i) {
+        if (i >= expected_modes) {
+            assert(cellAudioOutGetSoundAvailability2(0, 0, 4, channels[i], 0) == 0);
+            continue;
+        }
         unsigned ea = 128 + 8 + i * 8;
         assert(memory[ea] == 0 && memory[ea+1] == channels[i]);
         assert(memory[ea+2] == 4 && vm_read32(ea+4) == layouts[i]);
         assert(cellAudioOutGetSoundAvailability2(0, 0, 4, channels[i], 0) == channels[i]);
     }
     assert(memory[127] == 0xcd && memory[128+136] == 0xcd);
-    assert(cellAudioOutGetSoundAvailability(0, 0, 4, 0) == 8);
+    assert(cellAudioOutGetSoundAvailability(0, 0, 4, 0) == (s32)max_ch);
     assert(cellAudioOutGetSoundAvailability(0, 0, 1, 0) == 0);
     assert(cellAudioOutGetSoundAvailability(0, 1, 4, 0) == 0);
     assert(cellAudioOutGetState(0, 0, (void*)512) == 0);
@@ -49,5 +60,6 @@ int main(void)
     memory[768] = 3;
     assert(cellAudioOutConfigure(0, (void*)768, NULL, 0) != 0);
     assert(cellAudioOutGetState(0, 0, (void*)512) == 0 && memory[525] == 8);
-    puts("Audio output: guest layout, modes, 48 kHz and configure/readback passed.");
+    printf("Audio output (max %u ch, %u modes): guest layout, modes, 48 kHz and configure/readback passed.\n",
+           max_ch, expected_modes);
 }
