@@ -7552,6 +7552,167 @@ index 0a0c8540..466542c6 100644
  }
  
  static int sq_push_begin(uint32_t* x0, uint32_t* x4, uint32_t depth, uint32_t* pos)
+diff --git a/libs/system/cellSysutil.c b/libs/system/cellSysutil.c
+index d4348d3d..cf68ed16 100644
+--- a/libs/system/cellSysutil.c
++++ b/libs/system/cellSysutil.c
+@@ -11,8 +11,14 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <stdint.h>
++#include "sysutil_username.h"
+ #ifdef __APPLE__
+-#include <CoreFoundation/CoreFoundation.h>   /* the host UI language */
++#include <CoreFoundation/CoreFoundation.h>   /* the host UI language, the saved player name */
++#include <TargetConditionals.h>
++#endif
++#ifndef _WIN32
++#include <pwd.h>        /* the login name when a Finder launch leaves $USER unset */
++#include <unistd.h>
+ #endif
+ #include <errno.h>
+ #include <sys/stat.h>   /* mkdir -- preparing the /dev_hdd1 cache directory */
+@@ -461,6 +467,41 @@ s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
+     return CELL_OK;
+ }
+ 
++static char s_player_name[64];   /* CELL_SYSUTIL_SYSTEMPARAM_CURRENT_USERNAME_SIZE */
++static pthread_once_t s_player_name_once = PTHREAD_ONCE_INIT;
++
++static void player_name_resolve(void)
++{
++    const char* env = getenv("PS3_USERNAME");
++    const char* from_env = "PS3_USERNAME";
++    if (!env || !*env) { env = getenv("MOTORSTORM_USERNAME"); from_env = "MOTORSTORM_USERNAME"; }
++    char saved[256] = "";
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("UserName"), CFSTR("com.motorstorm.ps3recomp"));
++    if (v) {
++        if (CFGetTypeID(v) != CFStringGetTypeID() ||
++            !CFStringGetCString((CFStringRef)v, saved, sizeof saved, kCFStringEncodingUTF8)) saved[0] = 0;
++        CFRelease(v);
++    }
++#endif
++#ifdef _WIN32
++    const char* os = getenv("USERNAME");
++#else
++    const struct passwd* pw = getpwuid(geteuid());
++    const char* os = (pw && pw->pw_name) ? pw->pw_name : getenv("USER");
++#endif
++    static const char* const src[] = { "environment override", "saved", "OS user", "default" };
++    int i = ps3_resolve_username(env, saved, os, s_player_name, sizeof s_player_name);
++    printf("[cellSysutil] user name \"%s\" (%s%s%s)\n", s_player_name, src[i],
++           i == 0 ? " " : "", i == 0 ? from_env : "");
++}
++
++const char* ps3_player_name(void)
++{
++    pthread_once(&s_player_name_once, player_name_resolve);
++    return s_player_name;
++}
++
+ /* buf_ea is a GUEST address, for the same reason and with the same history as
+  * the Int form above: the body always treated it as one, and only the
+  * declaration said otherwise. */
+@@ -478,9 +519,10 @@ s32 cellSysutilGetSystemParamString(s32 id, u32 buf_ea, u32 bufsize)
+         break;
+     }
+     case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME: {
+-        const char* s = "User";
++        char s[64];   /* CELL_SYSUTIL_SYSTEMPARAM_CURRENT_USERNAME_SIZE */
++        ps3_resolve_username(ps3_player_name(), NULL, NULL, s, bufsize < sizeof s ? bufsize : sizeof s);
+         u32 i;
+-        for (i = 0; s[i] && i < bufsize - 1; i++) vm_write8(buf_ea + i, (uint8_t)s[i]);
++        for (i = 0; s[i]; i++) vm_write8(buf_ea + i, (uint8_t)s[i]);
+         vm_write8(buf_ea + i, 0);
+         break;
+     }
+diff --git a/libs/system/cellUserInfo.c b/libs/system/cellUserInfo.c
+index c5ac35e6..81b8696d 100644
+--- a/libs/system/cellUserInfo.c
++++ b/libs/system/cellUserInfo.c
+@@ -1,10 +1,11 @@
+ /*
+  * ps3recomp - cellUserInfo HLE implementation
+  *
+- * Reports a single default user (ID=00000001, name="User").
++ * Reports a single default user (ID=00000001, named by ps3_player_name()).
+  */
+ 
+ #include "cellUserInfo.h"
++#include "sysutil_username.h"
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdint.h>
+@@ -23,7 +24,6 @@
+ 
+ /* The emulated PS3 has one user */
+ #define EMU_USER_ID     CELL_USERINFO_DEFAULT_USER_ID
+-#define EMU_USER_NAME   "User"
+ #define EMU_HOME_DIR    "/dev_hdd0/home/00000001"
+ 
+ static u32 s_selected_user = EMU_USER_ID;
+@@ -45,7 +45,7 @@ s32 cellUserInfoGetStat(u32 id, CellUserInfoUserStat* stat)
+      * overflows the guest's stack buffer (see header comment). */
+     memset(stat, 0, sizeof(CellUserInfoUserStat));
+     stat->id = BE32(EMU_USER_ID);
+-    strncpy(stat->name, EMU_USER_NAME, CELL_USERINFO_USERNAME_SIZE - 1);
++    ps3_resolve_username(ps3_player_name(), NULL, NULL, stat->name, CELL_USERINFO_USERNAME_SIZE);
+ 
+     return CELL_OK;
+ }
+diff --git a/libs/system/sysutil_username.h b/libs/system/sysutil_username.h
+new file mode 100644
+index 00000000..cfe732d5
+--- /dev/null
++++ b/libs/system/sysutil_username.h
+@@ -0,0 +1,46 @@
++/*
++ * ps3recomp - the player name the console reports (CURRENT_USERNAME, cellUserInfo).
++ */
++#ifndef PS3RECOMP_SYSUTIL_USERNAME_H
++#define PS3RECOMP_SYSUTIL_USERNAME_H
++
++#include <stddef.h>
++#include <string.h>
++
++/* Copies s into out (n bytes, NUL-terminated) with ASCII whitespace trimmed and cut to n-1 bytes on a
++ * UTF-8 boundary. Returns 0 (out untouched) when s is NULL, blank or holds a control byte. */
++static inline int ps3_username_take(const char* s, char* out, size_t n)
++{
++    if (!s || n == 0) return 0;
++    size_t len = strlen(s);
++    while (len && (*s == ' ' || (*s >= '\t' && *s <= '\r'))) { s++; len--; }
++    while (len && (s[len - 1] == ' ' || (s[len - 1] >= '\t' && s[len - 1] <= '\r'))) len--;
++    if (!len) return 0;
++    for (size_t i = 0; i < len; i++)
++        if ((unsigned char)s[i] < 0x20 || s[i] == 0x7F) return 0;
++    if (len > n - 1) {
++        len = n - 1;
++        while (len && ((unsigned char)s[len] & 0xC0) == 0x80) len--;   /* s[len] continues a code point */
++        while (len && s[len - 1] == ' ') len--;
++        if (!len) return 0;
++    }
++    memcpy(out, s, len);
++    out[len] = 0;
++    return 1;
++}
++
++/* The first usable of env, saved, os; else "User". Returns the winner: 0 env, 1 saved, 2 os, 3 default. */
++static inline int ps3_resolve_username(const char* env, const char* saved, const char* os, char* out, size_t n)
++{
++    const char* c[3] = { env, saved, os };
++    for (int i = 0; i < 3; i++)
++        if (ps3_username_take(c[i], out, n)) return i;
++    if (!ps3_username_take("User", out, n) && n) out[0] = 0;
++    return 3;
++}
++
++/* The resolved player name (cellSysutil.c, resolved once): $PS3_USERNAME, else $MOTORSTORM_USERNAME, else the
++ * saved `defaults write com.motorstorm.ps3recomp UserName`, else the macOS login name, else "User". */
++const char* ps3_player_name(void);
++
++#endif
 diff --git a/libs/system/tests/test_dialog_abort.c b/libs/system/tests/test_dialog_abort.c
 index 75d488e4..f4eac909 100644
 --- a/libs/system/tests/test_dialog_abort.c
@@ -7702,6 +7863,195 @@ index f4e2a737..0347aa3f 100644
  ps3_guest_caller_fn g_ps3_guest_caller;
  
  static struct { uint32_t nid; void (*fn)(ppu_context*); } s_reg[16];
+diff --git a/libs/system/tests/test_sysutil_username.c b/libs/system/tests/test_sysutil_username.c
+new file mode 100644
+index 00000000..07a143fa
+--- /dev/null
++++ b/libs/system/tests/test_sysutil_username.c
+@@ -0,0 +1,183 @@
++/* macOS: clang -std=gnu17 -I include libs/system/tests/test_sysutil_username.c libs/system/cellSysutil.c
++ * -Wl,-dead_strip -pthread -framework CoreFoundation -o /tmp/test_sysutil_username && /tmp/test_sysutil_username */
++#include "../cellSysutil.h"
++#include "../sysutil_username.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include <string.h>
++#include <pwd.h>
++#include <unistd.h>
++#include <sys/wait.h>
++#ifdef __APPLE__
++#include <CoreFoundation/CoreFoundation.h>
++#endif
++
++uint8_t* vm_base;
++uint32_t ppu_vm_size;
++int g_resv_store_active;
++uint32_t g_ww_lo, g_ww_hi;
++void ppu_resv_break_store(uint64_t ea) { (void)ea; }
++void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
++int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
++void spu_coh_notify_write(uint32_t a) { (void)a; }
++void spu_lockline_lock(void) {}
++void spu_lockline_unlock(void) {}
++void np_psnr_pump(void) {}
++void ps3_np_eula_tick(void) {}
++void cellMsgDialog_tick(void) {}
++void vm_write32(uint64_t a, uint32_t v) { for (int i = 0; i < 4; i++) vm_base[a + i] = (uint8_t)(v >> (24 - 8 * i)); }
++void vm_write8(uint64_t a, uint8_t v) { vm_base[a] = v; }
++
++static unsigned failures, checks;
++#define CHECK(expr) do { checks++; if (!(expr)) { \
++    fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #expr); failures++; \
++} } while (0)
++
++static int resolved(const char* env, const char* saved, const char* os, size_t n, const char* want, int src)
++{
++    char out[128];
++    memset(out, 'X', sizeof out);
++    int got = ps3_resolve_username(env, saved, os, out, n);
++    if (got != src || strcmp(out, want) != 0) {
++        fprintf(stderr, "  resolve -> \"%s\" src %d, want \"%s\" src %d\n", out, got, want, src);
++        return 0;
++    }
++    return 1;
++}
++
++/* A string with no code point split: every lead byte has all its continuation bytes. */
++static int utf8_whole(const char* s)
++{
++    for (size_t i = 0; s[i];) {
++        unsigned char c = (unsigned char)s[i];
++        size_t k = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 0;
++        if (!k) return 0;
++        for (size_t j = 1; j < k; j++) if (((unsigned char)s[i + j] & 0xC0) != 0x80) return 0;
++        i += k;
++    }
++    return 1;
++}
++
++/* The guest string at 0x200 after cellSysutilGetSystemParamString(CURRENT_USERNAME, 0x200, bufsize). */
++static const char* guest_name(u32 bufsize)
++{
++    memset(vm_base + 0x200, 0xAA, 0x100);
++    CHECK(cellSysutilGetSystemParamString(CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME, 0x200, bufsize) == CELL_OK);
++    CHECK(memchr(vm_base + 0x200, 0, bufsize) != NULL);   /* NUL inside the buffer */
++    CHECK(vm_base[0x200 + bufsize] == 0xAA);              /* nothing past it */
++    return (const char*)vm_base + 0x200;
++}
++
++/* Runs fn in a child so ps3_player_name() resolves afresh under this environment. */
++static void in_child(const char* ps3, const char* ms, void (*fn)(void))
++{
++    fflush(NULL);
++    pid_t pid = fork();
++    if (pid == 0) {
++        if (ps3) setenv("PS3_USERNAME", ps3, 1); else unsetenv("PS3_USERNAME");
++        if (ms) setenv("MOTORSTORM_USERNAME", ms, 1); else unsetenv("MOTORSTORM_USERNAME");
++        failures = 0;
++        fn();
++        fflush(NULL);
++        _exit(failures ? 1 : 0);
++    }
++    int st = 0;
++    checks++;
++    if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
++        fprintf(stderr, "FAIL child (PS3_USERNAME=%s MOTORSTORM_USERNAME=%s)\n", ps3 ? ps3 : "-", ms ? ms : "-");
++        failures++;
++    }
++}
++
++static void env_ps3(void)
++{
++    CHECK(strcmp(guest_name(0x40), "Tester") == 0);
++    CHECK(strcmp(ps3_player_name(), "Tester") == 0);
++}
++static void env_motorstorm(void) { CHECK(strcmp(guest_name(0x40), "Driver") == 0); }
++static void env_long(void)
++{
++    const char* s = guest_name(0x40);
++    CHECK(strlen(s) == 63);
++    CHECK(strspn(s, "N") == 63);
++}
++static void env_utf8_small_buffer(void)
++{
++    CHECK(strcmp(guest_name(4), "J\xC3\xB6") == 0);   /* "Jö" + NUL: the next two-byte char does not fit */
++    CHECK(strcmp(guest_name(0x40), "J\xC3\xB6\xC3\xB6rg") == 0);
++}
++/* No override: the saved defaults value if one exists, else the login name. */
++static void os_fallback(void)
++{
++    char want[256] = "";
++#ifdef __APPLE__
++    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("UserName"), CFSTR("com.motorstorm.ps3recomp"));
++    if (v) {
++        if (CFGetTypeID(v) == CFStringGetTypeID()) CFStringGetCString((CFStringRef)v, want, sizeof want, kCFStringEncodingUTF8);
++        CFRelease(v);
++    }
++#endif
++    if (!want[0]) {
++        const struct passwd* pw = getpwuid(geteuid());
++        CHECK(pw && pw->pw_name && pw->pw_name[0]);
++        if (pw && pw->pw_name) snprintf(want, sizeof want, "%s", pw->pw_name);
++    }
++    want[63] = 0;
++    CHECK(strcmp(guest_name(0x40), want) == 0);
++    CHECK(strcmp(ps3_player_name(), want) == 0);
++}
++
++int main(void)
++{
++    vm_base = calloc(1, 65536);
++    if (!vm_base) return 2;
++
++    /* precedence: env > saved > os > "User" */
++    CHECK(resolved("Env", "Saved", "os", 64, "Env", 0));
++    CHECK(resolved(NULL, "Saved", "os", 64, "Saved", 1));
++    CHECK(resolved(NULL, NULL, "os", 64, "os", 2));
++    CHECK(resolved(NULL, NULL, NULL, 64, "User", 3));
++    /* empty and whitespace-only fall through; surrounding whitespace is trimmed */
++    CHECK(resolved("", " \t\n", "os", 64, "os", 2));
++    CHECK(resolved("  Pepa Drozd \n", NULL, "os", 64, "Pepa Drozd", 0));
++    CHECK(resolved("", "", "", 64, "User", 3));
++    /* control bytes reject the candidate */
++    CHECK(resolved("Bad\x01Name", "Sav\x7F", "ok", 64, "ok", 2));
++    CHECK(resolved("a\tb", NULL, NULL, 64, "User", 3));
++    /* 70 ASCII bytes -> 63 + NUL */
++    char longname[71];
++    memset(longname, 'N', 70); longname[70] = 0;
++    char want63[64];
++    memset(want63, 'N', 63); want63[63] = 0;
++    CHECK(resolved(longname, NULL, NULL, 64, want63, 0));
++    /* multibyte UTF-8 never split: 30 x "é" (60 bytes) + "€" (3 bytes) + "€" = 66 bytes */
++    char u[128] = "";
++    for (int i = 0; i < 30; i++) strcat(u, "\xC3\xA9");
++    strcat(u, "\xE2\x82\xAC\xE2\x82\xAC");
++    char out[64];
++    CHECK(ps3_resolve_username(u, NULL, NULL, out, 64) == 0);
++    CHECK(strlen(out) == 63 && utf8_whole(out));            /* 60 + one whole "€" */
++    CHECK(ps3_resolve_username(u, NULL, NULL, out, 62) == 0);
++    CHECK(strlen(out) == 60 && utf8_whole(out));            /* "€" does not fit in 61 bytes: dropped whole */
++    CHECK(resolved("\xF0\x9F\x8F\x81", "x", NULL, 4, "x", 1)); /* a lone 4-byte emoji in 3 bytes: nothing left */
++    for (size_t n = 1; n <= 64; n++) {
++        CHECK(ps3_resolve_username(u, NULL, NULL, out, n) <= 3);
++        CHECK(strlen(out) < n && utf8_whole(out));
++    }
++    CHECK(resolved("Name", NULL, NULL, 1, "", 3));          /* one-byte buffer: just the NUL */
++    CHECK(resolved("   Ab  cd", NULL, NULL, 5, "Ab", 0));   /* a cut that lands on a space trims it */
++
++    /* the guest API, resolved once per process */
++    in_child("Tester", "Driver", env_ps3);
++    in_child(NULL, "Driver", env_motorstorm);
++    in_child("", "Driver", env_motorstorm);                 /* empty PS3_USERNAME = unset */
++    in_child(longname, NULL, env_long);
++    in_child("J\xC3\xB6\xC3\xB6rg", NULL, env_utf8_small_buffer);
++    in_child(NULL, NULL, os_fallback);
++
++    printf("%u checks, %u failed\n", checks, failures);   /* no "SKIP" token: test_runtime.sh greps for it */
++    if (failures) return 1;
++    puts("PASS: player name precedence, trimming, control bytes, UTF-8 truncation, guest API");
++    return 0;
++}
 diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
 index 4929d89c..24dbecd2 100644
 --- a/libs/video/cellGcmSys.c

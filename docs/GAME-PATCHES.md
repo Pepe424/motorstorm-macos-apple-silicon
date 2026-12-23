@@ -36,6 +36,15 @@ back) and logs one line per change.
 | Detail Distance | `MOTORSTORM_DETAIL_DISTANCE` | Original (1x) | restart |
 | Motion Blur | `PS3_MOTION_BLUR`, `MOTORSTORM_MOTION_BLUR` | 100% | live |
 | Field of View | `PS3_FOV`, `MOTORSTORM_FOV` | 63° (Default) | live |
+| Player name | `PS3_USERNAME`, `MOTORSTORM_USERNAME` | macOS user name | restart |
+
+The player name (`cellSysutilGetSystemParamString` `CURRENT_USERNAME`, also
+`cellUserInfoGetStat`) is resolved once in `vendor/ps3recomp` (`ps3_player_name()`):
+the environment, then the saved value from
+`defaults write com.motorstorm.ps3recomp UserName "<name>"`, then the macOS login
+name, then `User`. Whitespace is trimmed, a name with control bytes is ignored, and
+the name is cut to 63 bytes without splitting a UTF-8 character. The log shows
+`[cellSysutil] user name "<name>" (environment override PS3_USERNAME|saved|OS user|default)`.
 
 ## Field of View
 
