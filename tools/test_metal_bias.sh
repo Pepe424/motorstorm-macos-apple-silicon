@@ -1,11 +1,9 @@
 #!/bin/sh
+# Depth slope bias through the Metal backend, built in the runtime CMake: the
+# backend's encode path reaches the shader translator (#36 B twin tap).
 set -eu
 cd "$(dirname "$0")/.."
-test_dir=$(mktemp -d)
-trap 'rm -rf "$test_dir"' EXIT
-clang -fobjc-arc -Ivendor/ps3recomp/include -Ivendor/ps3recomp/libs/video \
-  vendor/ps3recomp/libs/video/tests/test_metal_depth_bias.m \
-  vendor/ps3recomp/libs/video/rsx_texture_layout.c \
-  vendor/ps3recomp/libs/video/rsx_vertex_packed.c -Wl,-dead_strip \
-  -framework Metal -framework Cocoa -framework QuartzCore -o "$test_dir/test"
-"$test_dir/test"
+b=build/test-shader-msl
+cmake -S vendor/ps3recomp -B "$b" -G Ninja -DPS3RECOMP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug >/dev/null
+cmake --build "$b" --target test_metal_depth_bias >/dev/null
+"$b/test_metal_depth_bias"

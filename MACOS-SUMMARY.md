@@ -260,7 +260,8 @@ the env var overrides the saved value. "Off" switches exist for A/B tests.
 Tests: `sh tools/test_macos_display_layout.sh` (settings resolver),
 `sh tools/test_metal_depth_ms_resolve.sh` (in-place MSAA resolves, GPU),
 `python3 tools/test_native_copy.py`, `python3 tools/test_ppu_vperm.py`.
-`tools/test_metal_bias.sh` does not compile (stale, see TODO 2.10 note).
+`sh tools/test_metal_runtime.sh` (GPU; MSAA twins #180 and the twin tap #36 B run under
+Metal validation in assert mode). Backend-including GPU tests build in the runtime CMake.
 
 
 ## Known facts worth not rediscovering

@@ -1,11 +1,9 @@
 #!/bin/sh
+# B8 seed on the GPU, through the Metal backend. Built in the runtime CMake:
+# the backend's encode path reaches the shader translator (#36 B twin tap).
 set -eu
 cd "$(dirname "$0")/.."
-test_dir=$(mktemp -d)
-trap 'rm -rf "$test_dir"' EXIT
-clang -fobjc-arc -Ivendor/ps3recomp/include -Ivendor/ps3recomp/libs/video \
-  vendor/ps3recomp/libs/video/tests/test_metal_b8_seed.m \
-  vendor/ps3recomp/libs/video/rsx_texture_layout.c \
-  vendor/ps3recomp/libs/video/rsx_vertex_packed.c -Wl,-dead_strip \
-  -framework Metal -framework Cocoa -framework QuartzCore -o "$test_dir/test"
-"$test_dir/test"
+b=build/test-shader-msl
+cmake -S vendor/ps3recomp -B "$b" -G Ninja -DPS3RECOMP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug >/dev/null
+cmake --build "$b" --target test_metal_b8_seed >/dev/null
+"$b/test_metal_b8_seed"
