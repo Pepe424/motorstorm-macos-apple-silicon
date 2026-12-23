@@ -99,7 +99,7 @@ def stop_game(child):
         return
     try:
         os.killpg(child.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     try:
         child.wait(timeout=4)
@@ -112,7 +112,7 @@ def stop_game(child):
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             child.wait(timeout=4)
 

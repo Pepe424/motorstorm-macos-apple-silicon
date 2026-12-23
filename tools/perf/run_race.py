@@ -263,19 +263,25 @@ def main():
             sout, _ = samp.communicate(timeout=15)
             print(f'[{out.name}] sample rc={samp.returncode}', flush=True)
     finally:
-        if child.poll() is None:
-            try:
-                os.killpg(child.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                child.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                child.wait(timeout=4)
+        stop_child(child)
+
+
+def stop_child(child, grace=10.0):
+    """SIGTERM the launch's process group, then SIGKILL. An exiting group answers EPERM on macOS (#183)."""
+    if child.poll() is not None:
+        return
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        child.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        child.wait(timeout=10)
 
 
 if __name__ == '__main__':

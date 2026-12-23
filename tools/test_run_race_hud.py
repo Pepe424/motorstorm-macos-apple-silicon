@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """run_race.py HUD check: report the race start and reject late starts and WRONG WAY frames (#166)."""
 from pathlib import Path
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'perf'))
 import run_race  # noqa: E402
@@ -55,6 +57,18 @@ class ExtractClockTest(unittest.TestCase):
         for text in ('0 12', 'O 72', '00:7O.12'):
             with self.subTest(text=text):
                 self.assertIsNone(run_race.extract_clock(text))
+
+
+class StopChildTest(unittest.TestCase):
+    def test_exiting_group_answers_eperm(self):
+        # #183: the game outlives the grace period, then killpg(SIGKILL) on the exiting group raises EPERM.
+        child = mock.Mock(pid=4242)
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired('game', 10), 0]
+        with mock.patch.object(run_race.os, 'killpg', side_effect=PermissionError) as killpg:
+            run_race.stop_child(child)
+        self.assertEqual(child.wait.call_count, 2)
+        self.assertEqual(killpg.call_count, 2)
 
 
 if __name__ == '__main__':
