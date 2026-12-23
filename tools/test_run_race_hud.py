@@ -71,5 +71,15 @@ class StopChildTest(unittest.TestCase):
         self.assertEqual(killpg.call_count, 2)
 
 
+class ClockWaitTest(unittest.TestCase):
+    def test_wait_until_target(self):
+        self.assertAlmostEqual(run_race.clock_wait(36.63, 60), 23.37)
+        self.assertAlmostEqual(run_race.clock_wait(56.7, 60), 3.3)
+
+    def test_clock_past_target(self):
+        with self.assertRaisesRegex(RuntimeError, 'already past --window-at-clock 60'):
+            run_race.clock_wait(61, 60)
+
+
 if __name__ == '__main__':
     unittest.main()

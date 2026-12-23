@@ -43,9 +43,17 @@ def extract_clock(ocr_text):
     return None if seconds > 59 else minutes * 60 + seconds + int(m[3]) / 100.0
 
 
-# MENU_SCRIPT's last menu press is at 80 s; good runs start the race clock 78-84 s after launch.
-# A later start means a press was eaten, so the timed window covers another part of the track (#166).
+# With the repo save, the race clock starts ~3.3 s after MENU_SCRIPT's 80 s press (83.3 s); the
+# 100 s press lands in the race. A later start means a press was eaten, so the timed window covers
+# another part of the track (#166). Saves that reach the countdown later need --max-race-start (#184).
 MAX_RACE_START_S = 86.0
+
+
+def clock_wait(race_t, target):
+    """Seconds from the screenshot until the race clock reads target (#184)."""
+    if race_t > target:
+        raise RuntimeError(f'Race clock {race_t:.2f} s already past --window-at-clock {target:g}')
+    return target - race_t
 
 
 def verify_hud(label, start_after, max_race_start):
@@ -115,6 +123,9 @@ def main():
     p.add_argument('--extra-env', action='append', default=[], metavar='KEY=VALUE')
     p.add_argument('--max-race-start', type=float, default=MAX_RACE_START_S,
                    help='Reject a race whose clock started later than this many s after launch')
+    p.add_argument('--window-at-clock', type=float, default=None,
+                   help='Start the lead-in when the race clock reaches this many s, not right after the '
+                        'HUD check, so the window covers the same race time whatever the start (#184)')
     p.add_argument('--sample-out', type=pathlib.Path, default=None,
                    help='Optional sample output path captured AFTER the timed window')
     p.add_argument('--sample-secs', type=int, default=8)
@@ -138,6 +149,7 @@ def main():
 
     env = child_env(os.environ, {
         'MOTORSTORM_LOG': str(log),
+        'MOTORSTORM_JOB_CHAIN_DIR': str(out),  # used only with MOTORSTORM_JOB_CHAIN=1, once #186 lands
         'PAD_FILE': str(pad),
         'PAD_SCRIPT': MENU_SCRIPT,
         'PS3RECOMP_METAL_FRAME_DUMP': str(frame),
@@ -172,6 +184,7 @@ def main():
                 if data.startswith(b'P6\n'):
                     parts = data.split(b'\n', 3)
                     if len(parts) == 4 and len(parts[3]) == need:
+                        t_shot = time.monotonic()
                         break
             time.sleep(0.1)
         else:
@@ -184,6 +197,11 @@ def main():
         print(f'[{out.name}] before.png ocr={label.strip()!r}', flush=True)
         race_t, race_start = verify_hud(label, args.start_after, args.max_race_start)
         print(f'[{out.name}] race_t={race_t} race_start_s={race_start:.2f}', flush=True)
+        if args.window_at_clock is not None:
+            # The clock runs at wall rate at every frame rate (CLAUDE.md §5).
+            t_open = t_shot + clock_wait(race_t, args.window_at_clock)
+            while child.poll() is None and time.monotonic() < t_open:
+                time.sleep(0.05)
 
         # Lead-in before resetting offset, holding forward throttle (R2 = 0x0200).
         t_lead = time.monotonic()
