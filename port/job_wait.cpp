@@ -20,7 +20,8 @@ struct SpursPolicySight { uint32_t image, pc, wid, lane; };
 __attribute__((weak)) int spurs_policy_sample(SpursPolicySight* out, int cap) {
     (void)out; (void)cap; return 0;
 }
-__attribute__((weak)) const char* motorstorm_job_chain_dir(void) { return nullptr; }
+// Weak so test fixtures can override; the port has no other definition since 643130c.
+__attribute__((weak)) const char* motorstorm_job_chain_dir(void) { return std::getenv("MOTORSTORM_JOB_CHAIN_DIR"); }
 }
 
 extern "C" uint32_t vm_read32(uint64_t);
@@ -197,6 +198,19 @@ extern "C" void motorstorm_job_wait_pause(uint32_t object, uint32_t base,
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     // Sample the original spin path without enabling the optional PPU sleep.
     if (chain && base <= UINT32_MAX - 0x20u) trace_queue(base, target);
+    if (chain && !enabled && base <= UINT32_MAX - 0x20u) {
+        // Spin path (#186): one sample per 100 us per thread, so counts follow spin time.
+        // chain_record globals are unsynchronized, as on the EVENT_WAIT=1 path.
+        static thread_local std::chrono::steady_clock::time_point last;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last >= std::chrono::microseconds(100)) {
+            last = now;
+            if (unsigned behind = chain_behind(base, target)) {
+                SpursPolicySight sight[32];
+                chain_record(behind, sight, spurs_policy_sample(sight, 32), 0);
+            }
+        }
+    }
 #endif
     if (!enabled || base > UINT32_MAX - 0x20u || object > UINT32_MAX - 8u) return;
     const uint64_t trace_start = PS3_FT_ON() ? ps3_ft_now() : 0;

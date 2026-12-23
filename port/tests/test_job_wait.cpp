@@ -5,6 +5,7 @@
 #include <thread>
 #include <cstring>
 #include <cstdio>
+#include <unistd.h>
 
 extern "C" { void (*g_spu_host_line_commit_hook)(uint32_t) = nullptr; }
 static constexpr uint32_t object_ea = 0x20000, first_base = 0x30000;
@@ -78,4 +79,24 @@ int main() {
     motorstorm_job_wait_pause(object_ea, first_base, 5);
     assert(!any_watch());
     puts("PASS: real lifted wait preserves registers, all seven counters, wakeup, fallback and pointer replacement");
+
+    // #186: with EVENT_WAIT=0 the spin path samples the lagging lane into job-chain.txt.
+    enabled = false; chain = true;
+    counters[3].store(4); // counters[0] is the cursor, so this is lane 2.
+    motorstorm_job_wait_pause(object_ea, first_base, 5);
+    const char* tmp = getenv("TMPDIR");
+    char dir[512], path[600], line[256] = {};
+    snprintf(dir, sizeof dir, "%s/motorstorm-job-chain-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    assert(mkdtemp(dir));
+    setenv("MOTORSTORM_JOB_CHAIN_DIR", dir, 1);
+    chain_flush_line();
+    unsetenv("MOTORSTORM_JOB_CHAIN_DIR");
+    snprintf(path, sizeof path, "%s/job-chain.txt", dir);
+    FILE* file = fopen(path, "r");
+    assert(file && fgets(line, sizeof line, file));
+    fclose(file);
+    remove(path);
+    rmdir(dir);
+    assert(!strncmp(line, "CHAIN pauses=1 ", 15) && strstr(line, "lanes=0,0,1,0,0,0"));
+    puts("PASS: spin-path chain sample writes job-chain.txt");
 }
