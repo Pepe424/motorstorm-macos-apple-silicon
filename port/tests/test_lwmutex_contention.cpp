@@ -12,6 +12,7 @@ uint8_t* vm_base;
 volatile long long g_gcm_ref_pub_count = 0;
 unsigned long long ppu_thread_cpu_us(unsigned) { return 0; }
 unsigned ppu_thread_prof_pc(unsigned) { return 0; }
+void ppu_thread_note_block(uint64_t) {}
 uint32_t vm_read32(uint64_t a) {
     return __builtin_bswap32(__atomic_load_n((uint32_t*)(vm_base + (uint32_t)a), __ATOMIC_RELAXED));
 }

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """run_race.py HUD check: report the race start and reject late starts and WRONG WAY frames (#166)."""
 from pathlib import Path
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'perf'))
 import run_race  # noqa: E402
@@ -36,6 +38,47 @@ class VerifyHudTest(unittest.TestCase):
         for label in ('', 'LOADING', '00:56.60\n', 'BOOST LAP POS'):
             with self.subTest(label=label), self.assertRaisesRegex(RuntimeError, 'active racing HUD'):
                 run_race.verify_hud(label, 140, LIMIT)
+
+    def test_ocr_misread_clock(self):
+        # Full OCR label of the discarded opt-tbdr-pr1 b4kt_off1 run (#119).
+        race_t, start = run_race.verify_hud('BOOST\n00:40:48\n0 12\nLAP\n15 15\nPOS\n', 140.0, 110)
+        self.assertEqual(race_t, 40.48)
+        self.assertAlmostEqual(start, 99.52)
+
+
+class ExtractClockTest(unittest.TestCase):
+    def test_misreads(self):
+        for text, want in (('O0:29.89', 29.89), ('00:40:48', 40.48), ('00:56„68', 56.68), ('00:41.38', 41.38)):
+            with self.subTest(text=text):
+                self.assertAlmostEqual(run_race.extract_clock(text), want)
+
+    def test_not_a_clock(self):
+        # LAP counter ('0 /2') read as '0 12' / 'O 72', and seconds past 59.
+        for text in ('0 12', 'O 72', '00:7O.12'):
+            with self.subTest(text=text):
+                self.assertIsNone(run_race.extract_clock(text))
+
+
+class StopChildTest(unittest.TestCase):
+    def test_exiting_group_answers_eperm(self):
+        # #183: the game outlives the grace period, then killpg(SIGKILL) on the exiting group raises EPERM.
+        child = mock.Mock(pid=4242)
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired('game', 10), 0]
+        with mock.patch.object(run_race.os, 'killpg', side_effect=PermissionError) as killpg:
+            run_race.stop_child(child)
+        self.assertEqual(child.wait.call_count, 2)
+        self.assertEqual(killpg.call_count, 2)
+
+
+class ClockWaitTest(unittest.TestCase):
+    def test_wait_until_target(self):
+        self.assertAlmostEqual(run_race.clock_wait(36.63, 60), 23.37)
+        self.assertAlmostEqual(run_race.clock_wait(56.7, 60), 3.3)
+
+    def test_clock_past_target(self):
+        with self.assertRaisesRegex(RuntimeError, 'already past --window-at-clock 60'):
+            run_race.clock_wait(61, 60)
 
 
 if __name__ == '__main__':

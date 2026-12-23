@@ -15,7 +15,7 @@ import time
 
 from PIL import Image, ImageChops, ImageStat
 
-from run_race import child_env, isolate_gamedata
+from run_race import child_env, extract_clock, isolate_gamedata
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OCR = ROOT / 'build/ocr_frame'
@@ -29,8 +29,7 @@ MENU_SCRIPT = (
 def read_clock(path):
     label = subprocess.check_output([str(OCR), str(path)], text=True, timeout=10)
     # Match the clock and HUD checks in run_race.py.
-    m = re.search(r'\b(\d{2}):([0-5]\d)[.,](\d{2})\b', label)
-    clock = int(m[1]) * 60 + int(m[2]) + int(m[3]) / 100.0 if m else None
+    clock = extract_clock(label)
     return clock, clock is not None and any(w in label.upper() for w in ('BOOST', 'LAP', 'POS'))
 
 
@@ -100,7 +99,7 @@ def stop_game(child):
         return
     try:
         os.killpg(child.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         pass
     try:
         child.wait(timeout=4)
@@ -113,7 +112,7 @@ def stop_game(child):
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             child.wait(timeout=4)
 
