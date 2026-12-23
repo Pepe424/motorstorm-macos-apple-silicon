@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""run_race.py and wreck_capture.py must not pass caller RSX_/SPU_/SPURS_/MOTORSTORM_/PAD_
+"""run_race.py and wreck_capture.py must not pass caller RSX_/SPU_/SPURS_/CELL_/MOTORSTORM_/PAD_
 settings to the game (#160, #162) and must never run on the real ./gamedata (#172)."""
 import argparse
 from pathlib import Path
@@ -22,15 +22,24 @@ class RunRaceEnvTest(unittest.TestCase):
             'PS3_FTRACE': 'x', 'PS3_FTRACE_MIN_US': '0', 'PS3_WORKER_QOS_CRITICAL': 'all',
             'PAD_SCRIPT_STOP_FILE': '/tmp/stop', 'PAD_AUTOPRESS': '1',
             'PS3_GAMEDATA_ROOT': '/Users/x/real-saves',
+            'CELL_SYNC_MUTEX_PARK': '0', 'CELL_SYNC_MUTEX_SPIN': '5',
         }
         env = run_race.child_env(caller, {'MOTORSTORM_LOG': '/out/native.log', 'PS3_MUTE': '1'},
                                  ['RSX_ENGINE_VALUE_FILTER=1', 'SPURS_TARGETED_WAKE=1',
-                                  'MOTORSTORM_VBLANK_HZ=240', 'PS3_MUTE=', 'HOME='])
+                                  'MOTORSTORM_VBLANK_HZ=240', 'PS3_MUTE=', 'HOME=',
+                                  'CELL_SYNC_MUTEX_PARK=1'])
         self.assertEqual(env, {
             'PATH': '/usr/bin', 'DEVELOPER_DIR': '/Xcode',
             'MOTORSTORM_LOG': '/out/native.log',
             'RSX_ENGINE_VALUE_FILTER': '1', 'SPURS_TARGETED_WAKE': '1', 'MOTORSTORM_VBLANK_HZ': '240',
+            'CELL_SYNC_MUTEX_PARK': '1',
         })
+
+    def test_config_records_cell_keys(self):
+        env = {'PATH': '/usr/bin', 'CELL_SYNC_MUTEX_PARK': '1', 'CELL_SYNC_MUTEX_SPIN': '20000',
+               'MOTORSTORM_COUNTING_SPIN': '0'}
+        self.assertEqual(run_race.race_config(env), {'CELL_SYNC_MUTEX_PARK': '1', 'CELL_SYNC_MUTEX_SPIN': '20000',
+                               'MOTORSTORM_COUNTING_SPIN': '0'})
 
     def test_bad_extra_env(self):
         for bad in ('NOVALUE', '=1', 'A=\0'):

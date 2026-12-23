@@ -16,10 +16,13 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # OCR of the race HUD (Vision framework); built from ocr_frame.swift on first use.
 OCR = ROOT / 'build/ocr_frame'
 # Caller settings must not leak into A/B runs: an exported MOTORSTORM_BIN would
-# run that binary for both sides, RSX_/SPU_/SPURS_/MOTORSTORM_ values would
+# run that binary for both sides, RSX_/SPU_/SPURS_/CELL_/MOTORSTORM_ values would
 # override the launcher defaults, and PAD_ values (stop file, autopress) would
 # break the menu script. Pass intended settings with --extra-env.
-DROP_PREFIXES = ('RSX_', 'SPURS_', 'SPU_', 'MOTORSTORM_', 'PAD_', 'PS3_FTRACE')
+DROP_PREFIXES = ('RSX_', 'SPURS_', 'SPU_', 'CELL_', 'MOTORSTORM_', 'PAD_', 'PS3_FTRACE')
+# Prefixes recorded in config.json (#188: CELL_SYNC_MUTEX_* must show which arm ran).
+CONFIG_PREFIXES = ('MOTORSTORM_', 'RSX_', 'GCM_', 'PS3_', 'PS3RECOMP_', 'SPU_', 'SPURS_', 'CELL_',
+                   'PAD_', 'MTL_')
 # PS3_GAMEDATA_ROOT is dropped too: only --extra-env may pick the save root (#172).
 DROP_KEYS = ('PS3_WORKER_QOS_CRITICAL', 'PS3_GAMEDATA_ROOT',
              'PS3RECOMP_METAL_FRAME_DUMP_EVERY', 'PS3RECOMP_METAL_FRAME_DUMP_PAUSE_DURING_TRACE')
@@ -72,6 +75,11 @@ def child_env(base, fixed, extra_env):
         else:
             env[k] = v
     return env
+
+
+def race_config(env):
+    """The launch settings recorded in config.json."""
+    return {k: v for k, v in sorted(env.items()) if k.startswith(CONFIG_PREFIXES)}
 
 
 def isolate_gamedata(out, env):
@@ -149,10 +157,7 @@ def main():
     else:
         cmd = ['sh', str(ROOT / 'tools/play-1080p60.command')]
 
-    cfg = {k: v for k, v in sorted(env.items())
-           if k.startswith(('MOTORSTORM_', 'RSX_', 'GCM_', 'PS3_', 'PS3RECOMP_',
-                            'SPU_', 'SPURS_', 'PAD_', 'MTL_'))}
-    (out / 'config.json').write_text(json.dumps(cfg, indent=2) + '\n')
+    (out / 'config.json').write_text(json.dumps(race_config(env), indent=2) + '\n')
 
     need = int(round(1280 * float(args.res_scale))) * int(round(720 * float(args.res_scale))) * 3
     child = subprocess.Popen(cmd, cwd=ROOT, env=env, start_new_session=True)
