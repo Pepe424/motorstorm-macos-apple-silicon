@@ -7553,7 +7553,7 @@ index 0a0c8540..466542c6 100644
  
  static int sq_push_begin(uint32_t* x0, uint32_t* x4, uint32_t depth, uint32_t* pos)
 diff --git a/libs/system/cellSysutil.c b/libs/system/cellSysutil.c
-index d4348d3d..cf68ed16 100644
+index d4348d3d..d30f8afc 100644
 --- a/libs/system/cellSysutil.c
 +++ b/libs/system/cellSysutil.c
 @@ -11,8 +11,14 @@
@@ -7572,13 +7572,11 @@ index d4348d3d..cf68ed16 100644
  #endif
  #include <errno.h>
  #include <sys/stat.h>   /* mkdir -- preparing the /dev_hdd1 cache directory */
-@@ -461,6 +467,41 @@ s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
+@@ -461,6 +467,55 @@ s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
      return CELL_OK;
  }
  
 +static char s_player_name[64];   /* CELL_SYSUTIL_SYSTEMPARAM_CURRENT_USERNAME_SIZE */
-+static pthread_once_t s_player_name_once = PTHREAD_ONCE_INIT;
-+
 +static void player_name_resolve(void)
 +{
 +    const char* env = getenv("PS3_USERNAME");
@@ -7605,22 +7603,39 @@ index d4348d3d..cf68ed16 100644
 +           i == 0 ? " " : "", i == 0 ? from_env : "");
 +}
 +
++#ifdef _WIN32
++static INIT_ONCE s_player_name_once = INIT_ONCE_STATIC_INIT;
++static BOOL CALLBACK player_name_resolve_once(PINIT_ONCE once, PVOID param, PVOID* ctx)
++{
++    (void)once; (void)param; (void)ctx;
++    player_name_resolve();
++    return TRUE;
++}
++#else
++static pthread_once_t s_player_name_once = PTHREAD_ONCE_INIT;
++#endif
++
 +const char* ps3_player_name(void)
 +{
++#ifdef _WIN32
++    InitOnceExecuteOnce(&s_player_name_once, player_name_resolve_once, NULL, NULL);
++#else
 +    pthread_once(&s_player_name_once, player_name_resolve);
++#endif
 +    return s_player_name;
 +}
 +
  /* buf_ea is a GUEST address, for the same reason and with the same history as
   * the Int form above: the body always treated it as one, and only the
   * declaration said otherwise. */
-@@ -478,9 +519,10 @@ s32 cellSysutilGetSystemParamString(s32 id, u32 buf_ea, u32 bufsize)
+@@ -478,9 +533,11 @@ s32 cellSysutilGetSystemParamString(s32 id, u32 buf_ea, u32 bufsize)
          break;
      }
      case CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME: {
 -        const char* s = "User";
 +        char s[64];   /* CELL_SYSUTIL_SYSTEMPARAM_CURRENT_USERNAME_SIZE */
-+        ps3_resolve_username(ps3_player_name(), NULL, NULL, s, bufsize < sizeof s ? bufsize : sizeof s);
++        /* the name is already resolved: a first code point too wide for the buffer gives "", not "User" */
++        if (!ps3_username_take(ps3_player_name(), s, bufsize < sizeof s ? bufsize : sizeof s)) s[0] = 0;
          u32 i;
 -        for (i = 0; s[i] && i < bufsize - 1; i++) vm_write8(buf_ea + i, (uint8_t)s[i]);
 +        for (i = 0; s[i]; i++) vm_write8(buf_ea + i, (uint8_t)s[i]);
@@ -7628,7 +7643,7 @@ index d4348d3d..cf68ed16 100644
          break;
      }
 diff --git a/libs/system/cellUserInfo.c b/libs/system/cellUserInfo.c
-index c5ac35e6..81b8696d 100644
+index c5ac35e6..81d028b0 100644
 --- a/libs/system/cellUserInfo.c
 +++ b/libs/system/cellUserInfo.c
 @@ -1,10 +1,11 @@
@@ -7657,7 +7672,7 @@ index c5ac35e6..81b8696d 100644
      memset(stat, 0, sizeof(CellUserInfoUserStat));
      stat->id = BE32(EMU_USER_ID);
 -    strncpy(stat->name, EMU_USER_NAME, CELL_USERINFO_USERNAME_SIZE - 1);
-+    ps3_resolve_username(ps3_player_name(), NULL, NULL, stat->name, CELL_USERINFO_USERNAME_SIZE);
++    if (!ps3_username_take(ps3_player_name(), stat->name, CELL_USERINFO_USERNAME_SIZE)) stat->name[0] = 0;
  
      return CELL_OK;
  }
@@ -7865,14 +7880,15 @@ index f4e2a737..0347aa3f 100644
  static struct { uint32_t nid; void (*fn)(ppu_context*); } s_reg[16];
 diff --git a/libs/system/tests/test_sysutil_username.c b/libs/system/tests/test_sysutil_username.c
 new file mode 100644
-index 00000000..07a143fa
+index 00000000..b3a4c021
 --- /dev/null
 +++ b/libs/system/tests/test_sysutil_username.c
-@@ -0,0 +1,183 @@
-+/* macOS: clang -std=gnu17 -I include libs/system/tests/test_sysutil_username.c libs/system/cellSysutil.c
+@@ -0,0 +1,223 @@
++/* macOS: clang -std=gnu17 -I include libs/system/tests/test_sysutil_username.c libs/system/cellSysutil.c libs/system/cellUserInfo.c
 + * -Wl,-dead_strip -pthread -framework CoreFoundation -o /tmp/test_sysutil_username && /tmp/test_sysutil_username */
 +#include "../cellSysutil.h"
 +#include "../sysutil_username.h"
++#include "../cellUserInfo.h"
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <stdint.h>
@@ -7881,6 +7897,9 @@ index 00000000..07a143fa
 +#include <unistd.h>
 +#include <sys/wait.h>
 +#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
 +#include <CoreFoundation/CoreFoundation.h>
 +#endif
 +
@@ -7967,6 +7986,39 @@ index 00000000..07a143fa
 +    CHECK(strcmp(ps3_player_name(), "Tester") == 0);
 +}
 +static void env_motorstorm(void) { CHECK(strcmp(guest_name(0x40), "Driver") == 0); }
++/* The guest CellUserInfoUserStat at 0x400 after cellUserInfoGetStat(id). */
++static const CellUserInfoUserStat* guest_stat(u32 id, s32 want_rc)
++{
++    memset(vm_base + 0x400, 0xAA, 0x100);
++    CHECK(cellUserInfoGetStat(id, (CellUserInfoUserStat*)(uintptr_t)0x400) == want_rc);
++    return (const CellUserInfoUserStat*)(vm_base + 0x400);
++}
++static void env_userinfo(void)
++{
++    const CellUserInfoUserStat* st = guest_stat(CELL_USERINFO_DEFAULT_USER_ID, CELL_OK);
++    const uint8_t* id = (const uint8_t*)&st->id;
++    CHECK(id[0] == 0 && id[1] == 0 && id[2] == 0 && id[3] == 1);   /* big-endian 1 */
++    CHECK(strcmp(st->name, "Tester") == 0);
++    CHECK(vm_base[0x400 + sizeof *st] == 0xAA);                     /* only the 68-byte struct */
++    CHECK(cellUserInfoGetStat(CELL_USERINFO_DEFAULT_USER_ID, NULL) == (s32)CELL_USERINFO_ERROR_PARAM);
++    guest_stat(2, (s32)CELL_USERINFO_ERROR_NOUSER);
++}
++static void env_tiny_buffers(void)
++{
++    memset(vm_base + 0x200, 0xAA, 0x10);
++    CHECK(cellSysutilGetSystemParamString(CELL_SYSUTIL_SYSTEMPARAM_ID_CURRENT_USERNAME, 0x200, 0) == (s32)CELL_SYSUTIL_ERROR_VALUE);
++    CHECK(vm_base[0x200] == 0xAA);                       /* bufsize 0 writes nothing */
++    CHECK(strcmp(guest_name(1), "") == 0);
++}
++/* A lone 4-byte emoji: too wide for 2..4 byte buffers gives "", never a cut "User". */
++static void env_emoji(void)
++{
++    CHECK(strcmp(guest_name(1), "") == 0);
++    CHECK(strcmp(guest_name(3), "") == 0);
++    CHECK(strcmp(guest_name(4), "") == 0);
++    CHECK(strcmp(guest_name(5), "\xF0\x9F\x8F\x81") == 0);
++    CHECK(strcmp(guest_stat(CELL_USERINFO_DEFAULT_USER_ID, CELL_OK)->name, "\xF0\x9F\x8F\x81") == 0);
++}
 +static void env_long(void)
 +{
 +    const char* s = guest_name(0x40);
@@ -7982,7 +8034,7 @@ index 00000000..07a143fa
 +static void os_fallback(void)
 +{
 +    char want[256] = "";
-+#ifdef __APPLE__
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
 +    CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("UserName"), CFSTR("com.motorstorm.ps3recomp"));
 +    if (v) {
 +        if (CFGetTypeID(v) == CFStringGetTypeID()) CFStringGetCString((CFStringRef)v, want, sizeof want, kCFStringEncodingUTF8);
@@ -8041,6 +8093,9 @@ index 00000000..07a143fa
 +
 +    /* the guest API, resolved once per process */
 +    in_child("Tester", "Driver", env_ps3);
++    in_child("Tester", NULL, env_userinfo);
++    in_child("Tester", NULL, env_tiny_buffers);
++    in_child("\xF0\x9F\x8F\x81", NULL, env_emoji);
 +    in_child(NULL, "Driver", env_motorstorm);
 +    in_child("", "Driver", env_motorstorm);                 /* empty PS3_USERNAME = unset */
 +    in_child(longname, NULL, env_long);
@@ -8049,7 +8104,7 @@ index 00000000..07a143fa
 +
 +    printf("%u checks, %u failed\n", checks, failures);   /* no "SKIP" token: test_runtime.sh greps for it */
 +    if (failures) return 1;
-+    puts("PASS: player name precedence, trimming, control bytes, UTF-8 truncation, guest API");
++    puts("PASS: player name precedence, trimming, control bytes, UTF-8 truncation, guest API, cellUserInfoGetStat");
 +    return 0;
 +}
 diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c

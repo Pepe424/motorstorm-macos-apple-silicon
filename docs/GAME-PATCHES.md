@@ -44,7 +44,7 @@ the environment, then the saved value from
 `defaults write com.motorstorm.ps3recomp UserName "<name>"`, then the macOS login
 name, then `User`. Whitespace is trimmed, a name with control bytes is ignored, and
 the name is cut to 63 bytes without splitting a UTF-8 character. The log shows
-`[cellSysutil] user name "<name>" (environment override PS3_USERNAME|saved|OS user|default)`.
+`[cellSysutil] user name "<name>" (environment override PS3_USERNAME|environment override MOTORSTORM_USERNAME|saved|OS user|default)`.
 
 ## Field of View
 
