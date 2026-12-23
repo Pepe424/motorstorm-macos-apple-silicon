@@ -37,6 +37,25 @@ class VerifyHudTest(unittest.TestCase):
             with self.subTest(label=label), self.assertRaisesRegex(RuntimeError, 'active racing HUD'):
                 run_race.verify_hud(label, 140, LIMIT)
 
+    def test_ocr_misread_clock(self):
+        # Full OCR label of the discarded opt-tbdr-pr1 b4kt_off1 run (#119).
+        race_t, start = run_race.verify_hud('BOOST\n00:40:48\n0 12\nLAP\n15 15\nPOS\n', 140.0, 110)
+        self.assertEqual(race_t, 40.48)
+        self.assertAlmostEqual(start, 99.52)
+
+
+class ExtractClockTest(unittest.TestCase):
+    def test_misreads(self):
+        for text, want in (('O0:29.89', 29.89), ('00:40:48', 40.48), ('00:56„68', 56.68), ('00:41.38', 41.38)):
+            with self.subTest(text=text):
+                self.assertAlmostEqual(run_race.extract_clock(text), want)
+
+    def test_not_a_clock(self):
+        # LAP counter ('0 /2') read as '0 12' / 'O 72', and seconds past 59.
+        for text in ('0 12', 'O 72', '00:7O.12'):
+            with self.subTest(text=text):
+                self.assertIsNone(run_race.extract_clock(text))
+
 
 if __name__ == '__main__':
     unittest.main()

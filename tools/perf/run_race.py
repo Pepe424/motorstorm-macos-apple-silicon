@@ -35,10 +35,12 @@ MENU_SCRIPT = (
 
 
 def extract_clock(ocr_text):
-    m = re.search(r'\b(\d{2}):([0-5]\d)[.,](\d{2})\b', ocr_text)
+    # OCR confusions seen in race HUD frames (#119): O for 0, ':' or '„' for the decimal point.
+    m = re.search(r'\b([\dOo]{2}):([\dOo]{2})[.,:„](\d{2})\b', ocr_text)
     if not m:
         return None
-    return int(m[1]) * 60 + int(m[2]) + int(m[3]) / 100.0
+    minutes, seconds = (int(g.translate(str.maketrans('Oo', '00'))) for g in (m[1], m[2]))
+    return None if seconds > 59 else minutes * 60 + seconds + int(m[3]) / 100.0
 
 
 # MENU_SCRIPT's last menu press is at 80 s; good runs start the race clock 78-84 s after launch.
