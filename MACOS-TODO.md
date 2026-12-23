@@ -82,12 +82,6 @@ failure reopens or creates a bug.
 - [`#144`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/144) `MOTORSTORM_NATIVE_JOBS=0` still registers WWS SPU overlays (`getenv != NULL` presence check)
 - [`#145`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/145) RPCS3 upright bike wreck reference check on Ticket #01 (follow-up for `#17`)
 - [4.12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/86) Split the RSX render thread into FIFO decode and draw translation/encode threads (paused after M0/M0b/design/M5a + #89–#92 fixes: FIFO parse only 9.8% active, Main PPU 11.04 ms/f + GPU 9.89 ms/f cap headroom; Boundary B & Mode 2 on hold)
-- [`#200`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/200) `test_shadow_compare_metal` binds only sampler 0, so it aborts under Metal validation
-- [`#201`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/201) `test_metal_depth_bounds` / `test_metal_depth_clamp` do not compile (stale draw-engine internals)
-- [`#202`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/202) `tools/test_metal_depth_ms_resolve.sh` does not compile (call signature changed)
-- [`#203`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/203) `test_metal_vertex_snapshot` asserts at line 115 (snapshot slot bookkeeping)
-- [`#204`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/204) `test_metal_poly_offset` crashes with SIGSEGV after pipeline build
-- [`#205`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/205) `test_metal_b8_feedback`: 416 of 8731 checks fail
 
 ## Phase 0: hygiene and baseline (first thing)
 
