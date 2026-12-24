@@ -1,16 +1,21 @@
 """Multi-race run in one process: race, quit, Play again; snapshots each step (B9/B10).
 Usage: multi_race.py OUT_DIR [RACES=3] [RES_SCALE=1.5] [BINARY]. Pause-menu pad codes: start 0x0008,
 down 0x0040, left 0x0080, cross 0x4000. RSX_ENGINE_PASS_DUMP_TRIGGER + TRIG_RACES=3,4 capture passes."""
-import io, os, re, signal, subprocess, sys, time
+import argparse, io, os, re, signal, subprocess, sys, time
 from pathlib import Path
 from PIL import Image
-from run_race import isolate_gamedata
+from run_race import isolate_gamedata, require_no_game
 
 root = Path(__file__).resolve().parents[2]
-out = Path(sys.argv[1]).resolve(); out.mkdir(parents=True, exist_ok=False)
-races = int(sys.argv[2]) if len(sys.argv) > 2 else 3
-scale = sys.argv[3] if len(sys.argv) > 3 else "1.5"
-binary = sys.argv[4] if len(sys.argv) > 4 else str(root / "build/game/MotorStormRecomp")
+ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+ap.add_argument("out", type=Path, help="fresh output directory")
+ap.add_argument("races", type=int, nargs="?", default=3)
+ap.add_argument("scale", nargs="?", default="1.5", help="PS3RECOMP_METAL_RES_SCALE")
+ap.add_argument("binary", nargs="?", default=str(root / "build/game/MotorStormRecomp"))
+args = ap.parse_args()
+out = args.out.resolve(); races, scale, binary = args.races, args.scale, args.binary
+require_no_game()
+out.mkdir(parents=True, exist_ok=False)
 pad = out / "pad.txt"; pad.touch()
 frame = out / "current.ppm"
 env = dict(os.environ, MOTORSTORM_BIN=binary, MOTORSTORM_LOG=str(out / "native.log"), PS3_MUTE="1",
