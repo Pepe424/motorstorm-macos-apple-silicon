@@ -259,6 +259,9 @@ the env var overrides the saved value. "Off" switches exist for A/B tests.
 | `RSX_METAL_MSAA_KEEP=0` | MSAA copies not kept synced (2.1) | on |
 | `RSX_METAL_MSAA_DIRECT=0` | resolves read packed, not MSAA (2.9) | on |
 | `RSX_METAL_DEPTH_DUMMY=0` | no memoryless depth (2.2) | on |
+| `RSX_METAL_DEPTH_PFV=1` | PixelFormatView on every MSAA depth twin, as in #180 (default: only twins with stencil writes, #209) | off |
+| `RSX_METAL_PARTICLE_DEPTH_PFV=1` | PixelFormatView kept on the promoted particle zeta (#215) | off |
+| `RSX_METAL_PARTICLE_MAX_SCALE=1.5\|2\|3` | particle chain scale cap (4K: 1920x1080, 2560x1440 + bilateral, native) | native through 4K |
 | `RSX_METAL_HOIST_SNAPSHOTS=0` | no cube snapshot hoist (2.4) | on |
 | `RSX_METAL_EARLY_ANYWHERE=1` | old early command-buffer cut (2.4) | off |
 | `RSX_METAL_FINE_NOISE=0` | coarse noise tile as before (B4) | on |
