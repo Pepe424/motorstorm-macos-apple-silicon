@@ -6,6 +6,7 @@ set -eu
 CDPATH= cd "$(dirname "$0")/.."
 # BUILD_DIR, PGO_PROFILE, and EXTRA_FLAGS allow PGO/tuning builds.
 build="${BUILD_DIR:-build/game}"
+sdk_default="${PS3RECOMP_DIR:-$PWD/vendor/ps3recomp}"
 # Split EXTRA_CMAKE_ARGS into whitespace-delimited arguments without globbing.
 set -f
 # Resolve RECOMP_DIR and PS3RECOMP_DIR as cmake 4.5 and port/CMakeLists.txt
@@ -93,7 +94,7 @@ print(os.path.abspath(os.path.join("." if typ in (None, "UNINITIALIZED") and val
 sdk = cur["PS3RECOMP_DIR"]  # unset falls back to port/../.., always made absolute from port/
 print(os.path.abspath(os.path.join("port", sdk[1].replace("\\", "/") if sdk else "../..")))' \
     "$build/CMakeCache.txt" "$PWD/tools/macos_runtime_options.cmake" \
-    "-DPS3RECOMP_DIR=$PWD/vendor/ps3recomp" ${EXTRA_CMAKE_ARGS:-})
+    "-DPS3RECOMP_DIR=$sdk_default" ${EXTRA_CMAKE_ARGS:-})
 recomp_dir=${dirs%%
 *}
 ps3recomp_dir=${dirs#*
@@ -130,7 +131,7 @@ fi
 _MOTORSTORM_CHECK_RECOMP_PREAMBLE=1 cmake -S port -B "$build" -G Ninja \
     "-DCMAKE_C_FLAGS=$base_flags" "-DCMAKE_CXX_FLAGS=$base_flags" \
     "-DCMAKE_OBJC_FLAGS=$base_flags" "-DCMAKE_EXE_LINKER_FLAGS=$base_flags" \
-    -DPS3RECOMP_DIR="$PWD/vendor/ps3recomp" -DCMAKE_BUILD_TYPE=Release \
+    -DPS3RECOMP_DIR="$sdk_default" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES=arm64 -DPS3RECOMP_FFMPEG_RUNTIME=ON \
     -DMOTORSTORM_CULL_SCOPE=ON -DMOTORSTORM_NEON_VMX=ON -DMOTORSTORM_FRAME_STEP_HOOK=ON \
     "-DMOTORSTORM_NEON_VMX_UNITS=000;001;002;003;004;005;006;007;008;009;010;011;012;013;014;015;016;017;018;019;020;021;022;023;024;025;026;027;028;029;030;031;032;033;034;035;036;037;038;039;040;041;042;043;044;045;046;047;048;049;050;051;052;053;054;055;056;057;058;059;060;061;062;063;064;065;066;067;068;069;070;071;072;073;074;075;076;077;078;079;080;081;082;083;084;085;086;087;088;089;090;091;092;093;094;095" \

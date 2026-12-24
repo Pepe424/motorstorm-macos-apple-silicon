@@ -17,12 +17,18 @@ export SPURS_TARGETED_WAKE="${SPURS_TARGETED_WAKE:-1}"
 # Ctrl+C in the terminal ends the game at once, even when it hangs: SDL would
 # otherwise turn SIGINT into a quit event the game never reads.
 export SDL_NO_SIGNAL_HANDLERS="${SDL_NO_SIGNAL_HANDLERS:-1}"
-eval "$(python3 - <<'EOF'
+launch_env=$(python3 - <<'EOF'
 import json, os, shlex
 for k, v in json.load(open('port/macos-launch.json')).items():
-    print(f'export {k}={shlex.quote(os.environ.get(k) or v.replace("${ROOT}", os.getcwd()))}')
+    default = v.replace("${ROOT}", os.getcwd())
+    value = os.environ.get(k, default) if k == "MOTORSTORM_NATIVE_JOBS" else os.environ.get(k) or default
+    print(f"export {k}={shlex.quote(value)}")
 EOF
-)"
+) || {
+    echo "error: could not load port/macos-launch.json launch defaults" >&2
+    exit 1
+}
+eval "$launch_env"
 # Internal render resolution: unset lets the persisted View -> Render Resolution
 # menu setting apply (default Full HD 1920x1080 = 1.5x; HD = 1; 4K = 3).
 # Setting PS3RECOMP_METAL_RES_SCALE explicitly overrides the saved preset.
