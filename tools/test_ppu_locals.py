@@ -102,6 +102,9 @@ def main():
     parser.add_argument('--thinlto', action='store_true')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if not (p.ROOT / "port/recompiled").exists():
+        print("SKIP: no local lift (port/recompiled)")
+        return
     os.environ.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
     with tempfile.TemporaryDirectory(prefix='motorstorm-ppu-locals-') as folder:
         work = args.output or Path(folder)

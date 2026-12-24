@@ -25,6 +25,8 @@ run test_patch_frame_step_scale python3 ./test_patch_frame_step_scale.py
 run test_patch_boost_window python3 ./test_patch_boost_window.py -v
 run test_patch_frame_step python3 ./test_patch_frame_step.py -v
 run test_native_job_startup python3 ./test_native_job_startup.py
+run test_run_race_fail_closed python3 ./test_run_race_fail_closed.py
+run test_tooling_hygiene python3 ./test_tooling_hygiene.py
 run test_run_race_env python3 ./test_run_race_env.py
 run test_run_race_hud python3 ./test_run_race_hud.py
 run test_native_copy python3 ./test_native_copy.py
