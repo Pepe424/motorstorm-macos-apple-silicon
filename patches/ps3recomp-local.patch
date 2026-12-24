@@ -77,7 +77,7 @@ index b07ed873..030494d9 100644
        # The other writer: an SPU. Five SPURS kernels share one management line,
        # so a commit that does not break its peers' reservations lets two of them
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f0a6fcb3..1b0a84f6 100644
+index f0a6fcb3..8ac13458 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -223,6 +223,11 @@ if(APPLE)
@@ -130,7 +130,18 @@ index f0a6fcb3..1b0a84f6 100644
      # sync_stress is written directly against the Win32 threading API
      # (WaitForMultipleObjects, joinable HANDLEs, Interlocked*, CRITICAL_SECTION).
      # Off Windows all of that comes from runtime/platform/win32_compat.h, so
-@@ -779,32 +808,57 @@ if(UNIX)
+@@ -593,6 +622,10 @@ if(PS3RECOMP_BUILD_TESTS)
+         "${CMAKE_CURRENT_SOURCE_DIR}/libs/video")
+     add_test(NAME rsx_present_policy COMMAND test_rsx_present_policy)
+ 
++    add_executable(test_rsx_hud_ramp tests/test_rsx_hud_ramp.c)
++    target_include_directories(test_rsx_hud_ramp PRIVATE include libs/video)
++    add_test(NAME rsx_hud_ramp COMMAND test_rsx_hud_ramp)
++
+     add_executable(test_rsx_gpu_wait tests/test_rsx_gpu_wait.c)
+     target_include_directories(test_rsx_gpu_wait PRIVATE
+         "${CMAKE_CURRENT_SOURCE_DIR}/libs/video")
+@@ -779,32 +812,57 @@ if(UNIX)
          )
          target_link_libraries(test_shader_msl PRIVATE ps3recomp_msl_translation)
  
@@ -213,7 +224,7 @@ index f0a6fcb3..1b0a84f6 100644
  
              # The depth-bounds test, which Metal does not have, emulated in
              # the fragment program; the same way.
-@@ -812,11 +866,15 @@ if(UNIX)
+@@ -812,11 +870,15 @@ if(UNIX)
                  libs/video/tests/test_metal_depth_bounds.m
                  libs/video/rsx_shader_msl.cpp
                  libs/video/rsx_dispatch.c
@@ -229,7 +240,7 @@ index f0a6fcb3..1b0a84f6 100644
              )
              set_source_files_properties(
                  "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/tests/test_metal_depth_bounds.m"
-@@ -835,11 +893,15 @@ if(UNIX)
+@@ -835,11 +897,15 @@ if(UNIX)
                  libs/video/tests/test_metal_depth_clamp.m
                  libs/video/rsx_shader_msl.cpp
                  libs/video/rsx_dispatch.c
@@ -245,7 +256,7 @@ index f0a6fcb3..1b0a84f6 100644
              )
              set_source_files_properties(
                  "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/tests/test_metal_depth_clamp.m"
-@@ -860,11 +922,15 @@ if(UNIX)
+@@ -860,11 +926,15 @@ if(UNIX)
                  libs/video/tests/test_metal_point_size.m
                  libs/video/rsx_shader_msl.cpp
                  libs/video/rsx_dispatch.c
@@ -261,7 +272,7 @@ index f0a6fcb3..1b0a84f6 100644
              )
              set_source_files_properties(
                  "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/tests/test_metal_point_size.m"
-@@ -877,6 +943,37 @@ if(UNIX)
+@@ -877,6 +947,37 @@ if(UNIX)
                  ps3recomp_msl_translation
                  "-framework Metal" "-framework QuartzCore" "-framework AppKit")
              target_link_options(test_metal_point_size PRIVATE "-Wl,-dead_strip")
@@ -299,7 +310,7 @@ index f0a6fcb3..1b0a84f6 100644
          endif()
      endif()
  
-@@ -907,12 +1004,15 @@ if(UNIX)
+@@ -907,12 +1008,15 @@ if(UNIX)
                  libs/video/rsx_shader_spirv.cpp
                  libs/video/rsx_draw_engine.c
                  libs/video/rsx_dispatch.c
@@ -9603,7 +9614,7 @@ index c4e4d849..83e878cf 100644
   * 1 = local, 2 = main). Returns the byte offset, *location gets RSX_LOCATION_*. */
  u32 rsx_dsp_fragment_program(const rsx_dispatch* rsx, u32* location);
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index f8a97a62..1c1d8a11 100644
+index f8a97a62..358fb9c9 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -1,3 +1,7 @@
@@ -9614,7 +9625,7 @@ index f8a97a62..1c1d8a11 100644
  /*
   * ps3recomp - platform-neutral RSX draw engine (see rsx_draw_engine.h)
   *
-@@ -10,20 +14,38 @@
+@@ -10,20 +14,39 @@
   * needs: the shader disk cache, movie mode and its compositor, the a010
   * probe, and every YZ_PERF_PROFILE block.
   */
@@ -9622,6 +9633,7 @@ index f8a97a62..1c1d8a11 100644
  #include "rsx_draw_engine.h"
  
  #include "rsx_fp_decompiler.h"
++#include "rsx_hlsl_usage.h"
  #include "rsx_primitives.h"
 -#include "rsx_restart_cuts.h"
 -#include "rsx_tiling.h"
@@ -9656,7 +9668,7 @@ index f8a97a62..1c1d8a11 100644
  
  /* Guest memory and the RSX offset resolvers, declared the way every backend
   * that reads guest data declares them (rsx_vertex_fetch.h). */
-@@ -40,14 +62,13 @@ extern u32 ppu_vm_size;
+@@ -40,14 +63,13 @@ extern u32 ppu_vm_size;
  
  /* ------------------------------------------------------------------------- */
  
@@ -9675,7 +9687,7 @@ index f8a97a62..1c1d8a11 100644
  #define ENG_VERT_STRIDE    (RSX_DSP_NUM_VERTEX_ATTR * 16u)
  #define ENG_INVALID        0xFFFFFFFFu
  /* Guest textures larger than this are a misdecoded register, not an image;
-@@ -61,7 +82,11 @@ extern u32 ppu_vm_size;
+@@ -61,7 +83,11 @@ extern u32 ppu_vm_size;
  /* VPConst: the transform constants, vp_posscale, vp_posoffset, and the Metal
   * translator's vp_pointsize row (rsx_vp_decompiler.h). */
  #define ENG_VP_CB_BYTES    ((RSX_DSP_NUM_CONSTANTS + 3) * 16u)
@@ -9687,7 +9699,7 @@ index f8a97a62..1c1d8a11 100644
  
  #define M_ALPHA_TEST_ENABLE   0x0304
  #define M_ALPHA_FUNC          0x0308
-@@ -69,9 +94,7 @@ extern u32 ppu_vm_size;
+@@ -69,9 +95,7 @@ extern u32 ppu_vm_size;
  #define M_BLEND_ENABLE        0x0310
  #define M_BLEND_SFACTOR       0x0314
  #define M_BLEND_DFACTOR       0x0318
@@ -9697,7 +9709,7 @@ index f8a97a62..1c1d8a11 100644
  #define M_COLOR_MASK          0x0324
  #define M_STENCIL_TEST_ENABLE 0x0328
  #define M_STENCIL_MASK        0x032C
-@@ -91,46 +114,84 @@ extern u32 ppu_vm_size;
+@@ -91,46 +115,84 @@ extern u32 ppu_vm_size;
  #define M_DEPTH_BOUNDS_MAX    0x0388
  #define M_SCISSOR_HORIZONTAL  0x08C0
  #define M_SCISSOR_VERTICAL    0x08C4
@@ -9798,7 +9810,7 @@ index f8a97a62..1c1d8a11 100644
      int cleared;
      int had_write;
      int snapshot_valid;
-@@ -138,52 +199,57 @@ typedef struct {
+@@ -138,52 +200,57 @@ typedef struct {
      int guest_dirty;       /* written since guest memory last got a copy     */
      u32 zfmt, pitch;       /* SURFACE_FORMAT depth field and zeta pitch then */
      u32 used_w, used_h;    /* the clip that write went through              */
@@ -9881,7 +9893,7 @@ index f8a97a62..1c1d8a11 100644
  
  typedef struct {
      u32 location, offset, pitch, width, height;
-@@ -197,8 +263,6 @@ static struct {
+@@ -197,8 +264,6 @@ static struct {
      u32 width, height;
  
      rsx_dispatch rsx;
@@ -9890,7 +9902,7 @@ index f8a97a62..1c1d8a11 100644
  
      eng_surface surfaces[ENG_MAX_SURFACES];
      u32 n_surfaces;
-@@ -208,76 +272,130 @@ static struct {
+@@ -208,76 +273,130 @@ static struct {
      u32 n_textures;
      eng_pipeline pipelines[ENG_MAX_PIPELINES];
      u32 n_pipelines;
@@ -10065,7 +10077,7 @@ index f8a97a62..1c1d8a11 100644
  
  /* ---- guest memory -------------------------------------------------------- */
  
-@@ -318,7 +436,7 @@ static const rsx_tiled_mem s_eng_mem = { eng_tiled_ptr, NULL, NULL };
+@@ -318,7 +437,7 @@ static const rsx_tiled_mem s_eng_mem = { eng_tiled_ptr, NULL, NULL };
  static int eng_tiled(u32 location, u32 offset, u32 len)
  {
      rsx_tile t;
@@ -10074,7 +10086,7 @@ index f8a97a62..1c1d8a11 100644
  }
  
  static u8* s_detiled;
-@@ -329,21 +447,21 @@ static u32 s_detiled_cap;
+@@ -329,21 +448,21 @@ static u32 s_detiled_cap;
   * until the next call. */
  static const u8* eng_guest_linear(u32 location, u32 offset, u32 len)
  {
@@ -10103,7 +10115,7 @@ index f8a97a62..1c1d8a11 100644
  #define ENG_ARENA_CHUNK (1u << 20)
  typedef struct eng_arena_chunk {
      struct eng_arena_chunk* next;
-@@ -376,24 +494,16 @@ static void eng_arena_reset(void)
+@@ -376,24 +495,16 @@ static void eng_arena_reset(void)
      for (eng_arena_chunk* c = s_arena; c; c = c->next) c->used = 0;
  }
  
@@ -10137,7 +10149,7 @@ index f8a97a62..1c1d8a11 100644
  }
  
  static u64 eng_fnv1a(const void* data, u32 n, u64 hash)
-@@ -403,45 +513,8 @@ static u64 eng_fnv1a(const void* data, u32 n, u64 hash)
+@@ -403,45 +514,8 @@ static u64 eng_fnv1a(const void* data, u32 n, u64 hash)
      return hash;
  }
  
@@ -10183,7 +10195,7 @@ index f8a97a62..1c1d8a11 100644
  void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,
                                           rsx_be_render_state* rs)
  {
-@@ -485,17 +558,6 @@ void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,
+@@ -485,17 +559,6 @@ void rsx_draw_engine_decode_render_state(const rsx_dispatch* rsx,
      rs->bs_zfail     = rsx_dsp_reg(rsx, M_BACK_STENCIL_OP_ZFAIL);
      rs->bs_zpass     = rsx_dsp_reg(rsx, M_BACK_STENCIL_OP_ZPASS);
      rs->depth_bounds_test = rsx_dsp_reg(rsx, M_DEPTH_BOUNDS_ENABLE) & 1;
@@ -10201,7 +10213,7 @@ index f8a97a62..1c1d8a11 100644
  }
  
  u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
-@@ -538,163 +600,10 @@ u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
+@@ -538,163 +601,10 @@ u64 rsx_draw_engine_hash_render_state(const rsx_be_render_state* rs, u64 hash)
      ENG_HASH_FIELD(bs_zfail);
      ENG_HASH_FIELD(bs_zpass);
      ENG_HASH_FIELD(depth_bounds_test);
@@ -10365,7 +10377,7 @@ index f8a97a62..1c1d8a11 100644
  /* ---- surfaces ------------------------------------------------------------ */
  
  static rsx_be_format eng_surface_format(u32 color_format)
-@@ -712,7 +621,9 @@ static rsx_be_format eng_surface_format(u32 color_format)
+@@ -712,7 +622,9 @@ static rsx_be_format eng_surface_format(u32 color_format)
   * to. Returns the staging pointer, or NULL when the bytes are unreadable or
   * the format is not one the decoder handles. */
  static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
@@ -10376,7 +10388,7 @@ index f8a97a62..1c1d8a11 100644
  {
      *out_row_bytes = 0;
      if (fmt != RSX_BE_FMT_R8G8B8A8) return NULL;
-@@ -725,8 +636,51 @@ static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
+@@ -725,8 +637,51 @@ static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
       * table says the page is really mapped. */
      if (location != RSX_LOCATION_MAIN ||
          (!s_guest_reader && !cellGcmResolveIO(offset))) return NULL;
@@ -10429,7 +10441,7 @@ index f8a97a62..1c1d8a11 100644
      rsx_texture_layout(0x85u | 0x20u, w, h, &tl);
      if (!tl.face_bytes || !tl.dst_row_bytes) return NULL;
      const u8* src = eng_guest_linear(location, offset, tl.face_bytes);
-@@ -744,33 +698,85 @@ static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
+@@ -744,33 +699,85 @@ static const void* eng_surface_seed(u32 location, u32 offset, u32 w, u32 h,
      return g.tex_staging;
  }
  
@@ -10526,7 +10538,7 @@ index f8a97a62..1c1d8a11 100644
  /* PS3RECOMP_RSX_TARGET_CHURN=1 (diagnostic, off by default; read at engine
   * init): count colour and depth target creations per guest address,
   * aggregated by transition (kind, location, offset, old format and size ->
-@@ -860,6 +866,80 @@ static void eng_churn_note(u32 kind, u32 location, u32 offset, u32 ofmt, u32 ow,
+@@ -860,6 +867,80 @@ static void eng_churn_note(u32 kind, u32 location, u32 offset, u32 ofmt, u32 ow,
      /* Table full: the totals above still count it. */
  }
  
@@ -10607,7 +10619,7 @@ index f8a97a62..1c1d8a11 100644
  /* The colour target for this (location, offset), created or reallocated when
   * the size or format moved. Returns a slot index, or ENG_INVALID.
   * rsx_live_draw.c's surface_get (2605-2690).
-@@ -871,12 +951,12 @@ static void eng_churn_note(u32 kind, u32 location, u32 offset, u32 ofmt, u32 ow,
+@@ -871,12 +952,12 @@ static void eng_churn_note(u32 kind, u32 location, u32 offset, u32 ofmt, u32 ow,
   * 1280x720 out for its SPU anti-aliasing; recreating the target at 640x360
   * lost the scene and left that quarter of the frame black.
   *
@@ -10625,7 +10637,7 @@ index f8a97a62..1c1d8a11 100644
  {
      if (!want_w) want_w = g.width;
      if (!want_h) want_h = g.height;
-@@ -900,33 +980,66 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
+@@ -900,33 +981,66 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
       * decoded a guest pointer as clip dimensions. */
      if (want_w > ENG_MAX_SURFACE_DIM || want_h > ENG_MAX_SURFACE_DIM) {
          static u32 logs = 0;
@@ -10705,7 +10717,7 @@ index f8a97a62..1c1d8a11 100644
      if (s_churn_on) {
          const int same = slot < g.n_surfaces && s->handle &&
                           s->location == location && s->offset == offset;
-@@ -934,42 +1047,98 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
+@@ -934,42 +1048,98 @@ static u32 eng_surface_get(u32 location, u32 offset, u32 want_w, u32 want_h,
                         same ? s->w : 0, same ? s->h : 0, (u32)want_fmt, want_w, want_h,
                         slot < g.n_surfaces && s->handle != 0);
      }
@@ -10817,7 +10829,7 @@ index f8a97a62..1c1d8a11 100644
      slots[0] = first;
      u32 n = 1;
  
-@@ -978,15 +1147,17 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
+@@ -978,15 +1148,17 @@ static u32 eng_current_target_set(u32 slots[RSX_BE_MAX_COLOR_TARGETS])
          CELL_GCM_SURFACE_TARGET_MRT3
      };
      for (u32 i = 0; i < 3; i++) {
@@ -10840,7 +10852,7 @@ index f8a97a62..1c1d8a11 100644
          /* A set naming one buffer twice would attach the same target twice,
           * which no host API allows. */
          int seen = 0;
-@@ -1011,6 +1182,13 @@ static u32 eng_transfer_bpp(rsx_be_format fmt)
+@@ -1011,6 +1183,13 @@ static u32 eng_transfer_bpp(rsx_be_format fmt)
      }
  }
  
@@ -10854,7 +10866,7 @@ index f8a97a62..1c1d8a11 100644
  /* The surface holding guest bytes [offset, offset + pitch * h), with the byte
   * position of `offset` inside its row (*xb) and its row (*y). Only a surface
   * laid out with the transfer's own pitch qualifies: another pitch puts the
-@@ -1025,7 +1203,7 @@ static u32 eng_surface_at(u32 location, u32 offset, u32 pitch, u32* xb, u32* y)
+@@ -1025,7 +1204,7 @@ static u32 eng_surface_at(u32 location, u32 offset, u32 pitch, u32* xb, u32* y)
      for (u32 i = 0; i < g.n_surfaces; i++) {
          const eng_surface* s = &g.surfaces[i];
          if (!s->handle || s->location != location || offset < s->offset) continue;
@@ -10863,7 +10875,7 @@ index f8a97a62..1c1d8a11 100644
          if (!bpp || s->pitch != pitch) continue;
          const u32 d = offset - s->offset;
          if (d / pitch >= s->h || d % pitch >= s->w * bpp) continue;
-@@ -1034,6 +1212,7 @@ static u32 eng_surface_at(u32 location, u32 offset, u32 pitch, u32* xb, u32* y)
+@@ -1034,6 +1213,7 @@ static u32 eng_surface_at(u32 location, u32 offset, u32 pitch, u32* xb, u32* y)
          *xb = d % pitch;
          *y = d / pitch;
      }
@@ -10871,7 +10883,7 @@ index f8a97a62..1c1d8a11 100644
      return best;
  }
  
-@@ -1093,61 +1272,218 @@ static void eng_row_convert(u8* dst, const u8* src, u32 w, int rgba, int to_gues
+@@ -1093,61 +1273,218 @@ static void eng_row_convert(u8* dst, const u8* src, u32 w, int rgba, int to_gues
      }
  }
  
@@ -11127,7 +11139,7 @@ index f8a97a62..1c1d8a11 100644
          if (eng_coherence_log())
              fprintf(stderr, "[rsx engine] guest_wrote %u:0x%08X %ux%u: no A8R8G8B8 surface\n",
                      location, offset, w, h);
-@@ -1170,13 +1506,19 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
+@@ -1170,13 +1507,19 @@ void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32
                          " %u non-zero pixels\n", location, offset, w, h, s->offset, x, y,
                  eng_nonzero_pixels(rows, w * h, 4u));
      g.be->color_target_write(g.be->user, s->handle, x, y, w, h, rows, w * 4u);
@@ -11149,7 +11161,7 @@ index f8a97a62..1c1d8a11 100644
  }
  
  /* ---- per-zeta depth ------------------------------------------------------ */
-@@ -1184,15 +1526,7 @@ static u32 eng_current_surface(void)
+@@ -1184,15 +1527,7 @@ static u32 eng_current_surface(void)
  /* One depth target per guest zeta address. Sharing a single resource across a
   * title's shadow, scene and post passes cross-contaminates later depth tests;
   * upstream's ef3271b records that as "the black player-character mass". */
@@ -11166,7 +11178,7 @@ index f8a97a62..1c1d8a11 100644
  {
      /* The attachment must cover the whole canvas: an early pass declaring a
       * smaller clip than the live viewport otherwise gets a target the host
-@@ -1206,32 +1540,40 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
+@@ -1206,32 +1541,40 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
      for (u32 i = 0; i < g.n_zdepths; i++) {
          eng_zdepth* z = &g.zdepths[i];
          if (z->location == location && z->offset == offset) {
@@ -11216,7 +11228,7 @@ index f8a97a62..1c1d8a11 100644
  
      eng_zdepth* z = &g.zdepths[slot];
      if (s_churn_on) {
-@@ -1241,14 +1583,9 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
+@@ -1241,14 +1584,9 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
                         same ? z->w : 0, same ? z->h : 0, 0u, want_w, want_h,
                         slot < g.n_zdepths && z->handle != 0);
      }
@@ -11233,7 +11245,7 @@ index f8a97a62..1c1d8a11 100644
      z->w = want_w; z->h = want_h;
      z->handle = handle;
      z->snapshot = 0;
-@@ -1258,100 +1595,37 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
+@@ -1258,100 +1596,37 @@ static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
      z->depth_serial = 0;
      z->guest_dirty = 0;
      z->last_use = g.frames;
@@ -11352,7 +11364,7 @@ index f8a97a62..1c1d8a11 100644
  /* ---- textures ------------------------------------------------------------ */
  
  static rsx_be_format eng_texfmt(rsx_texfmt f)
-@@ -1412,38 +1686,12 @@ static void eng_deswizzle_3d_slice(u8* dst, const u8* src, u32 w, u32 h, u32 d,
+@@ -1412,38 +1687,12 @@ static void eng_deswizzle_3d_slice(u8* dst, const u8* src, u32 w, u32 h, u32 d,
                     src + (size_t)rsx_swizzle_offset_3d(x, y, z, lw, lh, ld) * bpp, bpp);
  }
  
@@ -11397,7 +11409,7 @@ index f8a97a62..1c1d8a11 100644
      u32 i = 0;
      for (; i + 8 <= span; i += 8) {
          u64 word;
-@@ -1451,34 +1699,50 @@ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
+@@ -1451,34 +1700,50 @@ static u64 eng_texture_content_hash(u32 location, u32 offset, u32 span,
          hash ^= word;
          hash *= 1099511628211ull;
      }
@@ -11463,7 +11475,7 @@ index f8a97a62..1c1d8a11 100644
      *readable = 1;
      return hash;
  }
-@@ -1507,46 +1771,61 @@ static int eng_staging_reserve(u32 bytes)
+@@ -1507,46 +1772,61 @@ static int eng_staging_reserve(u32 bytes)
  }
  
  /* Decode a guest texture out of guest memory and hand every face and level to
@@ -11543,7 +11555,7 @@ index f8a97a62..1c1d8a11 100644
                  } else if (tl->swizzled) {
                      u8* lin = g.tex_staging + tl->dst_row_bytes * tl->rows;
                      eng_deswizzle_3d_slice(lin, level_src, lv[m].w, lv[m].h, d, z, tl->bytes_per_texel);
-@@ -1559,11 +1838,12 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1559,11 +1839,12 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
                                         tl, rsx_texture_argb_is_rgba());
                  }
                  g.be->texture_upload_3d(g.be->user, handle, z, m, lv[m].w, lv[m].h,
@@ -11557,7 +11569,7 @@ index f8a97a62..1c1d8a11 100644
          return handle;
      }
      const u32 faces = cube ? 6u : 1u;
-@@ -1573,8 +1853,8 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1573,8 +1854,8 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
      const u8* src = eng_guest_linear(location, offset, span);
      if (!src) return 0;
  
@@ -11568,7 +11580,7 @@ index f8a97a62..1c1d8a11 100644
      if (!handle) return 0;
  
      for (u32 f = 0; f < faces; f++) {
-@@ -1582,7 +1862,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1582,7 +1863,7 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
          for (u32 m = 0; m < nlv; m++) {
              const rsx_tex_layout* tl = &lv[m].tl;
              if (!eng_staging_reserve(tl->dst_row_bytes * tl->rows)) {
@@ -11577,7 +11589,7 @@ index f8a97a62..1c1d8a11 100644
                  return 0;
              }
              rsx_texture_decode(g.tex_staging, tl->dst_row_bytes,
-@@ -1602,86 +1882,98 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1602,86 +1883,98 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
   * cache full evicts the least recently used entry rather than returning
   * nothing: returning white "made the recovered orphanage render as flat
   * green/black geometry" (rsx_live_draw.c:2326-2334). */
@@ -11735,7 +11747,7 @@ index f8a97a62..1c1d8a11 100644
      u32 index;
      u32 evicted = 0;
      if (g.n_textures < ENG_MAX_TEXTURES) {
-@@ -1698,17 +1990,20 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1698,17 +1991,20 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
      memset(&e, 0, sizeof(e));
      e.location = location; e.offset = offset; e.format = fmt;
      e.width = w; e.height = h; e.pitch = pitch;
@@ -11761,7 +11773,7 @@ index f8a97a62..1c1d8a11 100644
      return e.handle;
  }
  
-@@ -1723,16 +2018,21 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -1723,16 +2019,21 @@ static u32 eng_texture_slot(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
   * guest memory like any other, so every format the decoder knows reads them
   * the way RSX would. A surface is stored at most once per write to it. */
  
@@ -11787,7 +11799,7 @@ index f8a97a62..1c1d8a11 100644
          }
      }
  }
-@@ -1755,15 +2055,19 @@ static int eng_format_reinterprets_rgba8(u32 base_fmt)
+@@ -1755,15 +2056,19 @@ static int eng_format_reinterprets_rgba8(u32 base_fmt)
      }
  }
  
@@ -11811,7 +11823,7 @@ index f8a97a62..1c1d8a11 100644
      s->guest_dirty = 0;
      eng_textures_touch(s->location, s->offset, s->pitch * s->h);
      return 1;
-@@ -1772,38 +2076,6 @@ static int eng_surface_to_guest(u32 slot)
+@@ -1772,38 +2077,6 @@ static int eng_surface_to_guest(u32 slot)
  static float* s_depth_rows;
  static u32 s_depth_cap;
  
@@ -11850,7 +11862,7 @@ index f8a97a62..1c1d8a11 100644
  /* Store a depth target into guest memory as its zeta format lays it out:
   * Z16 as one big-endian 16-bit value, Z24S8 as a big-endian word with the
   * depth in the top 24 bits. The stencil byte is written as 0: the host depth
-@@ -1823,54 +2095,1142 @@ static int eng_zdepth_to_guest(u32 slot)
+@@ -1823,54 +2096,1142 @@ static int eng_zdepth_to_guest(u32 slot)
          s_depth_rows = n;
          s_depth_cap = w * h;
      }
@@ -12840,13 +12852,7 @@ index f8a97a62..1c1d8a11 100644
 +        s->pend_n = 1;
 +        eng_b8_union_dirty(s, s->pend[0], r);
 +        return;
-     }
--    for (u32 r = 0; r < h; r++) {
--        u8* const row = tiled ? tile_row
--                              : (u8*)eng_guest_ptr(NULL, z->location, z->offset + r * z->pitch, w * bpp);
--        if (!row) return 0;
--        eng_depth_row_to_guest(row, s_depth_rows + (size_t)r * w, w, bpp);
--        if (tiled) rsx_tiled_write(&s_eng_mem, z->location, z->offset + r * z->pitch, row, w * bpp);
++    }
 +    memcpy(s->pend[s->pend_n++], r, sizeof r);
 +}
 +
@@ -12878,11 +12884,12 @@ index f8a97a62..1c1d8a11 100644
 +            eng_b8_pend_add(s, rect);
 +        }
      }
--    z->guest_dirty = 0;
--    eng_textures_touch(z->location, z->offset, z->pitch * h);
--    if (eng_coherence_log())
--        fprintf(stderr, "[rsx engine] depth 0x%08X (%s, pitch %u) %ux%u stored to guest memory\n",
--                z->offset, bpp == 2u ? "Z16" : "Z24S8", z->pitch, w, h);
+-    for (u32 r = 0; r < h; r++) {
+-        u8* const row = tiled ? tile_row
+-                              : (u8*)eng_guest_ptr(NULL, z->location, z->offset + r * z->pitch, w * bpp);
+-        if (!row) return 0;
+-        eng_depth_row_to_guest(row, s_depth_rows + (size_t)r * w, w, bpp);
+-        if (tiled) rsx_tiled_write(&s_eng_mem, z->location, z->offset + r * z->pitch, row, w * bpp);
 +
 +    eng_b8_write write = {.serial = serial};
 +    memcpy(write.rect, rect, sizeof write.rect);
@@ -12898,7 +12905,12 @@ index f8a97a62..1c1d8a11 100644
 +        --push->count;
 +        memmove(push->writes + i, old + 1, (push->count - i) * sizeof *old);
 +        i = push->count;
-+    }
+     }
+-    z->guest_dirty = 0;
+-    eng_textures_touch(z->location, z->offset, z->pitch * h);
+-    if (eng_coherence_log())
+-        fprintf(stderr, "[rsx engine] depth 0x%08X (%s, pitch %u) %ux%u stored to guest memory\n",
+-                z->offset, bpp == 2u ? "Z16" : "Z24S8", z->pitch, w, h);
 +    if (push->count == ENG_B8_PUSH_RECTS) {
 +        u32 issued = 0;
 +        while (issued < push->count && push->writes[issued].serial <= push->requested) ++issued;
@@ -13032,7 +13044,7 @@ index f8a97a62..1c1d8a11 100644
      }
  }
  
-@@ -1878,29 +3238,8 @@ static void eng_surfaces_wrote(const u32* targets, u32 n_targets)
+@@ -1878,29 +3239,8 @@ static void eng_surfaces_wrote(const u32* targets, u32 n_targets)
   * the four combinations of a nearest/linear minification with a
   * nearest/linear mip filter) and mag [26:24]; SET_TEXTURE_CONTROL0 carries
   * max LOD at [18:7] and min LOD at [30:19], both 4.8 fixed point. RSX's LOD
@@ -13064,7 +13076,7 @@ index f8a97a62..1c1d8a11 100644
  static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
                                 rsx_be_sampler_desc* out)
  {
-@@ -1913,63 +3252,16 @@ static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
+@@ -1913,63 +3253,16 @@ static void eng_decode_sampler(u32 filter, u32 wrap, u32 control0,
      out->wrap_s = (u8)(wrap & 0xFu);
      out->wrap_t = (u8)((wrap >> 8) & 0xFu);
      out->wrap_r = (u8)((wrap >> 16) & 0xFu);
@@ -13132,7 +13144,7 @@ index f8a97a62..1c1d8a11 100644
  /* ---- pipelines ----------------------------------------------------------- */
  
  static u32 eng_vtex_mask(void)
-@@ -1987,19 +3279,18 @@ static u32 eng_vtex_mask(void)
+@@ -1987,19 +3280,18 @@ static u32 eng_vtex_mask(void)
   * dim. No host sampling mode is unnormalised for these, so the fragment
   * program divides the coordinates instead, and the divisor makes the sizes
   * pipeline identity (rsx_live_draw.c keys them the same way). */
@@ -13155,7 +13167,7 @@ index f8a97a62..1c1d8a11 100644
      }
      return mask;
  }
-@@ -2014,7 +3305,7 @@ static u32 eng_volume_mask(void)
+@@ -2014,7 +3306,7 @@ static u32 eng_volume_mask(void)
      u32 mask = 0;
      for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
          rsx_dsp_texture t;
@@ -13164,7 +13176,7 @@ index f8a97a62..1c1d8a11 100644
          if (t.enabled && !t.cubemap && t.dimension == 3 && t.depth > 1 && t.width && t.height)
              mask |= 1u << u;
      }
-@@ -2026,7 +3317,7 @@ static u32 eng_cube_mask(void)
+@@ -2026,7 +3318,7 @@ static u32 eng_cube_mask(void)
      u32 mask = 0;
      for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; u++) {
          rsx_dsp_texture t;
@@ -13173,7 +13185,7 @@ index f8a97a62..1c1d8a11 100644
          /* A cube face is square by construction, so a non-square image
           * cannot be one; the fragment program is compiled against this mask
           * and a texturecube slot filled with a 2D texture is a validation
-@@ -2041,8 +3332,53 @@ static u32 eng_cube_mask(void)
+@@ -2041,8 +3333,53 @@ static u32 eng_cube_mask(void)
   * layout and by the pipeline, because they must not disagree: the built-in
   * program declares all sixteen inputs, so narrowing the layout for it would
   * leave the pipeline's vertex descriptor short of what the shader reads. */
@@ -13227,7 +13239,7 @@ index f8a97a62..1c1d8a11 100644
  {
      const u8* vp_uc = NULL;
      u32 vp_instrs = 0;
-@@ -2058,15 +3394,18 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
+@@ -2058,15 +3395,18 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
       * never read back as zero. */
      const u8* fp_uc = NULL;
      u32 fp_size = 0;
@@ -13252,7 +13264,7 @@ index f8a97a62..1c1d8a11 100644
          if (!fp_uc) fp_size = 0;
      }
  
-@@ -2077,6 +3416,37 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
+@@ -2077,6 +3417,37 @@ static int eng_guest_programs(const u8** out_vp, u32* out_vp_instrs,
      return vp_instrs && fp_size;
  }
  
@@ -13290,7 +13302,7 @@ index f8a97a62..1c1d8a11 100644
  /* The layout the active vertex program actually reads. An uncertain analysis
   * falls back to all sixteen registers (rsx_live_draw.c:3625-3643). */
  static void eng_vertex_layout(rsx_vertex_layout_plan* layout)
-@@ -2084,13 +3454,19 @@ static void eng_vertex_layout(rsx_vertex_layout_plan* layout)
+@@ -2084,13 +3455,19 @@ static void eng_vertex_layout(rsx_vertex_layout_plan* layout)
      u32 mask = 0xFFFFu;
      const u8* uc = NULL;
      u32 instrs = 0;
@@ -13316,7 +13328,28 @@ index f8a97a62..1c1d8a11 100644
  }
  
  /* What a draw runs before a title has loaded programs of its own.
-@@ -2227,31 +3603,6 @@ static int eng_debug_fp(u64 fp_hash, u32 pipeline)
+@@ -2157,20 +3534,6 @@ static const char* const kEngFixedPS =
+ "};\n"
+ "float4 main(PSInput input) : SV_TARGET { return input.col0; }\n";
+ 
+-/* The texture units a translated pixel program samples. Every sampling call
+- * the decompiler emits names its unit's sampler, rsx_samp[N], whatever the
+- * texture's own spelling (rsx_tex[N] or, with a cube unit, rsx_texN); the
+- * declaration's rsx_samp[16] is out of range and so not counted. */
+-static u32 eng_sampled_units(const char* ps)
+-{
+-    u32 mask = 0;
+-    for (const char* q = ps; (q = strstr(q, "rsx_samp[")) != NULL; q += 9) {
+-        const unsigned long u = strtoul(q + 9, NULL, 10);
+-        if (u < RSX_BE_MAX_TEXTURES) mask |= 1u << u;
+-    }
+-    return mask;
+-}
+-
+ /* The pipeline for this draw, built once per distinct key. A negative result
+  * is cached too (handle 0), so a program pair that will not translate is not
+  * retried on every draw of every frame. `out_tex_used` gets the units the
+@@ -2227,31 +3590,6 @@ static int eng_debug_fp(u64 fp_hash, u32 pipeline)
      return 0;
  }
  
@@ -13348,7 +13381,7 @@ index f8a97a62..1c1d8a11 100644
  /* A guest fragment program's name for the debug knobs: its structural hash
   * (inline constants excluded) seeded with the FNV offset basis, the value
   * RSX_FP_DEBUG matches in the decompiler. Unlike a backend pipeline handle it
-@@ -2263,195 +3614,178 @@ static u64 eng_fp_debug_hash(const u8* fp_uc, u32 fp_size)
+@@ -2263,195 +3601,178 @@ static u64 eng_fp_debug_hash(const u8* fp_uc, u32 fp_size)
          ? rsx_fp_structural_hash(fp_uc, fp_size, 1469598103934665603ull) : 0;
  }
  
@@ -13691,7 +13724,7 @@ index f8a97a62..1c1d8a11 100644
      for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u)
          if (!(gamma_units & (1u << u))) gamma_masks[u] = 0;
      /* Texture sign expansion: SET_TEXTURE_ADDRESS's UNSIGNED_REMAP_BIASED
-@@ -2459,31 +3793,43 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2459,31 +3780,43 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
       * gamma: only units the program samples count. */
      u8 expand_masks[RSX_DSP_NUM_TEXTURES] = {0};
      if (!fixed) for (u32 u = 0; u < RSX_DSP_NUM_TEXTURES; ++u) {
@@ -13747,7 +13780,7 @@ index f8a97a62..1c1d8a11 100644
      const int wpos_scaled = !fixed && (wpos_grid[0] > 1u || wpos_grid[1] > 1u);
  
      /* Identity: the vertex program's own bytes, the fragment program's
-@@ -2491,14 +3837,22 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2491,14 +3824,22 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
       * a constant change must not be a new pipeline), the export-width bit of
       * SHADER_CONTROL, the cube and vertex-texture masks, the input layout,
       * and the structural render state. */
@@ -13774,7 +13807,7 @@ index f8a97a62..1c1d8a11 100644
          if (!key) return 0;
          const u32 fp_ctrl_key = fp_ctrl & 0x4Eu; /* colour width and fragment depth export */
          key = eng_fnv1a(&fp_ctrl_key, sizeof fp_ctrl_key, key);
-@@ -2512,12 +3866,11 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2512,12 +3853,11 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
              key = eng_fnv1a(shadow, sizeof shadow, key);
          }
          key = eng_fnv1a(&vtex_mask, sizeof vtex_mask, key);
@@ -13788,7 +13821,7 @@ index f8a97a62..1c1d8a11 100644
      key = eng_fnv1a(&layout->mask, sizeof layout->mask, key);
      key = eng_fnv1a(&layout->stride, sizeof layout->stride, key);
      key = eng_fnv1a(&rt_fmt, sizeof rt_fmt, key);
-@@ -2526,37 +3879,29 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2526,37 +3866,29 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
      key = eng_fnv1a(&rt_count, sizeof rt_count, key);
      key = rsx_draw_engine_hash_render_state(rs, key);
  
@@ -13836,7 +13869,7 @@ index f8a97a62..1c1d8a11 100644
          fi = rsx_fp_decompile_buffered_shadow_color_expand_vol_ex(fp_uc, fp_size, fp_ctrl, cube_mask, vol_mask,
                  shadow_mask ? shadow : NULL, gamma_masks, expand_units ? expand_masks : NULL,
                  s_ps_hlsl, sizeof s_ps_hlsl, &nconst);
-@@ -2564,9 +3909,14 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2564,9 +3896,14 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
          if (fi > 0 && wpos_scaled &&
              rsx_fp_apply_wpos_grid(s_ps_hlsl, sizeof s_ps_hlsl, wpos_grid[0], wpos_grid[1]) < 0)
              fi = -1;
@@ -13853,7 +13886,7 @@ index f8a97a62..1c1d8a11 100644
              fi = -1;
          if (fi > 0 && srgb_output &&
              rsx_fp_apply_srgb_output(s_ps_hlsl, sizeof s_ps_hlsl) < 0)
-@@ -2575,21 +3925,43 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2575,21 +3912,43 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
              rsx_fp_apply_alpha_test_buffered(s_ps_hlsl, sizeof s_ps_hlsl,
                                               rs->alpha_func) < 0)
              fi = -1;
@@ -13907,7 +13940,7 @@ index f8a97a62..1c1d8a11 100644
      /* RSX_ENGINE_SHADER_DUMP=<existing dir>: each new pipeline's two programs
       * as <dir>/pipe<handle>.vs.hlsl and .ps.hlsl, the handle being the one
       * RSX_ENGINE_PASS_DUMP's index names, and a guest fragment program's own
-@@ -2597,7 +3969,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2597,7 +3956,7 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
       * RSX_FP_DEBUG, RSX_ENGINE_SKIP_FP and RSX_ENGINE_REGDUMP_FP take) in
       * .fp.txt. A failed pipeline is pipe0. */
      {
@@ -13916,7 +13949,7 @@ index f8a97a62..1c1d8a11 100644
          if (dir && *dir) {
              char path[1024];
              FILE* f;
-@@ -2621,230 +3993,100 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
+@@ -2621,230 +3980,100 @@ static u32 eng_pipeline_get(const rsx_vertex_layout_plan* layout,
              }
          }
      }
@@ -13969,7 +14002,7 @@ index f8a97a62..1c1d8a11 100644
 +    entry->fp_hash = fp_hash;
 +    entry->handle = handle;
 +    entry->fixed = (u8)fixed;
-+    entry->tex_used = (u16)(fixed ? 0xFFFFu : eng_sampled_units(s_ps_hlsl));
++    entry->tex_used = (u16)(fixed ? 0xFFFFu : rsx_hlsl_sampled_units(s_ps_hlsl));
 +    entry->b8_position_vp = vi > 0 && !fixed && eng_b8_position_vp(s_vs_hlsl);
 +    result = entry;
 +
@@ -14215,7 +14248,7 @@ index f8a97a62..1c1d8a11 100644
  }
  
  /* ---- sink ---------------------------------------------------------------- */
-@@ -2852,7 +4094,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
+@@ -2852,7 +4081,7 @@ static void dc_fetch(const rsx_vertex_layout_plan* layout, int allow_remap)
  static void sink_begin(void* user, const rsx_dispatch* r, u32 prim)
  {
      (void)user; (void)prim;
@@ -14224,7 +14257,7 @@ index f8a97a62..1c1d8a11 100644
      dc.inline_dropped_at_begin = r->inline_dropped;
  }
  
-@@ -2891,7 +4133,7 @@ static void sink_draw_arrays(void* user, const rsx_dispatch* r, u32 first, u32 c
+@@ -2891,7 +4120,7 @@ static void sink_draw_arrays(void* user, const rsx_dispatch* r, u32 first, u32 c
  {
      (void)user; (void)r;
      dc.n_packets++;
@@ -14233,7 +14266,7 @@ index f8a97a62..1c1d8a11 100644
      dc.arr[dc.n_arr].first = first;
      dc.arr[dc.n_arr].count = count;
      dc.n_arr++;
-@@ -2911,7 +4153,7 @@ static void sink_inline_array(void* user, const rsx_dispatch* r,
+@@ -2911,7 +4140,7 @@ static void sink_inline_array(void* user, const rsx_dispatch* r,
      const u32 stride = rsx_vertex_inline_layout(r, NULL);
      if (!stride || bytes < stride) return;
      dc.n_packets++;
@@ -14242,7 +14275,7 @@ index f8a97a62..1c1d8a11 100644
      dc.arr[dc.n_arr].first = 0;
      dc.arr[dc.n_arr].count = bytes / stride;
      dc.n_arr++;
-@@ -2921,7 +4163,7 @@ static void sink_draw_index(void* user, const rsx_dispatch* r, u32 first, u32 co
+@@ -2921,7 +4150,7 @@ static void sink_draw_index(void* user, const rsx_dispatch* r, u32 first, u32 co
  {
      (void)user; (void)r;
      dc.n_packets++;
@@ -14251,7 +14284,7 @@ index f8a97a62..1c1d8a11 100644
      dc.idx[dc.n_idx].first = first;
      dc.idx[dc.n_idx].count = count;
      dc.n_idx++;
-@@ -2936,10 +4178,332 @@ static void sink_draw_index(void* user, const rsx_dispatch* r, u32 first, u32 co
+@@ -2936,10 +4165,332 @@ static void sink_draw_index(void* user, const rsx_dispatch* r, u32 first, u32 co
  /* A direct copy is valid only for the entire matching physical sample
   * layout. Reinterpreted, swizzled, mipmapped and subrectangle aliases need a
   * different conversion and must not silently sample stale guest bytes. */
@@ -14584,7 +14617,7 @@ index f8a97a62..1c1d8a11 100644
      const u32 base = t->format & 0x9fu;
      u32 bpp = 0, color = 0;
      switch (s->fmt) {
-@@ -2962,145 +4526,296 @@ static int eng_color_feedback_compatible(const eng_surface* s,
+@@ -2962,145 +4513,296 @@ static int eng_color_feedback_compatible(const eng_surface* s,
  static u32 eng_color_feedback_failure(u32 unit, const eng_surface* s,
                                         const rsx_dsp_texture* t)
  {
@@ -14977,7 +15010,7 @@ index f8a97a62..1c1d8a11 100644
          if (own && zsrc < 0 && g.be->color_snapshot) {
              eng_surface* s = &g.surfaces[surface_at];
              rsx_dsp_surface sf;
-@@ -3110,39 +4825,72 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3110,39 +4812,72 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
              u32 k = 0;
              while (k < n_targets && target_slots[k] != (u32)surface_at) k++;
              if (k == n_targets) return eng_color_feedback_failure(u, s, &t);
@@ -15057,7 +15090,7 @@ index f8a97a62..1c1d8a11 100644
                  : 0;
              textures[u] = view ? view : g.surfaces[sampled].handle;
              continue;
-@@ -3152,7 +4900,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3152,7 +4887,7 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
                  if (g.zdepths[i].location == t.location &&
                      g.zdepths[i].offset == t.offset && current_zslot != i) {
                      g.zdepths[i].last_use = g.frames;
@@ -15066,7 +15099,7 @@ index f8a97a62..1c1d8a11 100644
                      if (snap) textures[u] = snap;
                      break;
                  }
-@@ -3160,12 +4908,91 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3160,12 +4895,91 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
          }
          textures[u] = eng_texture_slot(t.location, t.offset, t.format,
                                         t.width, t.height, t.mipmaps, t.pitch,
@@ -15159,7 +15192,7 @@ index f8a97a62..1c1d8a11 100644
  static u32 sink_bind_vertex_textures(
      u32 vtex_mask, u32 textures[RSX_BE_MAX_VERTEX_TEXTURES],
      rsx_be_sampler_desc samplers[RSX_BE_MAX_VERTEX_TEXTURES])
-@@ -3176,7 +5003,6 @@ static u32 sink_bind_vertex_textures(
+@@ -3176,7 +4990,6 @@ static u32 sink_bind_vertex_textures(
          rsx_dsp_vertex_texture vt;
          rsx_dsp_get_vertex_texture(&g.rsx, u, &vt);
          eng_decode_sampler(vt.filter, vt.wrap, vt.control0, &samplers[u]);
@@ -15167,7 +15200,7 @@ index f8a97a62..1c1d8a11 100644
          /* A vertex unit has no crossbar, so its remap is the identity. */
          textures[u] = eng_texture_slot(vt.location, vt.offset, vt.format,
                                         vt.width, vt.height, vt.mipmaps,
-@@ -3195,7 +5021,8 @@ static u32 sink_bind_vertex_textures(
+@@ -3195,7 +5008,8 @@ static u32 sink_bind_vertex_textures(
   *
   * A pass is a run of draws and clears into one target set and zeta. When the
   * set changes, each colour target of the pass that ended is read back to
@@ -15177,7 +15210,7 @@ index f8a97a62..1c1d8a11 100644
   * smallest to its largest value), and <dir>/passes.txt gets one line: the
   * targets, the zeta and its depth range, the draw and clear counts, each
   * clear's scissor, and the first draw's state and textures. Each texture
-@@ -3205,17 +5032,23 @@ static u32 sink_bind_vertex_textures(
+@@ -3205,17 +5019,23 @@ static u32 sink_bind_vertex_textures(
   * named after the pass count, and the capture runs on across presents until
   * RSX_ENGINE_PASS_DUMP_MAX passes (default 64). RSX_ENGINE_PASS_DUMP_DRAWS=1
   * also writes one line per draw to <dir>/draws.txt: its pipeline, colour
@@ -15202,7 +15235,7 @@ index f8a97a62..1c1d8a11 100644
      FILE* index;
      FILE* draws_log;        /* RSX_ENGINE_PASS_DUMP_DRAWS: one line a draw */
      u32 pass;
-@@ -3231,7 +5064,7 @@ static int pd_open_index(void)
+@@ -3231,7 +5051,7 @@ static int pd_open_index(void)
      snprintf(path, sizeof path, "%s/passes.txt", s_pd.dir);
      s_pd.index = fopen(path, "w");
      if (!s_pd.index) { s_pd.state = 3; return 0; }
@@ -15211,7 +15244,7 @@ index f8a97a62..1c1d8a11 100644
          snprintf(path, sizeof path, "%s/draws.txt", s_pd.dir);
          s_pd.draws_log = fopen(path, "w");
      }
-@@ -3240,10 +5073,22 @@ static int pd_open_index(void)
+@@ -3240,10 +5060,22 @@ static int pd_open_index(void)
      return 1;
  }
  
@@ -15235,7 +15268,7 @@ index f8a97a62..1c1d8a11 100644
          const char* m = getenv("RSX_ENGINE_PASS_DUMP_MINDRAWS");
          s_pd.min_draws = m ? (u32)strtoul(m, NULL, 0) : 1u;
          const char* a = getenv("RSX_ENGINE_PASS_DUMP_AFTER");
-@@ -3251,9 +5096,36 @@ static int pd_capturing(void)
+@@ -3251,9 +5083,36 @@ static int pd_capturing(void)
          const char* x = getenv("RSX_ENGINE_PASS_DUMP_MAX");
          s_pd.max_passes = x ? (u32)strtoul(x, NULL, 0) : 64u;
          s_pd.start = time(NULL);
@@ -15273,7 +15306,7 @@ index f8a97a62..1c1d8a11 100644
          difftime(time(NULL), s_pd.start) >= (double)s_pd.after_s && pd_open_index())
          fprintf(s_pd.index, "from a draw of frame %u, %u s in\n", g.frames, s_pd.after_s);
      return s_pd.state == 2;
-@@ -3280,7 +5152,7 @@ static u8 pd_unit(float v)
+@@ -3280,7 +5139,7 @@ static u8 pd_unit(float v)
      return (u8)(v * 255.0f + 0.5f);
  }
  
@@ -15282,7 +15315,7 @@ index f8a97a62..1c1d8a11 100644
  static void pd_write_surface(u32 slot, const char* path)
  {
      const eng_surface* s = &g.surfaces[slot];
-@@ -3323,6 +5195,18 @@ static void pd_write_surface(u32 slot, const char* path)
+@@ -3323,6 +5182,18 @@ static void pd_write_surface(u32 slot, const char* path)
          fprintf(f, "P6\n%u %u\n255\n", s->w, s->h);
          fwrite(rgb, 1, (size_t)s->w * s->h * 3u, f);
          fclose(f);
@@ -15301,7 +15334,7 @@ index f8a97a62..1c1d8a11 100644
      }
      free(raw);
      free(rgb);
-@@ -3391,24 +5275,12 @@ static void pd_close_pass(void)
+@@ -3391,24 +5262,12 @@ static void pd_close_pass(void)
          fclose(s_pd.index);
          s_pd.index = NULL;
          if (s_pd.draws_log) { fclose(s_pd.draws_log); s_pd.draws_log = NULL; }
@@ -15327,7 +15360,7 @@ index f8a97a62..1c1d8a11 100644
  /* A draw (or, with rs NULL, a clear) into this target set: close the pass
   * when the set changed, and describe the first draw of a new one. */
  static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
-@@ -3438,25 +5310,30 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3438,25 +5297,30 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
      }
      if (s_pd.draws_log) {
          fprintf(s_pd.draws_log, "pass %03u draw %u: pipe %u cmask %08X blend %u %X/%X"
@@ -15371,7 +15404,7 @@ index f8a97a62..1c1d8a11 100644
      }
      if (s_pd.draws++) return;
  
-@@ -3475,7 +5352,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3475,7 +5339,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
      for (u32 u = 0; u < RSX_BE_MAX_TEXTURES && at < sizeof s_pd.first; u++) {
          if (!(tex_mask & (1u << u))) continue;
          rsx_dsp_texture t;
@@ -15380,7 +15413,7 @@ index f8a97a62..1c1d8a11 100644
          /* S<n> a colour surface, Z<n> a depth target, each with the serial
           * of its last write: the newer one is what the binding sampled. */
          char src[48] = "G";
-@@ -3496,7 +5373,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3496,7 +5360,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
          at += (size_t)snprintf(s_pd.first + at, sizeof s_pd.first - at,
              " t%u %u:0x%08X f%02X %ux%u p%u%s r%04X zf%u %s", u, t.location, t.offset,
              t.format & 0xFFu, t.width, t.height, t.pitch, t.cubemap ? " cube" : "",
@@ -15389,7 +15422,7 @@ index f8a97a62..1c1d8a11 100644
      }
  }
  
-@@ -3506,7 +5383,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3506,7 +5370,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
  static void pd_present(u32 presented)
  {
      if (s_pd.state == 0) pd_capturing();
@@ -15398,7 +15431,7 @@ index f8a97a62..1c1d8a11 100644
          if (pd_open_index())
              fprintf(s_pd.index, "frame %u (after a frame of %u guest draws)\n",
                      g.frames + 1, g.guest_draws);
-@@ -3524,107 +5401,232 @@ static void pd_present(u32 presented)
+@@ -3524,107 +5388,232 @@ static void pd_present(u32 presented)
      }
  }
  
@@ -15721,7 +15754,7 @@ index f8a97a62..1c1d8a11 100644
  
      const u32 prim = g.rsx.current_primitive;
      /* Everything that becomes triangles -- lists, strips, fans, quads, quad
-@@ -3637,102 +5639,73 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3637,102 +5626,73 @@ static void sink_end(void* user, const rsx_dispatch* r)
       * than drawn as something else. */
      rsx_topology topology = RSX_TOPOLOGY_TRIANGLES;
      int scratch = 0;
@@ -15862,7 +15895,7 @@ index f8a97a62..1c1d8a11 100644
  
      /* The transform constant block, then the viewport epilogue the vertex
       * program's tail multiplies by: RSX window coordinates mapped into the
-@@ -3752,40 +5725,121 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3752,40 +5712,121 @@ static void sink_end(void* user, const rsx_dispatch* r)
          xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
          xf[6] = vp.translate[2];
      }
@@ -16002,7 +16035,7 @@ index f8a97a62..1c1d8a11 100644
  
      /* The depth attachment is cleared the first time it is bound, so a title
       * that never clears its shadow zeta still tests against something. */
-@@ -3798,21 +5852,44 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3798,21 +5839,44 @@ static void sink_end(void* user, const rsx_dispatch* r)
          g.zdepths[zslot].had_write = 0;
      }
  
@@ -16054,7 +16087,7 @@ index f8a97a62..1c1d8a11 100644
      /* Dynamic, and deliberately outside the pipeline key. */
      g.be->set_stencil_ref(g.be->user,
                            rsx_dsp_reg(&g.rsx, M_STENCIL_FUNC_REF) & 0xFFu);
-@@ -3826,77 +5903,100 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3826,77 +5890,100 @@ static void sink_end(void* user, const rsx_dispatch* r)
          memcpy(&fmax, &hi, sizeof fmax);
          g.be->set_depth_bounds(g.be->user, fmin, fmax);
      }
@@ -16201,7 +16234,7 @@ index f8a97a62..1c1d8a11 100644
      if (mask & (RSX_CLEAR_COLOR_R | RSX_CLEAR_COLOR_G |
                  RSX_CLEAR_COLOR_B | RSX_CLEAR_COLOR_A)) {
          const u32 c = rsx_dsp_clear_color(&g.rsx);
-@@ -3908,40 +6008,27 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3908,40 +5995,27 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
          };
          /* Every target the set names, not only A: a deferred pass clears its
           * whole G-buffer in one CLEAR_SURFACE, and B, C and D would otherwise
@@ -16257,7 +16290,7 @@ index f8a97a62..1c1d8a11 100644
          u32 flags = 0;
          if (mask & RSX_CLEAR_DEPTH)   flags |= RSX_BE_CLEAR_DEPTH;
          if (mask & RSX_CLEAR_STENCIL) flags |= RSX_BE_CLEAR_STENCIL;
-@@ -3950,36 +6037,18 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3950,36 +6024,18 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
           * field 1). Read as Z24S8, a Z16 surface's 0xFFFF -- its far plane --
           * would clear it to 255/16777215, nearly the near plane, and every
           * LESS or LEQUAL draw into it would then fail. The nv40 reset
@@ -16299,7 +16332,7 @@ index f8a97a62..1c1d8a11 100644
              g.zdepths[zslot].snapshot_valid = 0;
              eng_zdepth_wrote(zslot, &sf);
          }
-@@ -3992,33 +6061,66 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3992,33 +6048,66 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
   * scene's draws having executed (rsx_live_draw.c:7557-7570). */
  static u32 eng_present_surface(u32 buffer_id)
  {
@@ -16382,7 +16415,7 @@ index f8a97a62..1c1d8a11 100644
      const u32 target = eng_present_surface(buffer_id);
      if (target == ENG_INVALID) return;
      g.surfaces[target].last_use = g.frames;
-@@ -4033,43 +6135,124 @@ static void eng_present(u32 buffer_id)
+@@ -4033,43 +6122,124 @@ static void eng_present(u32 buffer_id)
      }
      pd_present(target);
      g.last_present_surface = target;
@@ -16534,7 +16567,7 @@ index f8a97a62..1c1d8a11 100644
  }
  
  /* ---- public API ---------------------------------------------------------- */
-@@ -4103,24 +6286,115 @@ int rsx_draw_engine_enabled(void)
+@@ -4103,24 +6273,115 @@ int rsx_draw_engine_enabled(void)
      return cached;
  }
  
@@ -16657,7 +16690,7 @@ index f8a97a62..1c1d8a11 100644
      rsx_dispatch_sink sink;
      memset(&sink, 0, sizeof sink);
      sink.clear            = sink_clear;
-@@ -4132,7 +6406,10 @@ int rsx_draw_engine_init(u32 width, u32 height)
+@@ -4132,7 +6393,10 @@ int rsx_draw_engine_init(u32 width, u32 height)
      sink.immediate_vertex = sink_immediate_vertex;
      sink.flip             = sink_flip;
      rsx_dispatch_init(&g.rsx, &sink);
@@ -16669,7 +16702,7 @@ index f8a97a62..1c1d8a11 100644
      g.ready = 1;
      /* Display buffers the title registered before the backend came up. */
      cellGcm_replay_display_buffers_to_engine();
-@@ -4153,51 +6430,102 @@ void rsx_draw_engine_shutdown(void)
+@@ -4153,51 +6417,102 @@ void rsx_draw_engine_shutdown(void)
      for (u32 i = 0; i < g.n_pipelines; i++)
          if (g.pipelines[i].handle) g.be->pipeline_release(g.be->user, g.pipelines[i].handle);
      for (u32 i = 0; i < g.n_surfaces; i++) {
@@ -16793,7 +16826,7 @@ index f8a97a62..1c1d8a11 100644
  }
  
  void rsx_draw_engine_flush(void)
-@@ -4213,29 +6541,19 @@ void rsx_draw_engine_present(void)
+@@ -4213,29 +6528,19 @@ void rsx_draw_engine_present(void)
       * a runner that both consumes 0xE944 and calls here would otherwise
       * re-present a double-buffered title's OTHER scanout. Presenting twice is
       * harmless either way -- the engine never clears the surface, so a second
@@ -17352,6 +17385,59 @@ index b6bf0704..1a902e0d 100644
  /* Hash the exact legacy HLSL literal spellings (%g) for a program while also
   * retaining structural identity. This is intended for aggregate diagnostics;
   * PSO identity should use rsx_fp_structural_hash in buffered mode. */
+diff --git a/libs/video/rsx_hlsl_usage.h b/libs/video/rsx_hlsl_usage.h
+new file mode 100644
+index 00000000..67c43a1e
+--- /dev/null
++++ b/libs/video/rsx_hlsl_usage.h
+@@ -0,0 +1,47 @@
++#ifndef RSX_HLSL_USAGE_H
++#define RSX_HLSL_USAGE_H
++
++#include "rsx_draw_engine.h"
++
++#include <stdlib.h>
++#include <string.h>
++
++/* The texture units a translated pixel program samples. Every sampling call
++ * the decompiler emits names its unit's sampler, rsx_samp[N], whatever the
++ * texture's own spelling (rsx_tex[N] or, with a cube unit, rsx_texN); the
++ * declaration's rsx_samp[16] is out of range and so not counted. */
++static inline u32 rsx_hlsl_sampled_units(const char* ps)
++{
++    u32 mask = 0;
++    for (const char* q = ps; (q = strstr(q, "rsx_samp[")) != NULL; q += 9) {
++        const unsigned long u = strtoul(q + 9, NULL, 10);
++        if (u < RSX_BE_MAX_TEXTURES) mask |= 1u << u;
++    }
++    return mask;
++}
++
++/* Match the decompiler's ordered set instructions against an inline constant.
++ * Discard and an exact pair of sample units distinguish mask/ramp shaders
++ * from ordinary atlas draws and from two-texture color blends. */
++static inline u32 rsx_hlsl_hud_ramp_units(const char* ps)
++{
++    if (!strstr(ps, "discard;")) return 0;
++    const u32 units = rsx_hlsl_sampled_units(ps);
++    const u32 remaining = units & (units - 1u);
++    if (!remaining || (remaining & (remaining - 1u))) return 0;
++
++    static const char prefix[] = "float4 _v = (float4)((float4)((";
++    static const char* const ordered[] = { ") <  (", ") <= (", ") >  (", ") >= (" };
++    for (const char* q = ps; (q = strstr(q, prefix)); q += sizeof prefix - 1) {
++        const char* end = strchr(q, ';');
++        const char* constant = strstr(q, "fp_constants[");
++        if (!end || !constant || constant >= end) continue;
++        for (size_t i = 0; i < sizeof ordered / sizeof ordered[0]; i++) {
++            const char* compare = strstr(q, ordered[i]);
++            if (compare && compare < end) return units;
++        }
++    }
++    return 0;
++}
++
++#endif
 diff --git a/libs/video/rsx_metal_backend.h b/libs/video/rsx_metal_backend.h
 index f10654eb..f73be872 100644
 --- a/libs/video/rsx_metal_backend.h
@@ -17422,7 +17508,7 @@ index f10654eb..f73be872 100644
  
  /* The clear colour most recently set via NV4097_SET_COLOR_CLEAR_VALUE, in the
 diff --git a/libs/video/rsx_metal_backend.m b/libs/video/rsx_metal_backend.m
-index 5dc2cfdd..503087d1 100644
+index 5dc2cfdd..b50e33a2 100644
 --- a/libs/video/rsx_metal_backend.m
 +++ b/libs/video/rsx_metal_backend.m
 @@ -47,32 +47,19 @@
@@ -17462,7 +17548,7 @@ index 5dc2cfdd..503087d1 100644
  #include "rsx_commands.h"
  #include "rsx_metal_backend.h"
  #include "rsx_vertex_fetch.h"
-@@ -81,15 +68,21 @@
+@@ -81,15 +68,22 @@
  #include "rsx_fp_decompiler.h"
  #include "rsx_shader_msl.h"
  #include "rsx_texture_layout.h"
@@ -17481,6 +17567,7 @@ index 5dc2cfdd..503087d1 100644
 +#include "rsx_metal_msaa.h"
 +#include "rsx_metal_display_layout.h"
 +#if !TARGET_OS_IPHONE
++#include "rsx_hlsl_usage.h"
 +#include <assert.h>
 +#include <dlfcn.h>
 +#include <objc/message.h>
@@ -17489,7 +17576,7 @@ index 5dc2cfdd..503087d1 100644
  
  /* ------------------------------------------------------------------------- */
  
-@@ -98,35 +91,97 @@ static id<MTLCommandQueue> s_queue;
+@@ -98,35 +92,97 @@ static id<MTLCommandQueue> s_queue;
  static CAMetalLayer*       s_layer;      /* windowed only   */
  static id<MTLTexture>      s_offscreen;  /* headless only   */
  static id<MTLTexture>      s_depth;      /* depth + stencil, both surfaces  */
@@ -17607,7 +17694,7 @@ index 5dc2cfdd..503087d1 100644
  @interface MetalFrameRateSession : NSObject {
  @public
      pthread_mutex_t lock;
-@@ -154,7 +209,7 @@ static MetalFrameRateSession *fps_session(void)
+@@ -154,7 +210,7 @@ static MetalFrameRateSession *fps_session(void)
      return session;
  }
  
@@ -17616,7 +17703,7 @@ index 5dc2cfdd..503087d1 100644
  {
      MetalFrameRateSession *session=fps_session();
      if (!session || !drawable) return;
-@@ -167,13 +222,22 @@ static void fps_track_drawable(id<CAMetalDrawable> drawable)
+@@ -167,13 +223,22 @@ static void fps_track_drawable(id<CAMetalDrawable> drawable)
  
  void rsx_metal_backend_note_guest_frame(void)
  {
@@ -17642,7 +17729,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  /* Main queue timer continues to report zero FPS even when frame submission
-@@ -189,13 +253,20 @@ static void fps_start(void)
+@@ -189,13 +254,20 @@ static void fps_start(void)
  {
      fps_stop();
      const char *enabled=getenv("PS3RECOMP_METAL_FPS");
@@ -17664,7 +17751,7 @@ index 5dc2cfdd..503087d1 100644
      s_fps_timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,dispatch_get_main_queue());
      dispatch_source_set_timer(s_fps_timer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),NSEC_PER_SEC,50*NSEC_PER_MSEC);
      dispatch_source_set_event_handler(s_fps_timer,^{
-@@ -203,18 +274,35 @@ static void fps_start(void)
+@@ -203,18 +275,35 @@ static void fps_start(void)
          pthread_mutex_lock(&session->lock);
          MetalFrameRateSample r=metal_frame_rate_sample(&session->stats,CACurrentMediaTime());
          pthread_mutex_unlock(&session->lock);
@@ -17703,7 +17790,7 @@ index 5dc2cfdd..503087d1 100644
  
  /* ---- vertex layout ----------------------------------------------------------
   * Every draw carries all 16 RSX vertex attributes as float4, fetched on the
-@@ -463,7 +551,7 @@ static void mtl_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
+@@ -463,7 +552,7 @@ static void mtl_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
      /* The debug hook reports the last colour the guest asked for, whether or
       * not the record stream had room for the clear itself. */
      if (flags & MTL_CLEAR_COLOR) s_clear_argb = color;
@@ -17712,7 +17799,7 @@ index 5dc2cfdd..503087d1 100644
      if (!(flags & (MTL_CLEAR_COLOR | MTL_CLEAR_DEPTH | MTL_CLEAR_STENCIL))) return;
      if (s_rec_count >= MTL_MAX_RECORDS) { s_dropped_records++; return; }
  
-@@ -500,7 +588,9 @@ static void mtl_set_render_target(void* ud, const rsx_state* state)
+@@ -500,7 +589,9 @@ static void mtl_set_render_target(void* ud, const rsx_state* state)
      u32 w = state->surface_clip_w, h = state->surface_clip_h;
      if (!w || !h || (w == s_width && h == s_height)) return;
      s_width = w; s_height = h;
@@ -17723,7 +17810,7 @@ index 5dc2cfdd..503087d1 100644
      if (s_depth && create_depth() != 0)
          fprintf(stderr, "[RSX metal] depth/stencil resize to %ux%u failed; "
                          "the old buffer stays bound\n", w, h);
-@@ -575,14 +665,15 @@ static int create_depth(void)
+@@ -575,14 +666,15 @@ static int create_depth(void)
  {
      MTLTextureDescriptor* td =
          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTL_DEPTH_FORMAT
@@ -17741,7 +17828,7 @@ index 5dc2cfdd..503087d1 100644
      return 0;
  }
  
-@@ -598,236 +689,720 @@ static int create_offscreen(void)
+@@ -598,236 +690,720 @@ static int create_offscreen(void)
      return s_offscreen ? 0 : -1;
  }
  
@@ -18665,7 +18752,7 @@ index 5dc2cfdd..503087d1 100644
      }
  }
  
-@@ -835,128 +1410,132 @@ static void window_close_observer_start(NSWindow* window)
+@@ -835,128 +1411,132 @@ static void window_close_observer_start(NSWindow* window)
  {
      window_close_observer_stop();
      atomic_store(&s_closed, 0);
@@ -18889,7 +18976,7 @@ index 5dc2cfdd..503087d1 100644
  static int create_window(const char* title)
  {
      if ([NSThread isMainThread])
-@@ -1104,10 +1683,6 @@ static void dump_shader(const char* name, const char* text)
+@@ -1104,10 +1684,6 @@ static void dump_shader(const char* name, const char* text)
  static MTLCompileOptions* guest_compile_options(void)
  {
      MTLCompileOptions* o = [MTLCompileOptions new];
@@ -18900,7 +18987,7 @@ index 5dc2cfdd..503087d1 100644
      /* IEEE comparisons. The decompilers flush a NaN result to zero with
       * `x == x`, and the alpha test compares with isunordered; Metal's default
       * fast math is free to fold both away. */
-@@ -1126,12 +1701,77 @@ static MTLCompileOptions* guest_compile_options(void)
+@@ -1126,12 +1702,77 @@ static MTLCompileOptions* guest_compile_options(void)
  
  /* MSL source -> its `main0` function, or nil with the compiler's diagnostic
   * on stderr. */
@@ -18981,7 +19068,7 @@ index 5dc2cfdd..503087d1 100644
      if (!lib) {
          fprintf(stderr, "[RSX metal] %s: MSL compile failed: %s\n", what,
                  [[err localizedDescription] UTF8String]);
-@@ -1184,7 +1824,7 @@ static int vp_slot_for(const rsx_state* st, u32 vtex_mask)
+@@ -1184,7 +1825,7 @@ static int vp_slot_for(const rsx_state* st, u32 vtex_mask)
              fn = compile_guest_function(s_msl, name);
          }
      }
@@ -18990,7 +19077,7 @@ index 5dc2cfdd..503087d1 100644
          fprintf(stderr, "[RSX metal] vertex program %08X: %d instrs -> %s\n",
                  hash, ni, fn ? "ok" : "FAILED (built-in shader instead)"); }
  
-@@ -1283,7 +1923,7 @@ static int fp_slot_for(const rsx_state* st, const u8** uc, u32 cube_mask)
+@@ -1283,7 +1924,7 @@ static int fp_slot_for(const rsx_state* st, const u8** uc, u32 cube_mask)
              fn = compile_guest_function(s_msl, name);
          }
      }
@@ -18999,7 +19086,7 @@ index 5dc2cfdd..503087d1 100644
          fprintf(stderr, "[RSX metal] fragment program %016llX: %d instrs, %u constants -> %s\n",
                  (unsigned long long)key, ni, nconst,
                  fn ? "ok" : (shadow_mask ? "FAILED (depth comparison draw rejected)" :
-@@ -1592,7 +2232,7 @@ static int tex_slot_for(const rsx_texture_state* t)
+@@ -1592,7 +2233,7 @@ static int tex_slot_for(const rsx_texture_state* t)
  
      id<MTLTexture> tex = upload_texture(vm_base + ea, w, h, fmt, t->control1,
                                          levels, pitch, cube);
@@ -19008,7 +19095,7 @@ index 5dc2cfdd..503087d1 100644
          fprintf(stderr, "[RSX metal] texture %ux%u fmt 0x%02X %u level(s)%s at 0x%08X (%s) -> %s\n",
                  w, h, fmt, levels ? levels : 1u, cube ? " cube" : "", ea,
                  (t->format & 3u) == 1u ? "local" : "main",
-@@ -1626,10 +2266,9 @@ static MTLSamplerAddressMode gcm_wrap_to_metal(u32 w)
+@@ -1626,10 +2267,9 @@ static MTLSamplerAddressMode gcm_wrap_to_metal(u32 w)
   * [26:24], and SET_TEXTURE_CONTROL0's max LOD at [18:7] and min LOD at
   * [30:19], both 4.8 fixed point.
   *
@@ -19022,7 +19109,7 @@ index 5dc2cfdd..503087d1 100644
  static int samp_slot_for(const rsx_texture_state* t)
  {
      const u32 minf = (t->filter >> 16) & 7u, magf = (t->filter >> 24) & 7u;
-@@ -1782,12 +2421,12 @@ static int surface_get(u32 off, u32 w, u32 h, u32 fmt)
+@@ -1782,12 +2422,12 @@ static int surface_get(u32 off, u32 w, u32 h, u32 fmt)
      MTLTextureDescriptor* td =
          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
                                                             width:w height:h mipmapped:NO];
@@ -19040,7 +19127,7 @@ index 5dc2cfdd..503087d1 100644
          fprintf(stderr, "[RSX metal] surface 0x%08X %ux%u fmt 0x%02X -> %s\n",
                  off, w, h, fmt & 0x1Fu, tex ? "ok" : "FAILED"); }
  
-@@ -1909,7 +2548,7 @@ static void textures_for(const rsx_state* st, MtlDraw* d)
+@@ -1909,7 +2549,7 @@ static void textures_for(const rsx_state* st, MtlDraw* d)
          if (surf >= 0) {
              d->samp[u] = samp_slot_for(t);
              if (rt_is_own_target(d, t->offset)) {
@@ -19049,7 +19136,7 @@ index 5dc2cfdd..503087d1 100644
                      fprintf(stderr, "[RSX metal] unit %u samples the surface the pass "
                                      "draws into (0x%08X); reading the zero texture\n",
                              u, t->offset); }
-@@ -2069,7 +2708,7 @@ static int ds_slot_for(const rsx_state* st)
+@@ -2069,7 +2709,7 @@ static int ds_slot_for(const rsx_state* st)
  static void record_draw(const rsx_state* st, u32 prim, u32 base, u32 count,
                          IndexResolver resolve)
  {
@@ -19058,7 +19145,7 @@ index 5dc2cfdd..503087d1 100644
      if (s_rec_count >= MTL_MAX_RECORDS) { s_dropped_records++; return; }
  
      MtlRecord* r = &s_records[s_rec_count];
-@@ -2193,16 +2832,18 @@ static NSString* const kBuiltinMSL = @
+@@ -2193,16 +2833,18 @@ static NSString* const kBuiltinMSL = @
  "#include <metal_stdlib>\n"
  "using namespace metal;\n"
  "struct VIn  { float4 pos [[attribute(0)]]; float4 col [[attribute(3)]]; float4 tc [[attribute(8)]]; };\n"
@@ -19079,7 +19166,7 @@ index 5dc2cfdd..503087d1 100644
  
  static u32 blend_key(const MtlDraw* d)
  {
-@@ -2550,47 +3191,98 @@ static void release_surfaces(void)
+@@ -2550,47 +3192,101 @@ static void release_surfaces(void)
   * --------------------------------------------------------------------------*/
  
  #include "rsx_draw_engine.h"
@@ -19184,6 +19271,9 @@ index 5dc2cfdd..503087d1 100644
 +     * FP text are kept to build pso_ms, the variant reading the live 2x twin at
 +     * t16 for unit ms_unit with swizzle ms_swz, lazily (eng_pso_ms). */
 +    u32 plain_taps;
++#if !TARGET_OS_IPHONE
++    u32 hud_ramp_units;
++#endif
 +    u8 ms_unit, ms_tried;
 +    MTLTextureSwizzleChannels ms_swz;
 +    id<MTLRenderPipelineState> pso_ms;
@@ -19192,7 +19282,7 @@ index 5dc2cfdd..503087d1 100644
  } EngPipeline;
  static EngPipeline s_eng_pipe[ENG_MAX_PIPES];
  static u32 s_eng_pipe_count;
-@@ -2606,13 +3298,24 @@ typedef struct { u64 key; id<MTLSamplerState> samp; } EngSampler;
+@@ -2606,13 +3302,24 @@ typedef struct { u64 key; id<MTLSamplerState> samp; } EngSampler;
  static EngSampler s_eng_samp[ENG_MAX_SAMPLERS];
  static u32 s_eng_samp_count;
  
@@ -19219,7 +19309,7 @@ index 5dc2cfdd..503087d1 100644
  } EngRecKind;
  
  typedef struct {
-@@ -2623,10 +3326,17 @@ typedef struct {
+@@ -2623,10 +3330,17 @@ typedef struct {
      u32 nrt;
      u32 depth;
      u32 pipeline;
@@ -19237,7 +19327,7 @@ index 5dc2cfdd..503087d1 100644
      u32 ps_cb_off, ps_cb_bytes;
      u32 tex[RSX_BE_MAX_TEXTURES];
      int samp[RSX_BE_MAX_TEXTURES];
-@@ -2635,93 +3345,189 @@ typedef struct {
+@@ -2635,93 +3349,189 @@ typedef struct {
      float vp[4];
      u32   sc[4];
      u32   stencil_ref;
@@ -19285,6 +19375,27 @@ index 5dc2cfdd..503087d1 100644
 -static NSMutableArray<id<MTLBuffer>>* s_eng_stage_pool;
 -static pthread_mutex_t s_eng_stage_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 -enum { ENG_STAGE_POOL_KEEP = 8 };
+-
+-/* What the bind_* calls have accumulated for the next draw. */
+-static EngRecord s_eng_pending;
+-
+-/* The blit and depth-resolve helpers, and their sampler. */
+-static id<MTLLibrary>             s_eng_helper_lib;
+-static id<MTLRenderPipelineState> s_eng_blit_pso;
+-static MTLPixelFormat             s_eng_blit_pso_fmt;
+-static id<MTLRenderPipelineState> s_eng_depth_pso;
+-/* depth_as_color's passes: [0] A8R8G8B8 bytes into RGBA8, [1] DEPTH16 into R16. */
+-static id<MTLRenderPipelineState> s_eng_depth_color_pso[2];
+-static int                        s_eng_depth_color_failed;
+-static id<MTLSamplerState>        s_eng_point_sampler;
+-static id<MTLSamplerState>        s_eng_linear_sampler;   /* FXAA's taps */
+-/* Rectangle clears (eng_encode_clear_rect): a colour pipeline per target
+- * format, one depth/stencil pipeline per zeta format, and a depth/stencil
+- * state per RSX_BE_CLEAR_DEPTH | RSX_BE_CLEAR_STENCIL combination. */
+-#define ENG_CLEAR_PSOS 8
+-static struct { MTLPixelFormat fmt; id<MTLRenderPipelineState> pso; } s_eng_clear_pso[ENG_CLEAR_PSOS];
+-static u32 s_eng_clear_pso_count;
+-static id<MTLDepthStencilState>   s_eng_clear_ds[4];
 +static struct { u32 off, bytes; } s_eng_ps_cb; /* last immutable block in this arena */
 +/* Shared staging buffers are writable only before their submission or after
 + * its command buffer completes. Keep one extra slot beyond the present limit. */
@@ -19322,8 +19433,7 @@ index 5dc2cfdd..503087d1 100644
 +static double s_eng_snapshot_log_time;
 +#endif
  
--/* What the bind_* calls have accumulated for the next draw. */
--static EngRecord s_eng_pending;
+-/* Post-processing in the present, read once; unset, the present is the plain
 +static int eng_snapshot_reserve(void* user, u32 bytes, rsx_packed_vertices* out)
 +{
 +    (void)user;
@@ -19367,8 +19477,7 @@ index 5dc2cfdd..503087d1 100644
 +#endif
 +    return 0;
 +}
- 
--/* The blit and depth-resolve helpers, and their sampler. */
++
 +static int eng_snapshot_packed_vertices(void* user, const rsx_vertex_fetch_plan* plan,
 +    const rsx_vertex_ref* refs, u32 count, int sparse, rsx_packed_vertices* out)
 +{
@@ -19415,13 +19524,9 @@ index 5dc2cfdd..503087d1 100644
 +static EngRecord s_eng_pending;
 +
 +/* The blit and depth-resolve helpers, and their sampler. */
- static id<MTLLibrary>             s_eng_helper_lib;
- static id<MTLRenderPipelineState> s_eng_blit_pso;
- static MTLPixelFormat             s_eng_blit_pso_fmt;
--static id<MTLRenderPipelineState> s_eng_depth_pso;
--/* depth_as_color's passes: [0] A8R8G8B8 bytes into RGBA8, [1] DEPTH16 into R16. */
--static id<MTLRenderPipelineState> s_eng_depth_color_pso[2];
--static int                        s_eng_depth_color_failed;
++static id<MTLLibrary>             s_eng_helper_lib;
++static id<MTLRenderPipelineState> s_eng_blit_pso;
++static MTLPixelFormat             s_eng_blit_pso_fmt;
 +static id<MTLRenderPipelineState> s_eng_depth_pso, s_eng_depth_packed_pso;
 +static id<MTLRenderPipelineState> s_eng_depth_ms_pso[2];  /* float, packed */
 +static id<MTLComputePipelineState> s_eng_color_ms_pso[2]; /* rg16, b8 */
@@ -19430,17 +19535,10 @@ index 5dc2cfdd..503087d1 100644
 +static id<MTLComputePipelineState> s_eng_readback_b8_pso;
 +static id<MTLRenderPipelineState> s_eng_clear_b8_rect_pso;
 +static id<MTLComputePipelineState> s_eng_b8_seed_pso;
- static id<MTLSamplerState>        s_eng_point_sampler;
- static id<MTLSamplerState>        s_eng_linear_sampler;   /* FXAA's taps */
--/* Rectangle clears (eng_encode_clear_rect): a colour pipeline per target
-- * format, one depth/stencil pipeline per zeta format, and a depth/stencil
-- * state per RSX_BE_CLEAR_DEPTH | RSX_BE_CLEAR_STENCIL combination. */
--#define ENG_CLEAR_PSOS 8
--static struct { MTLPixelFormat fmt; id<MTLRenderPipelineState> pso; } s_eng_clear_pso[ENG_CLEAR_PSOS];
--static u32 s_eng_clear_pso_count;
--static id<MTLDepthStencilState>   s_eng_clear_ds[4];
- 
- /* Post-processing in the present, read once; unset, the present is the plain
++static id<MTLSamplerState>        s_eng_point_sampler;
++static id<MTLSamplerState>        s_eng_linear_sampler;   /* FXAA's taps */
++
++/* Post-processing in the present, read once; unset, the present is the plain
   * sample (and gamma) it always was.
   *   PS3_AA=fxaa        FXAA 3.11 (quality preset 29) on the display buffer,
   *                      at the guest's resolution, before the present
@@ -19485,7 +19583,7 @@ index 5dc2cfdd..503087d1 100644
  
  static float eng_sharpen_from(const char* e)
  {
-@@ -2729,46 +3535,220 @@ static float eng_sharpen_from(const char* e)
+@@ -2729,46 +3539,220 @@ static float eng_sharpen_from(const char* e)
      const double v = strtod(e, NULL);
      return !(v > 0.0) ? 0.0f : v > 1.0 ? 1.0f : (float)v;
  }
@@ -19738,7 +19836,7 @@ index 5dc2cfdd..503087d1 100644
  static NSString* const kEngHelperMSL = @
  "#include <metal_stdlib>\n"
  "using namespace metal;\n"
-@@ -2779,26 +3759,17 @@ static NSString* const kEngHelperMSL = @
+@@ -2779,26 +3763,17 @@ static NSString* const kEngHelperMSL = @
  "    o.uv = float2(p.x, 1.0 - p.y);\n"
  "    return o;\n"
  "}\n"
@@ -19770,7 +19868,7 @@ index 5dc2cfdd..503087d1 100644
  "fragment float4 eng_present_fs(BOut i [[stage_in]],\n"
  "                               texture2d<float> src [[texture(0)]],\n"
  "                               sampler s [[sampler(0)]],\n"
-@@ -2823,15 +3794,6 @@ static NSString* const kEngHelperMSL = @
+@@ -2823,15 +3798,6 @@ static NSString* const kEngHelperMSL = @
  "        float3 w = amp * (-1.0 / mix(8.0, 5.0, saturate(p.sharp)));\n"
  "        c.rgb = saturate((b * w + l * w + r * w + h * w + e) / (1.0 + 4.0 * w));\n"
  "    }\n"
@@ -19786,7 +19884,7 @@ index 5dc2cfdd..503087d1 100644
  "    if (p.gamma != 1.0) c.rgb = pow(max(c.rgb, 0.0), float3(p.gamma));\n"
  "    return c;\n"
  "}\n"
-@@ -2923,45 +3885,122 @@ static NSString* const kEngHelperMSL = @
+@@ -2923,45 +3889,122 @@ static NSString* const kEngHelperMSL = @
  "    else           posM.y += pixelOffsetSubpix * lengthSign;\n"
  "    return float4(t.sample(s, posM).rgb, rgbyM.a);\n"
  "}\n"
@@ -19851,20 +19949,6 @@ index 5dc2cfdd..503087d1 100644
 +"    uint2 p=local+origin;\n"
 +"    if(p.x>=dst.get_width() || p.y>=dst.get_height()) return;\n"
 +"    dst.write(float4(src.read(uint2(float2(p)*scale)).b,0,0,1),p);\n"
-+"}\n"
-+"kernel void eng_readback_b8(texture2d<float,access::read> src [[texture(0)]],\n"
-+"    device uchar* dst [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
-+"    if(p.x>=src.get_width() || p.y>=src.get_height()) return;\n"
-+"    dst[p.y*src.get_width()+p.x]=uchar(round(src.read(p).b*255.0));\n"
-+"}\n"
-+/* Same, from a live 2-sample target: packed texel x is sample x&1 of x/2. */
-+"kernel void eng_color_rg16_ms(texture2d_ms<float,access::read> src [[texture(0)]],\n"
-+"    texture2d<uint,access::write> dst [[texture(1)]], constant float2& scale [[buffer(0)]],\n"
-+"    uint2 p [[thread_position_in_grid]]) {\n"
-+"    if(p.x>=dst.get_width() || p.y>=dst.get_height()) return;\n"
-+"    uint2 q=uint2(float2(p)*scale);\n"
-+"    uint4 b=uint4(round(src.read(uint2(q.x/2u,q.y),q.x&1u)*255.0));\n"
-+"    dst.write(uint4((b.a<<8)|b.r,(b.g<<8)|b.b,0,0),p);\n"
  "}\n"
 -"static uint eng_depth_round(float d, uint bits) {\n"
 -"    if (d >= 1.0) return (1u << bits) - 1u;\n"
@@ -19874,6 +19958,27 @@ index 5dc2cfdd..503087d1 100644
 -"    const ulong m = (ulong)((b & 0x7FFFFFu) | (e ? 0x800000u : 0u));\n"
 -"    const uint s = 150u - max(e, 1u);\n"
 -"    return s < 64u ? (uint)(((m << bits) - m + (1ul << (s - 1u))) >> s) : 0u;\n"
++"kernel void eng_readback_b8(texture2d<float,access::read> src [[texture(0)]],\n"
++"    device uchar* dst [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
++"    if(p.x>=src.get_width() || p.y>=src.get_height()) return;\n"
++"    dst[p.y*src.get_width()+p.x]=uchar(round(src.read(p).b*255.0));\n"
+ "}\n"
+-"fragment float4 eng_depth_argb_fs(AOut i [[stage_in]],\n"
+-"                                  depth2d<float> src [[texture(0)]]) {\n"
+-"    const uint v = eng_depth_round(src.read(uint2(i.pos.xy)), 24u);\n"
+-"    return float4(float((v >> 8) & 0xFFu), float(v & 0xFFu), 0.0, float(v >> 16)) / 255.0;\n"
++/* Same, from a live 2-sample target: packed texel x is sample x&1 of x/2. */
++"kernel void eng_color_rg16_ms(texture2d_ms<float,access::read> src [[texture(0)]],\n"
++"    texture2d<uint,access::write> dst [[texture(1)]], constant float2& scale [[buffer(0)]],\n"
++"    uint2 p [[thread_position_in_grid]]) {\n"
++"    if(p.x>=dst.get_width() || p.y>=dst.get_height()) return;\n"
++"    uint2 q=uint2(float2(p)*scale);\n"
++"    uint4 b=uint4(round(src.read(uint2(q.x/2u,q.y),q.x&1u)*255.0));\n"
++"    dst.write(uint4((b.a<<8)|b.r,(b.g<<8)|b.b,0,0),p);\n"
+ "}\n"
+-"fragment float4 eng_depth_d16_fs(AOut i [[stage_in]],\n"
+-"                                 depth2d<float> src [[texture(0)]]) {\n"
+-"    return float4(float(eng_depth_round(src.read(uint2(i.pos.xy)), 16u)) / 65535.0, 0.0, 0.0, 1.0);\n"
 +"kernel void eng_color_b8_ms(texture2d_ms<float,access::read> src [[texture(0)]],\n"
 +"    texture2d<float,access::write> dst [[texture(1)]], constant float2& scale [[buffer(0)]],\n"
 +"    constant uint2& origin [[buffer(1)]], uint2 local [[thread_position_in_grid]]) {\n"
@@ -19881,11 +19986,7 @@ index 5dc2cfdd..503087d1 100644
 +"    if(p.x>=dst.get_width() || p.y>=dst.get_height()) return;\n"
 +"    uint2 q=uint2(float2(p)*scale);\n"
 +"    dst.write(float4(src.read(uint2(q.x/2u,q.y),q.x&1u).b,0,0,1),p);\n"
- "}\n"
--"fragment float4 eng_depth_argb_fs(AOut i [[stage_in]],\n"
--"                                  depth2d<float> src [[texture(0)]]) {\n"
--"    const uint v = eng_depth_round(src.read(uint2(i.pos.xy)), 24u);\n"
--"    return float4(float((v >> 8) & 0xFFu), float(v & 0xFFu), 0.0, float(v >> 16)) / 255.0;\n"
++"}\n"
 +/* HUD textures (TODO 2.7): clamped Catmull-Rom upscale on premultiplied
 + * colour; the 2x2 neighbourhood clamp removes the ringing. */
 +"kernel void eng_hud_upscale(texture2d<float> src [[texture(0)]],\n"
@@ -19934,10 +20035,7 @@ index 5dc2cfdd..503087d1 100644
 +"    uint2 q=p*guest/uint2(dst.get_width(),dst.get_height());\n"
 +"    float b=float(src[q.y*guest.x+q.x])/255.0f;\n"
 +"    dst.write(float4(b,b,b,1.0f),p);\n"
- "}\n"
--"fragment float4 eng_depth_d16_fs(AOut i [[stage_in]],\n"
--"                                 depth2d<float> src [[texture(0)]]) {\n"
--"    return float4(float(eng_depth_round(src.read(uint2(i.pos.xy)), 16u)) / 65535.0, 0.0, 0.0, 1.0);\n"
++"}\n"
 +"fragment float eng_depth_fs(BOut i [[stage_in]],\n"
 +"                            depth2d<float> src [[texture(0)]],\n"
 +"                            sampler s [[sampler(0)]]) {\n"
@@ -19945,7 +20043,7 @@ index 5dc2cfdd..503087d1 100644
  "}\n";
  
  static u32 eng_obj_add(id<MTLTexture> t)
-@@ -2971,13 +4010,79 @@ static u32 eng_obj_add(id<MTLTexture> t)
+@@ -2971,13 +4014,79 @@ static u32 eng_obj_add(id<MTLTexture> t)
      if (s_eng_obj_free_count) {
          slot = s_eng_obj_free[--s_eng_obj_free_count];
      } else {
@@ -20026,7 +20124,7 @@ index 5dc2cfdd..503087d1 100644
  static id<MTLTexture> eng_obj(u32 handle)
  {
      return (handle && handle <= s_eng_obj_count) ? s_eng_obj[handle - 1] : nil;
-@@ -2988,11 +4093,20 @@ static id<MTLTexture> eng_obj(u32 handle)
+@@ -2988,11 +4097,20 @@ static id<MTLTexture> eng_obj(u32 handle)
   * Submitted command buffers retain the objects for the GPU's remaining work. */
  static void eng_collect_retired_objects(void)
  {
@@ -20048,7 +20146,7 @@ index 5dc2cfdd..503087d1 100644
          s_eng_obj_free[s_eng_obj_free_count++] = i;
      }
  }
-@@ -3013,6 +4127,106 @@ static void eng_obj_release(void* user, u32 handle)
+@@ -3013,6 +4131,106 @@ static void eng_obj_release(void* user, u32 handle)
      eng_collect_retired_objects();
  }
  
@@ -20155,7 +20253,7 @@ index 5dc2cfdd..503087d1 100644
  static MTLPixelFormat eng_pixel_format(rsx_be_format f)
  {
      switch (f) {
-@@ -3035,74 +4249,102 @@ static MTLPixelFormat eng_pixel_format(rsx_be_format f)
+@@ -3035,74 +4253,102 @@ static MTLPixelFormat eng_pixel_format(rsx_be_format f)
  /* ---- staging ------------------------------------------------------------- */
  
  static void eng_encode_and_commit(id<MTLTexture> present_dst);
@@ -20305,7 +20403,7 @@ index 5dc2cfdd..503087d1 100644
      }
      *out_off = start;
      s_eng_stage_used = start + bytes;
-@@ -3117,45 +4359,41 @@ static int eng_stage_copy(const void* src, u32 bytes, u32* out_off)
+@@ -3117,45 +4363,41 @@ static int eng_stage_copy(const void* src, u32 bytes, u32* out_off)
      return 1;
  }
  
@@ -20386,7 +20484,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  /* ---- lifecycle ----------------------------------------------------------- */
-@@ -3163,15 +4401,88 @@ static int eng_record_room(void)
+@@ -3163,15 +4405,88 @@ static int eng_record_room(void)
  static int eng_init(void* user, u32 width, u32 height)
  {
      (void)user; (void)width; (void)height;
@@ -20476,7 +20574,7 @@ index 5dc2cfdd..503087d1 100644
      MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
      sd.minFilter = MTLSamplerMinMagFilterNearest;
      sd.magFilter = MTLSamplerMinMagFilterNearest;
-@@ -3184,20 +4495,42 @@ static int eng_init(void* user, u32 width, u32 height)
+@@ -3184,20 +4499,42 @@ static int eng_init(void* user, u32 width, u32 height)
      return s_eng_point_sampler && s_eng_linear_sampler ? 0 : -1;
  }
  
@@ -20526,7 +20624,7 @@ index 5dc2cfdd..503087d1 100644
      }
      for (u32 i = 0; i < s_eng_func_count; i++) s_eng_func[i].fn = nil;
      for (u32 i = 0; i < s_eng_samp_count; i++) s_eng_samp[i].samp = nil;
-@@ -3205,37 +4538,46 @@ static void eng_shutdown(void* user)
+@@ -3205,37 +4542,46 @@ static void eng_shutdown(void* user)
      memset(s_eng_obj_retired, 0, sizeof s_eng_obj_retired);
      s_eng_pipe_count = s_eng_func_count = s_eng_samp_count = s_eng_view_count = 0;
      s_eng_rec_count = 0;
@@ -20593,7 +20691,7 @@ index 5dc2cfdd..503087d1 100644
  static void eng_submit_and_wait(void* user, u32 reason)
  {
      (void)user;
-@@ -3253,8 +4595,18 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+@@ -3253,8 +4599,18 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
      MTLTextureDescriptor* td = [MTLTextureDescriptor new];
      td.textureType      = (faces == 6) ? MTLTextureTypeCube : MTLTextureType2D;
      td.pixelFormat      = eng_pixel_format(fmt);
@@ -20614,7 +20712,7 @@ index 5dc2cfdd..503087d1 100644
      td.mipmapLevelCount = mips ? mips : 1;
      td.usage            = MTLTextureUsageShaderRead;
      /* The crossbar's selectors arrive in its own A,R,G,B field order; destR is
-@@ -3264,7 +4616,10 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+@@ -3264,7 +4620,10 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
      td.swizzle = MTLTextureSwizzleChannelsMake(
          swizzle_sel(sel[1]), swizzle_sel(sel[2]),
          swizzle_sel(sel[3]), swizzle_sel(sel[0]));
@@ -20626,7 +20724,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  static void eng_texture_upload(void* user, u32 handle, u32 face, u32 mip,
-@@ -3274,6 +4629,32 @@ static void eng_texture_upload(void* user, u32 handle, u32 face, u32 mip,
+@@ -3274,6 +4633,32 @@ static void eng_texture_upload(void* user, u32 handle, u32 face, u32 mip,
      (void)user; (void)rows;
      id<MTLTexture> t = eng_obj(handle);
      if (!t || !src || !row_bytes) return;
@@ -20659,7 +20757,7 @@ index 5dc2cfdd..503087d1 100644
      [t replaceRegion:MTLRegionMake2D(0, 0, w, h)
           mipmapLevel:mip
                 slice:face
-@@ -3302,7 +4683,9 @@ static u32 eng_texture_create_3d(void* user, rsx_be_format fmt, u32 w, u32 h,
+@@ -3302,7 +4687,9 @@ static u32 eng_texture_create_3d(void* user, rsx_be_format fmt, u32 w, u32 h,
      td.swizzle = MTLTextureSwizzleChannelsMake(
          swizzle_sel(sel[1]), swizzle_sel(sel[2]),
          swizzle_sel(sel[3]), swizzle_sel(sel[0]));
@@ -20670,7 +20768,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  static void eng_texture_upload_3d(void* user, u32 handle, u32 z, u32 mip,
-@@ -3311,17 +4694,18 @@ static void eng_texture_upload_3d(void* user, u32 handle, u32 z, u32 mip,
+@@ -3311,17 +4698,18 @@ static void eng_texture_upload_3d(void* user, u32 handle, u32 z, u32 mip,
      (void)user;
      id<MTLTexture> t = eng_obj(handle);
      if (!t || !src || !row_bytes) return;
@@ -20695,7 +20793,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
-@@ -3329,221 +4713,649 @@ static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+@@ -3329,221 +4717,649 @@ static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
  {
      (void)user;
      if (!s_dev || !w || !h) return 0;
@@ -21017,8 +21115,6 @@ index 5dc2cfdd..503087d1 100644
      (void)user;
 -    id<MTLTexture> d = eng_obj(dst);
 -    if (!eng_obj(depth) || !d || !s_eng_depth_pso || [d pixelFormat] != MTLPixelFormatR32Float)
--        return 0;
--    if (s_eng_rec_count >= ENG_MAX_RECORDS) { s_eng_dropped++; return 0; }
 +    return eng_color_b8_convert(surface,w,h,0,0,NULL);
 +}
 +
@@ -21034,7 +21130,8 @@ index 5dc2cfdd..503087d1 100644
 +        if (!dst || dst.pixelFormat != MTLPixelFormatR8Unorm || dst.width != w || dst.height != h)
 +            return 0;
 +    } else if (rect[0] || rect[1] || rect[2] != w || rect[3] != h) {
-+        return 0;
+         return 0;
+-    if (s_eng_rec_count >= ENG_MAX_RECORDS) { s_eng_dropped++; return 0; }
 +    }
 +    return eng_color_b8_convert(surface,w,h,mirror,0,rect);
 +}
@@ -21452,7 +21549,7 @@ index 5dc2cfdd..503087d1 100644
  static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_hlsl,
                                 const rsx_be_render_state* rs,
                                 const rsx_vertex_layout_plan* layout,
-@@ -3554,7 +5366,7 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+@@ -3554,7 +5370,7 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
      if (!s_dev || !s_guest_shaders || !vertex_stride) return 0;
      if (!rt_count) rt_count = 1;
      if (rt_count > RSX_BE_MAX_COLOR_TARGETS) rt_count = RSX_BE_MAX_COLOR_TARGETS;
@@ -21461,7 +21558,7 @@ index 5dc2cfdd..503087d1 100644
      id<MTLFunction> vs = eng_function(vs_hlsl, RSX_SHADER_STAGE_VERTEX, "vp");
      if (!vs) return 0;
      id<MTLFunction> fs = eng_function(ps_hlsl, RSX_SHADER_STAGE_FRAGMENT, "fp");
-@@ -3632,13 +5444,33 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+@@ -3632,13 +5448,33 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
      }
  
      NSError* err = nil;
@@ -21496,7 +21593,7 @@ index 5dc2cfdd..503087d1 100644
  
      /* Depth and stencil are pipeline state in D3D12 and an encoder object in
       * Metal, so the engine's render state splits here rather than upstream. */
-@@ -3674,7 +5506,22 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+@@ -3674,7 +5510,27 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
  
      const u32 slot = s_eng_pipe_count++;
      s_eng_pipe[slot].pso = pso;
@@ -21511,6 +21608,11 @@ index 5dc2cfdd..503087d1 100644
 +        if (binding.type == MTLBindingTypeTexture && binding.index < RSX_BE_MAX_TEXTURES)
 +            s_eng_pipe[slot].texture_types[binding.index] =
 +                (u8)(((id<MTLTextureBinding>)binding).textureType + 1);
++#if !TARGET_OS_IPHONE
++    const char* ramp_skip = getenv("RSX_METAL_HUD_RAMP_SKIP");
++    s_eng_pipe[slot].hud_ramp_units = ramp_skip && strcmp(ramp_skip, "0") == 0
++        ? 0 : rsx_hlsl_hud_ramp_units(ps_hlsl);
++#endif
 +    s_eng_pipe[slot].plain_taps = eng_plain_tap_units(ps_hlsl);
 +    s_eng_pipe[slot].ms_tried = 0;
 +    s_eng_pipe[slot].pso_ms = nil;
@@ -21519,7 +21621,7 @@ index 5dc2cfdd..503087d1 100644
      /* CULL_FACE FRONT=0x0404 BACK=0x0405 FRONT_AND_BACK=0x0408 (front here,
       * as in the D3D12 engine); FRONT_FACE CW=0x0900 CCW=0x0901. */
      s_eng_pipe[slot].cull = MTLCullModeNone;
-@@ -3686,16 +5533,21 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+@@ -3686,16 +5542,21 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
      s_eng_pipe[slot].winding = (rs->front_face == 0x0901u)
                                     ? MTLWindingCounterClockwise
                                     : MTLWindingClockwise;
@@ -21542,7 +21644,7 @@ index 5dc2cfdd..503087d1 100644
      }
  }
  
-@@ -3705,8 +5557,8 @@ static void eng_pipeline_release(void* user, u32 pipeline)
+@@ -3705,8 +5566,8 @@ static void eng_pipeline_release(void* user, u32 pipeline)
   * linearly through a mip chain, which is where a surface seen at a grazing
   * angle (a road, a wall along the view) blurs. Point-filtered and unmipped
   * samplers -- lookup tables, render targets, UI -- keep their filtering, so
@@ -21553,7 +21655,7 @@ index 5dc2cfdd..503087d1 100644
  static int eng_aniso_from(const char* e)
  {
      if (!e || !*e) return 0;
-@@ -3716,26 +5568,63 @@ static int eng_aniso_from(const char* e)
+@@ -3716,26 +5577,63 @@ static int eng_aniso_from(const char* e)
  
  static int eng_aniso(void)
  {
@@ -21623,7 +21725,7 @@ index 5dc2cfdd..503087d1 100644
      MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
      sd.minFilter = d->min_linear ? MTLSamplerMinMagFilterLinear
                                   : MTLSamplerMinMagFilterNearest;
-@@ -3749,20 +5638,13 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d)
+@@ -3749,20 +5647,13 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d)
      sd.sAddressMode = gcm_wrap_to_metal(d->wrap_s);
      sd.tAddressMode = gcm_wrap_to_metal(d->wrap_t);
      sd.rAddressMode = gcm_wrap_to_metal(d->wrap_r);
@@ -21651,7 +21753,7 @@ index 5dc2cfdd..503087d1 100644
      id<MTLSamplerState> s = [s_dev newSamplerStateWithDescriptor:sd];
      if (!s) return -1;
      const int slot = (int)s_eng_samp_count++;
-@@ -3785,17 +5667,86 @@ static void eng_bind_targets(void* user, const u32* surfaces, u32 count,
+@@ -3785,17 +5676,86 @@ static void eng_bind_targets(void* user, const u32* surfaces, u32 count,
  static void eng_bind_pipeline(void* user, u32 pipeline)
  { (void)user; s_eng_pending.pipeline = pipeline; }
  
@@ -21739,7 +21841,7 @@ index 5dc2cfdd..503087d1 100644
      s_eng_pending.ps_cb_bytes = bytes;
  }
  
-@@ -3805,6 +5756,7 @@ static void eng_bind_textures(void* user, const u32* textures,
+@@ -3805,6 +5765,7 @@ static void eng_bind_textures(void* user, const u32* textures,
      (void)user;
      for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
          s_eng_pending.tex[u]  = ((mask >> u) & 1u) ? textures[u] : 0;
@@ -21747,7 +21849,7 @@ index 5dc2cfdd..503087d1 100644
          s_eng_pending.samp[u] = ((mask >> u) & 1u) ? eng_sampler_slot(&samplers[u]) : -1;
      }
  }
-@@ -3815,6 +5767,7 @@ static void eng_bind_vertex_textures(void* user, const u32* textures,
+@@ -3815,6 +5776,7 @@ static void eng_bind_vertex_textures(void* user, const u32* textures,
      (void)user;
      for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) {
          s_eng_pending.vtex[u]  = ((mask >> u) & 1u) ? textures[u] : 0;
@@ -21755,7 +21857,7 @@ index 5dc2cfdd..503087d1 100644
          s_eng_pending.vsamp[u] = ((mask >> u) & 1u) ? eng_sampler_slot(&samplers[u]) : -1;
      }
  }
-@@ -3836,17 +5789,30 @@ static void eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
+@@ -3836,17 +5798,30 @@ static void eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
  static void eng_set_stencil_ref(void* user, u32 ref)
  { (void)user; s_eng_pending.stencil_ref = ref; }
  
@@ -21793,7 +21895,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  static void eng_draw(void* user, rsx_topology topology, const void* vertices,
-@@ -3855,18 +5821,12 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices,
+@@ -3855,18 +5830,12 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices,
  {
      (void)user;
      if (!vertex_count || !stride) return;
@@ -21818,7 +21920,7 @@ index 5dc2cfdd..503087d1 100644
  
      EngRecord* r = &s_eng_rec[s_eng_rec_count++];
      *r = s_eng_pending;
-@@ -3877,6 +5837,134 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices,
+@@ -3877,6 +5846,134 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices,
      r->vertex_count = vertex_count;
      r->ib_off       = ib_off;
      r->index_count  = indices ? index_count : 0;
@@ -21953,7 +22055,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  static void eng_clear_color(void* user, u32 surface, const float rgba[4])
-@@ -3888,7 +5976,7 @@ static void eng_clear_color(void* user, u32 surface, const float rgba[4])
+@@ -3888,7 +5985,7 @@ static void eng_clear_color(void* user, u32 surface, const float rgba[4])
                     ((u32)(rgba[0] * 255.0f + 0.5f) << 16) |
                     ((u32)(rgba[1] * 255.0f + 0.5f) <<  8) |
                      (u32)(rgba[2] * 255.0f + 0.5f);
@@ -21962,7 +22064,7 @@ index 5dc2cfdd..503087d1 100644
      EngRecord* r = &s_eng_rec[s_eng_rec_count++];
      memset(r, 0, sizeof *r);
      r->kind  = ENG_REC_CLEAR_COLOR;
-@@ -3897,11 +5985,35 @@ static void eng_clear_color(void* user, u32 surface, const float rgba[4])
+@@ -3897,11 +5994,35 @@ static void eng_clear_color(void* user, u32 surface, const float rgba[4])
      memcpy(r->clear_rgba, rgba, sizeof r->clear_rgba);
  }
  
@@ -21999,7 +22101,7 @@ index 5dc2cfdd..503087d1 100644
      EngRecord* r = &s_eng_rec[s_eng_rec_count++];
      memset(r, 0, sizeof *r);
      r->kind = ENG_REC_CLEAR_DS;
-@@ -3911,72 +6023,165 @@ static void eng_clear_depth_stencil(void* user, u32 depth, u32 flags,
+@@ -3911,72 +6032,169 @@ static void eng_clear_depth_stencil(void* user, u32 depth, u32 flags,
      r->clear_stencil = stencil;
  }
  
@@ -22151,6 +22253,10 @@ index 5dc2cfdd..503087d1 100644
 +    const EngRecord* previous = bound->previous;
 +    if (r->ps_cb_bytes && (!previous || !previous->ps_cb_bytes || previous->ps_cb_off != r->ps_cb_off))
 +        [enc setFragmentBuffer:stage offset:r->ps_cb_off atIndex:1];
++#if !TARGET_OS_IPHONE
++    const int sharpen_hud = s_hud_target && target == s_hud_target &&
++        atomic_load_explicit(&s_hud_sharp_live, memory_order_relaxed);
++#endif
      for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
 -        id<MTLTexture> t = eng_obj(r->tex[u]);
 -        [enc setFragmentTexture:(t ? t : s_null_tex) atIndex:(NSUInteger)u];
@@ -22161,15 +22267,15 @@ index 5dc2cfdd..503087d1 100644
 +        id<MTLTexture> t = (int)u == ms_u ? nil : eng_obj(r->tex[u]);
 +#if !TARGET_OS_IPHONE
 +        t = eng_temporal_view(r->tex[u], t);
-+        if (s_hud_target && target == s_hud_target && t && s_hud_up[r->tex[u] - 1] &&
-+            atomic_load_explicit(&s_hud_sharp_live, memory_order_relaxed))
-+            t = s_hud_up[r->tex[u] - 1];
++        const int use_hud_up = sharpen_hud && !(p->hud_ramp_units & (1u << u)) &&
++            t && s_hud_up[r->tex[u] - 1] != nil;
++        if (use_hud_up) t = s_hud_up[r->tex[u] - 1];
 +        { static int hl = -1; if (hl < 0) hl = getenv("RSX_METAL_HUD_LOG") ? 1 : 0;
 +          if (hl && s_hud_target && target == s_hud_target && t && r->tex[u] && (s_hud_log_frames % 240) == 0)
 +              fprintf(stderr, "[hudlog] f=%u unit=%u h=%u %lux%lu fmt=%lu guest=%u up=%u\n", s_hud_log_frames, u,
 +                      r->tex[u], (unsigned long)eng_obj(r->tex[u]).width, (unsigned long)eng_obj(r->tex[u]).height,
 +                      (unsigned long)eng_obj(r->tex[u]).pixelFormat, s_eng_obj_guest_tex[r->tex[u] - 1],
-+                      s_hud_up[r->tex[u] - 1] != nil); }
++                      use_hud_up); }
 +#endif
 +        if (p->texture_types[u] && (t ? t : s_null_tex).textureType != p->texture_types[u]-1)
 +            fprintf(stderr, "[RSX binding] pipeline=%u unit=%u handle=%u actual=%lu expected=%u size=%lux%lu\n",
@@ -22212,22 +22318,78 @@ index 5dc2cfdd..503087d1 100644
      /* An indexed draw is really indexed here: the index buffer is what keeps a
       * strip's shared vertices from being fetched and uploaded per triangle.
       * Only a rebuilt triangle list is ever indexed; points and lines arrive as
-@@ -4000,6 +6205,133 @@ static int eng_record_targets_are(const EngRecord* r, const u32* rt, u32 nrt)
+@@ -4000,148 +6218,197 @@ static int eng_record_targets_are(const EngRecord* r, const u32* rt, u32 nrt)
      return 1;
  }
  
+-/* A clear names a surface independently of any later draw's attachment set.
+- * Replay it alone when it cannot be folded into that draw's load actions. */
+-static int eng_encode_clear(id<MTLCommandBuffer> cb, const EngRecord* r)
 +/* RSX_METAL_DEPTH_PFV=1 restores #180 (PixelFormatView on every MSAA depth twin);
 + * default auto adds it only to a twin a pass writes stencil into (#209). */
 +static int eng_depth_pfv_always(void)
-+{
+ {
+-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+-    if (r->kind == ENG_REC_CLEAR_COLOR) {
+-        id<MTLTexture> t = eng_obj(r->rt[0]);
+-        if (!t) return 0;
+-        rp.colorAttachments[0].texture = t;
+-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+-        rp.colorAttachments[0].clearColor = MTLClearColorMake(
+-            r->clear_rgba[0], r->clear_rgba[1], r->clear_rgba[2], r->clear_rgba[3]);
+-    } else if (r->kind == ENG_REC_CLEAR_DS) {
+-        id<MTLTexture> t = eng_obj(r->depth);
+-        if (!t) return 0;
+-        rp.depthAttachment.texture = t;
+-        rp.depthAttachment.loadAction = (r->clear_flags & RSX_BE_CLEAR_DEPTH)
+-            ? MTLLoadActionClear : MTLLoadActionLoad;
+-        rp.depthAttachment.storeAction = MTLStoreActionStore;
+-        rp.depthAttachment.clearDepth = r->clear_depth;
+-        rp.stencilAttachment.texture = t;
+-        rp.stencilAttachment.loadAction = (r->clear_flags & RSX_BE_CLEAR_STENCIL)
+-            ? MTLLoadActionClear : MTLLoadActionLoad;
+-        rp.stencilAttachment.storeAction = MTLStoreActionStore;
+-        rp.stencilAttachment.clearStencil = r->clear_stencil;
+-        rp.renderTargetWidth = [t width];
+-        rp.renderTargetHeight = [t height];
+-    } else {
+-        return 0;
+-    }
+-    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+-    if (!enc) return 0;
+-    [enc endEncoding];
+-    return 1;
 +    static int on = -1;
 +    if (on < 0) { const char* e = getenv("RSX_METAL_DEPTH_PFV"); on = e && *e == '1'; }
 +    return on;
-+}
-+
+ }
+ 
+-/* The pipeline a rectangle clear of a `fmt` attachment draws with: colour, or
+- * depth and stencil for the zeta format. nil when it cannot be built. */
+-static id<MTLRenderPipelineState> eng_clear_pipeline(MTLPixelFormat fmt, int depth)
 +/* Does this MSAA twin need, and lack, the X32_Stencil8 view export reads stencil through? */
 +static int eng_msaa_lacks_stencil_view(id<MTLTexture> ms, int stencil)
-+{
+ {
+-    for (u32 k = 0; k < s_eng_clear_pso_count; k++)
+-        if (s_eng_clear_pso[k].fmt == fmt) return s_eng_clear_pso[k].pso;
+-    if (!s_eng_helper_lib || s_eng_clear_pso_count >= ENG_CLEAR_PSOS) return nil;
+-    MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
+-    pd.vertexFunction = [s_eng_helper_lib newFunctionWithName:@"eng_fullscreen_vs"];
+-    if (depth) {
+-        pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:@"eng_clear_depth_fs"];
+-        pd.depthAttachmentPixelFormat = fmt;
+-        if (fmt == MTLPixelFormatDepth32Float_Stencil8)   /* MTL_DEPTH_FORMAT */
+-            pd.stencilAttachmentPixelFormat = fmt;
+-    } else {
+-        pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:@"eng_clear_fs"];
+-        pd.colorAttachments[0].pixelFormat = fmt;
+-    }
+-    NSError* err = nil;
+-    id<MTLRenderPipelineState> pso = [s_dev newRenderPipelineStateWithDescriptor:pd error:&err];
+-    if (!pso) {
+-        fprintf(stderr, "[rsx engine/metal] rectangle clear pipeline failed: %s\n",
+-                [[err localizedDescription] UTF8String]);
 +    return ms && ms.pixelFormat == MTL_DEPTH_FORMAT && (stencil || eng_depth_pfv_always()) &&
 +           !(ms.usage & MTLTextureUsagePixelFormatView);
 +}
@@ -22245,8 +22407,12 @@ index 5dc2cfdd..503087d1 100644
 +        !(packed.usage & MTLTextureUsagePixelFormatView)) {
 +        static int warned;
 +        if (!warned) { warned = 1; fprintf(stderr, "[rsx engine/metal] 2x pass on the particle zeta: drawn at 1x\n"); }
-+        return nil;
-+    }
+         return nil;
+     }
+-    s_eng_clear_pso[s_eng_clear_pso_count].fmt = fmt;
+-    s_eng_clear_pso[s_eng_clear_pso_count].pso = pso;
+-    s_eng_clear_pso_count++;
+-    return pso;
 +#endif
 +    id<MTLTexture> existing = handle ? s_eng_msaa_obj[handle-1] : s_eng_msaa_fallback;
 +    if (existing && existing.width*2 == packed.width && existing.height == packed.height &&
@@ -22269,10 +22435,26 @@ index 5dc2cfdd..503087d1 100644
 +    if (handle) { s_eng_msaa_obj[handle-1] = result; s_eng_msaa_synced[handle-1] = 0; }
 +    else { s_eng_msaa_fallback = result; s_eng_msaa_fallback_synced = 0; }
 +    return result;
-+}
-+
+ }
+ 
+-/* A clear limited to the record's rectangle (sc): the attachment is loaded,
+- * and a full-target triangle under that scissor writes the clear colour, or
+- * the depth and stencil values with the test always passing. What lies
+- * outside the rectangle is kept -- the half of a split-screen target the
+- * other player's view was already drawn into. */
+-static int eng_encode_clear_rect(id<MTLCommandBuffer> cb, const EngRecord* r)
 +static int eng_msaa_keep(void)
-+{
+ {
+-    const int depth = r->kind == ENG_REC_CLEAR_DS;
+-    id<MTLTexture> t = eng_obj(depth ? r->depth : r->rt[0]);
+-    if (!t) return 0;
+-    const NSUInteger tw = [t width], th = [t height];
+-    if (r->sc[0] >= tw || r->sc[1] >= th) return 1;      /* nothing inside */
+-    MTLScissorRect sc = { r->sc[0], r->sc[1], r->sc[2], r->sc[3] };
+-    if (sc.x + sc.width > tw)  sc.width  = tw - sc.x;
+-    if (sc.y + sc.height > th) sc.height = th - sc.y;
+-    id<MTLRenderPipelineState> pso = eng_clear_pipeline([t pixelFormat], depth);
+-    if (!pso) return 0;
 +    static int on = -1;
 +    if (on < 0) { const char* e = getenv("RSX_METAL_MSAA_KEEP"); on = !(e && *e == '0'); }
 +    return on;
@@ -22342,86 +22524,32 @@ index 5dc2cfdd..503087d1 100644
 +    }
 +    return 1;
 +}
-+
- /* A clear names a surface independently of any later draw's attachment set.
-  * Replay it alone when it cannot be folded into that draw's load actions. */
- static int eng_encode_clear(id<MTLCommandBuffer> cb, const EngRecord* r)
-@@ -4033,196 +6365,1395 @@ static int eng_encode_clear(id<MTLCommandBuffer> cb, const EngRecord* r)
-     }
-     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-     if (!enc) return 0;
-+    enc.label = @"clear";
-     [enc endEncoding];
-     return 1;
- }
  
--/* The pipeline a rectangle clear of a `fmt` attachment draws with: colour, or
-- * depth and stencil for the zeta format. nil when it cannot be built. */
--static id<MTLRenderPipelineState> eng_clear_pipeline(MTLPixelFormat fmt, int depth)
--{
--    for (u32 k = 0; k < s_eng_clear_pso_count; k++)
--        if (s_eng_clear_pso[k].fmt == fmt) return s_eng_clear_pso[k].pso;
--    if (!s_eng_helper_lib || s_eng_clear_pso_count >= ENG_CLEAR_PSOS) return nil;
--    MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
--    pd.vertexFunction = [s_eng_helper_lib newFunctionWithName:@"eng_fullscreen_vs"];
--    if (depth) {
--        pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:@"eng_clear_depth_fs"];
--        pd.depthAttachmentPixelFormat = fmt;
--        if (fmt == MTLPixelFormatDepth32Float_Stencil8)   /* MTL_DEPTH_FORMAT */
--            pd.stencilAttachmentPixelFormat = fmt;
--    } else {
--        pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:@"eng_clear_fs"];
--        pd.colorAttachments[0].pixelFormat = fmt;
--    }
--    NSError* err = nil;
--    id<MTLRenderPipelineState> pso = [s_dev newRenderPipelineStateWithDescriptor:pd error:&err];
--    if (!pso) {
--        fprintf(stderr, "[rsx engine/metal] rectangle clear pipeline failed: %s\n",
--                [[err localizedDescription] UTF8String]);
--        return nil;
--    }
--    s_eng_clear_pso[s_eng_clear_pso_count].fmt = fmt;
--    s_eng_clear_pso[s_eng_clear_pso_count].pso = pso;
--    s_eng_clear_pso_count++;
--    return pso;
--}
--
--/* A clear limited to the record's rectangle (sc): the attachment is loaded,
-- * and a full-target triangle under that scissor writes the clear colour, or
-- * the depth and stencil values with the test always passing. What lies
-- * outside the rectangle is kept -- the half of a split-screen target the
-- * other player's view was already drawn into. */
--static int eng_encode_clear_rect(id<MTLCommandBuffer> cb, const EngRecord* r)
-+static int eng_encode_clear_b8_rect(id<MTLCommandBuffer> cb, const EngRecord* r)
- {
--    const int depth = r->kind == ENG_REC_CLEAR_DS;
--    id<MTLTexture> t = eng_obj(depth ? r->depth : r->rt[0]);
--    if (!t) return 0;
--    const NSUInteger tw = [t width], th = [t height];
--    if (r->sc[0] >= tw || r->sc[1] >= th) return 1;      /* nothing inside */
--    MTLScissorRect sc = { r->sc[0], r->sc[1], r->sc[2], r->sc[3] };
--    if (sc.x + sc.width > tw)  sc.width  = tw - sc.x;
--    if (sc.y + sc.height > th) sc.height = th - sc.y;
--    id<MTLRenderPipelineState> pso = eng_clear_pipeline([t pixelFormat], depth);
--    if (!pso) return 0;
-+    const u32 handle = r->rt[0];
-+    id<MTLTexture> target = eng_obj(handle);
-+    if (!target || !eng_msaa_sync_to_packed(cb, handle)) return 0;
-+    eng_msaa_clear_live(handle);
-+    const double kx = eng_sx(handle), ky = eng_sy(handle);
-+    const NSUInteger x0 = (NSUInteger)floor(r->sc[0] * kx);
-+    const NSUInteger y0 = (NSUInteger)floor(r->sc[1] * ky);
-+    const NSUInteger x1 = MIN(target.width, (NSUInteger)ceil((r->sc[0] + r->sc[2]) * kx));
-+    const NSUInteger y1 = MIN(target.height, (NSUInteger)ceil((r->sc[1] + r->sc[3]) * ky));
-+    if (x1 <= x0 || y1 <= y0) return 1;
- 
++/* A clear names a surface independently of any later draw's attachment set.
++ * Replay it alone when it cannot be folded into that draw's load actions. */
++static int eng_encode_clear(id<MTLCommandBuffer> cb, const EngRecord* r)
++{
      MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
 -    id<MTLDepthStencilState> ds = nil;
 -    const int has_stencil = [t pixelFormat] == MTLPixelFormatDepth32Float_Stencil8;
 -    if (depth) {
 -        rp.depthAttachment.texture     = t;
 -        rp.depthAttachment.loadAction  = MTLLoadActionLoad;
--        rp.depthAttachment.storeAction = MTLStoreActionStore;
++    if (r->kind == ENG_REC_CLEAR_COLOR) {
++        id<MTLTexture> t = eng_obj(r->rt[0]);
++        if (!t) return 0;
++        rp.colorAttachments[0].texture = t;
++        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
++        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
++        rp.colorAttachments[0].clearColor = MTLClearColorMake(
++            r->clear_rgba[0], r->clear_rgba[1], r->clear_rgba[2], r->clear_rgba[3]);
++    } else if (r->kind == ENG_REC_CLEAR_DS) {
++        id<MTLTexture> t = eng_obj(r->depth);
++        if (!t) return 0;
++        rp.depthAttachment.texture = t;
++        rp.depthAttachment.loadAction = (r->clear_flags & RSX_BE_CLEAR_DEPTH)
++            ? MTLLoadActionClear : MTLLoadActionLoad;
+         rp.depthAttachment.storeAction = MTLStoreActionStore;
 -        if (has_stencil) {
 -            rp.stencilAttachment.texture     = t;
 -            rp.stencilAttachment.loadAction  = MTLLoadActionLoad;
@@ -22445,14 +22573,20 @@ index 5dc2cfdd..503087d1 100644
 -        }
 -        ds = s_eng_clear_ds[k];
 -        if (!ds) return 0;
--    } else {
++        rp.depthAttachment.clearDepth = r->clear_depth;
++        rp.stencilAttachment.texture = t;
++        rp.stencilAttachment.loadAction = (r->clear_flags & RSX_BE_CLEAR_STENCIL)
++            ? MTLLoadActionClear : MTLLoadActionLoad;
++        rp.stencilAttachment.storeAction = MTLStoreActionStore;
++        rp.stencilAttachment.clearStencil = r->clear_stencil;
++        rp.renderTargetWidth = [t width];
++        rp.renderTargetHeight = [t height];
+     } else {
 -        rp.colorAttachments[0].texture     = t;
 -        rp.colorAttachments[0].loadAction  = MTLLoadActionLoad;
 -        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
--    }
-+    rp.colorAttachments[0].texture = target;
-+    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
-+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
++        return 0;
+     }
      id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
      if (!enc) return 0;
 -    [enc setRenderPipelineState:pso];
@@ -22465,23 +22599,45 @@ index 5dc2cfdd..503087d1 100644
 -    } else {
 -        [enc setFragmentBytes:r->clear_rgba length:sizeof r->clear_rgba atIndex:0];
 -    }
-+    enc.label = @"clear b8 rect";
-+    [enc setRenderPipelineState:s_eng_clear_b8_rect_pso];
-+    [enc setScissorRect:(MTLScissorRect){x0, y0, x1 - x0, y1 - y0}];
-+    [enc setFragmentBytes:r->clear_rgba length:sizeof r->clear_rgba atIndex:0];
-     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    enc.label = @"clear";
      [enc endEncoding];
      return 1;
  }
  
 -/* A clear record that covers only part of its target. */
 -static int eng_record_is_rect_clear(const EngRecord* r)
--{
++static int eng_encode_clear_b8_rect(id<MTLCommandBuffer> cb, const EngRecord* r)
+ {
 -    return (r->kind == ENG_REC_CLEAR_COLOR || r->kind == ENG_REC_CLEAR_DS) && r->sc[2];
--}
--
++    const u32 handle = r->rt[0];
++    id<MTLTexture> target = eng_obj(handle);
++    if (!target || !eng_msaa_sync_to_packed(cb, handle)) return 0;
++    eng_msaa_clear_live(handle);
++    const double kx = eng_sx(handle), ky = eng_sy(handle);
++    const NSUInteger x0 = (NSUInteger)floor(r->sc[0] * kx);
++    const NSUInteger y0 = (NSUInteger)floor(r->sc[1] * ky);
++    const NSUInteger x1 = MIN(target.width, (NSUInteger)ceil((r->sc[0] + r->sc[2]) * kx));
++    const NSUInteger y1 = MIN(target.height, (NSUInteger)ceil((r->sc[1] + r->sc[3]) * ky));
++    if (x1 <= x0 || y1 <= y0) return 1;
++
++    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
++    rp.colorAttachments[0].texture = target;
++    rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
++    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
++    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
++    if (!enc) return 0;
++    enc.label = @"clear b8 rect";
++    [enc setRenderPipelineState:s_eng_clear_b8_rect_pso];
++    [enc setScissorRect:(MTLScissorRect){x0, y0, x1 - x0, y1 - y0}];
++    [enc setFragmentBytes:r->clear_rgba length:sizeof r->clear_rgba atIndex:0];
++    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    [enc endEncoding];
++    return 1;
+ }
+ 
  /* One pass per contiguous run of draws against the same attachments, with any
-  * clears immediately ahead of it folded into its load actions. A clear whose
+@@ -4149,80 +6416,1362 @@ static int eng_record_is_rect_clear(const EngRecord* r)
   * targets the following draw does not share becomes a pass of its own, which
   * is what keeps a mid-frame clear ordered against the draws around it. */
  static u32 s_ft_passes, s_ft_resolves, s_ft_copies;   /* PS3_FTRACE: per command buffer */
@@ -23504,9 +23660,13 @@ index 5dc2cfdd..503087d1 100644
 +    id<MTLBlitCommandEncoder> mips = nil;
 +    NSMutableArray<id<MTLTexture>>* made = nil;
 +    for (u32 j = i; j < s_enc_rec_n && s_enc_rec[j].kind == ENG_REC_DRAW &&
-+                    eng_record_targets_are(&s_enc_rec[j], rt, nrt); j++)
++                    eng_record_targets_are(&s_enc_rec[j], rt, nrt); j++) {
++        const EngRecord* r = &s_enc_rec[j];
++        if (!r->pipeline || r->pipeline > s_eng_pipe_count) continue;
++        const u32 ramp_units = s_eng_pipe[r->pipeline - 1].hud_ramp_units;
 +        for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) {
-+            const u32 h = s_enc_rec[j].tex[u];
++            if (ramp_units & (1u << u)) continue;
++            const u32 h = r->tex[u];
 +            if (!h || h > s_eng_obj_count || !s_eng_obj_guest_tex[h - 1] || s_hud_up[h - 1]) continue;
 +            id<MTLTexture> t = s_eng_obj[h - 1];
 +            if (!t || t.textureType != MTLTextureType2D) continue;
@@ -23526,6 +23686,7 @@ index 5dc2cfdd..503087d1 100644
 +            s_hud_up[h - 1] = up;
 +            if (up.mipmapLevelCount > 1) { if (!made) made = [NSMutableArray array]; [made addObject:up]; }
 +        }
++    }
 +    if (e) [e endEncoding];
 +    for (id<MTLTexture> up in made) {
 +        if (!mips) mips = [cb blitCommandEncoder];
@@ -23883,7 +24044,7 @@ index 5dc2cfdd..503087d1 100644
          /* The clears queued ahead of this pass. A colour clear names one
           * surface and an MRT set arrives as one clear per target, so they are
           * collected rather than compared: they become load actions on the
-@@ -4235,12 +7766,10 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4235,12 +7784,10 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
          u32 cd = 0, ds_flags = 0;
          float cdepth = 1.0f;
          u8 cstencil = 0;
@@ -23900,7 +24061,7 @@ index 5dc2cfdd..503087d1 100644
              if (r->kind == ENG_REC_CLEAR_COLOR) {
                  u32 k = 0;
                  while (k < n_cc && cc_surf[k] != r->rt[0]) k++;
-@@ -4248,6 +7777,9 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4248,6 +7795,9 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
                      if (n_cc == RSX_BE_MAX_COLOR_TARGETS) break;
                      cc_surf[n_cc++] = r->rt[0];
                  }
@@ -23910,7 +24071,7 @@ index 5dc2cfdd..503087d1 100644
                  memcpy(cc_rgba[k], r->clear_rgba, sizeof cc_rgba[k]);
              } else {
                  if (have_clear_ds && r->depth != cd) break;
-@@ -4269,9 +7801,9 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4269,9 +7819,9 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
          for (u32 k = 0; k < n_cc; k++) rt[k] = cc_surf[k];
          u32 depth = have_clear_ds ? cd : 0;
          int fold_clears = 0;
@@ -23923,7 +24084,7 @@ index 5dc2cfdd..503087d1 100644
              int covered = 1;
              for (u32 k = 0; k < n_cc && covered; k++) {
                  int found = 0;
-@@ -4292,11 +7824,28 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4292,11 +7842,28 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
           * must each be cleared over their full extent, in record order. */
          if (!fold_clears && i > clear_start) {
              for (u32 c = clear_start; c < i; c++) {
@@ -23953,7 +24114,7 @@ index 5dc2cfdd..503087d1 100644
          /* Metal wants every attachment the same size, and the engine registers
           * an MRT set's members at target A's, so a set whose members disagree
           * is one this frame cannot honour: it stops at the gap, as the vtable
-@@ -4311,11 +7860,46 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4311,11 +7878,46 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
              tex[attach++] = t;
          }
          id<MTLTexture> zbuf = eng_obj(depth);
@@ -24001,7 +24162,7 @@ index 5dc2cfdd..503087d1 100644
  
          MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
          for (u32 k = 0; k < attach; k++) {
-@@ -4332,7 +7916,14 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4332,7 +7934,14 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
                  rp.colorAttachments[k].loadAction = MTLLoadActionLoad;
              }
          }
@@ -24017,7 +24178,7 @@ index 5dc2cfdd..503087d1 100644
              const int clear_here = have_clear_ds && depth == cd;
              rp.depthAttachment.texture       = zbuf;
              rp.depthAttachment.storeAction   = MTLStoreActionStore;
-@@ -4352,26 +7943,222 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4352,26 +7961,222 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
              rp.renderTargetHeight = [zbuf height];
          }
  
@@ -24248,7 +24409,7 @@ index 5dc2cfdd..503087d1 100644
      }
  }
  
-@@ -4390,257 +8177,53 @@ static id<MTLTexture> eng_fxaa(id<MTLCommandBuffer> cb, id<MTLTexture> src)
+@@ -4390,257 +8195,53 @@ static id<MTLTexture> eng_fxaa(id<MTLCommandBuffer> cb, id<MTLTexture> src)
          if (!s_eng_fxaa_pso) {
              fprintf(stderr, "[rsx engine/metal] FXAA pipeline failed (FXAA off): %s\n",
                      [[err localizedDescription] UTF8String]);
@@ -24538,7 +24699,7 @@ index 5dc2cfdd..503087d1 100644
      if (!s_eng_blit_pso || s_eng_blit_pso_fmt != [dst pixelFormat]) {
          MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
          pd.vertexFunction   = [s_eng_helper_lib newFunctionWithName:@"eng_fullscreen_vs"];
-@@ -4655,27 +8238,33 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
+@@ -4655,27 +8256,33 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
          }
          s_eng_blit_pso_fmt = [dst pixelFormat];
      }
@@ -24582,7 +24743,7 @@ index 5dc2cfdd..503087d1 100644
        [e setFragmentBytes:&p length:sizeof p atIndex:0]; }
      [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
      [e endEncoding];
-@@ -4683,115 +8272,480 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
+@@ -4683,115 +8290,480 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
  
  /* Encode everything recorded so far and commit it.
   *
@@ -25110,7 +25271,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  /* Opt-in readback of the game surface, useful on a locked Mac or in CI.
-@@ -4800,21 +8754,62 @@ static void eng_dump_frame(id<MTLTexture> src)
+@@ -4800,21 +8772,62 @@ static void eng_dump_frame(id<MTLTexture> src)
  {
      const char* path = getenv("PS3RECOMP_METAL_FRAME_DUMP");
      if (!path || !*path) return;
@@ -25180,7 +25341,7 @@ index 5dc2cfdd..503087d1 100644
      FILE* f = fopen(path, "wb");
      if (f) {
          fprintf(f, "P6\n%zu %zu\n255\n", w, h);
-@@ -4830,239 +8825,91 @@ static void eng_dump_frame(id<MTLTexture> src)
+@@ -4830,239 +8843,91 @@ static void eng_dump_frame(id<MTLTexture> src)
      free(rgba);
  }
  
@@ -25488,7 +25649,7 @@ index 5dc2cfdd..503087d1 100644
  }
  
  static void eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
-@@ -5071,16 +8918,39 @@ static void eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
+@@ -5071,16 +8936,39 @@ static void eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
      (void)user;
      id<MTLTexture> t = eng_obj(surface);
      if (!t || !out || !out_pitch || !w || !h) return;
@@ -25533,7 +25694,7 @@ index 5dc2cfdd..503087d1 100644
   * until both the resolve and the copy have completed successfully. */
  static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
                                float* out, u32 out_pitch)
-@@ -5090,8 +8960,8 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
+@@ -5090,8 +8978,8 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
          s_eng_obj_retired[depth - 1u] || [src pixelFormat] != MTL_DEPTH_FORMAT ||
          [src textureType] != MTLTextureType2D || [src sampleCount] != 1 ||
          [src width] > UINT32_MAX || [src height] > UINT32_MAX ||
@@ -25544,7 +25705,7 @@ index 5dc2cfdd..503087d1 100644
          w > UINT32_MAX / sizeof(float) || out_pitch < w * sizeof(float))
          return -1;
      const size_t row_bytes = (size_t)w * sizeof(float);
-@@ -5101,17 +8971,40 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
+@@ -5101,17 +8989,40 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
          (size_t)(h - 1u) > (SIZE_MAX - row_bytes) / out_pitch)
          return -1;
      @autoreleasepool {
@@ -25591,7 +25752,7 @@ index 5dc2cfdd..503087d1 100644
          id<MTLCommandBuffer> cb = [s_queue commandBuffer];
          id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
          if (!resolved || [resolved pixelFormat] != MTLPixelFormatR32Float || !cb || !blit) {
-@@ -5122,6 +9015,7 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
+@@ -5122,6 +9033,7 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
                      toBuffer:staging destinationOffset:0
           destinationBytesPerRow:copy_pitch destinationBytesPerImage:copy_pitch * h];
          [blit endEncoding];
@@ -25599,7 +25760,7 @@ index 5dc2cfdd..503087d1 100644
          [cb commit]; [cb waitUntilCompleted];
          const int ok = [cb status] == MTLCommandBufferStatusCompleted && ![cb error];
          if (ok) {
-@@ -5146,20 +9040,30 @@ static const rsx_draw_backend s_engine_backend = {
+@@ -5146,20 +9058,30 @@ static const rsx_draw_backend s_engine_backend = {
      .texture_create_3d    = eng_texture_create_3d,
      .texture_upload_3d    = eng_texture_upload_3d,
      .color_target_create  = eng_color_target_create,
@@ -25632,7 +25793,7 @@ index 5dc2cfdd..503087d1 100644
      .bind_ps_constants    = eng_bind_ps_constants,
      .bind_textures        = eng_bind_textures,
      .bind_vertex_textures = eng_bind_vertex_textures,
-@@ -5167,13 +9071,26 @@ static const rsx_draw_backend s_engine_backend = {
+@@ -5167,13 +9089,26 @@ static const rsx_draw_backend s_engine_backend = {
      .set_scissor          = eng_set_scissor,
      .set_stencil_ref      = eng_set_stencil_ref,
      .set_depth_bias       = eng_set_depth_bias,
@@ -25661,7 +25822,7 @@ index 5dc2cfdd..503087d1 100644
  };
  
  /* ---- public API ---------------------------------------------------------- */
-@@ -5184,6 +9101,112 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5184,6 +9119,112 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
          if (width)  s_width  = width;
          if (height) s_height = height;
  
@@ -25774,7 +25935,7 @@ index 5dc2cfdd..503087d1 100644
          const char* hl = getenv("PS3RECOMP_METAL_HEADLESS");
          s_headless = (hl && *hl && *hl != '0');
  
-@@ -5197,25 +9220,86 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5197,25 +9238,86 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
              fprintf(stderr, "[RSX metal] could not create command queue\n");
              return -1;
          }
@@ -25876,7 +26037,7 @@ index 5dc2cfdd..503087d1 100644
  #endif
          if (rc != 0) {
              fprintf(stderr, "[RSX metal] surface creation failed\n");
-@@ -5260,7 +9344,7 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5260,7 +9362,7 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
           * instead of the rsx_state vtable. The vtable stays registered only on
           * the path that uses it: the FIFO walker feeds both models, so leaving
           * both live would record every draw twice. */
@@ -25885,7 +26046,7 @@ index 5dc2cfdd..503087d1 100644
          rsx_draw_engine_set_backend(&s_engine_backend);
          /* The engine is this backend's default now that every host mode
           * passes both ways. PS3RECOMP_RSX_ENGINE=vtable is the way back, and
-@@ -5269,14 +9353,11 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5269,14 +9371,11 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
          if (rsx_draw_engine_enabled() &&
              rsx_draw_engine_init(s_width, s_height) == 0) {
              s_eng_active = 1;
@@ -25901,7 +26062,7 @@ index 5dc2cfdd..503087d1 100644
                  [[s_dev name] UTF8String], s_width, s_height,
                  s_guest_shaders ? "on" : (rsx_hlsl_to_msl_available() ? "off (env)" : "off (translator not built)"),
                  s_eng_active ? "register-file draw engine" : "vtable");
-@@ -5287,7 +9368,7 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5287,7 +9386,7 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
  void rsx_metal_backend_shutdown(void)
  {
      @autoreleasepool {
@@ -25910,7 +26071,7 @@ index 5dc2cfdd..503087d1 100644
          if (s_eng_active) rsx_draw_engine_shutdown();
          rsx_draw_engine_set_backend(NULL);
          /* Reclaim every in-flight slot so no command buffer is still
-@@ -5302,15 +9383,21 @@ void rsx_metal_backend_shutdown(void)
+@@ -5302,15 +9401,21 @@ void rsx_metal_backend_shutdown(void)
                  dispatch_semaphore_signal(s_inflight);
              s_inflight = nil;
          }
@@ -25935,7 +26096,7 @@ index 5dc2cfdd..503087d1 100644
              };
              if ([NSThread isMainThread]) stop_window();
              else dispatch_sync(dispatch_get_main_queue(), stop_window);
-@@ -5332,14 +9419,65 @@ void rsx_metal_backend_shutdown(void)
+@@ -5332,14 +9437,65 @@ void rsx_metal_backend_shutdown(void)
          s_depth     = nil;
          s_queue     = nil;
          s_dev       = nil;
@@ -26003,7 +26164,7 @@ index 5dc2cfdd..503087d1 100644
      @autoreleasepool {
          for (;;) {
              NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
-@@ -5347,32 +9485,31 @@ static int pump_messages_impl(void)
+@@ -5347,32 +9503,31 @@ static int pump_messages_impl(void)
                                                  inMode:NSDefaultRunLoopMode
                                                 dequeue:YES];
              if (!ev) break;
@@ -26056,7 +26217,7 @@ index 5dc2cfdd..503087d1 100644
      }
  #endif
      return atomic_load(&s_closed) ? -1 : 0;
-@@ -5380,7 +9517,7 @@ static int pump_messages_impl(void)
+@@ -5380,7 +9535,7 @@ static int pump_messages_impl(void)
  
  int rsx_metal_backend_pump_messages(void)
  {
@@ -26065,7 +26226,7 @@ index 5dc2cfdd..503087d1 100644
  #if !TARGET_OS_IPHONE
      if ([NSThread isMainThread])
          return pump_messages_impl();
-@@ -5396,7 +9533,7 @@ int rsx_metal_backend_pump_messages(void)
+@@ -5396,7 +9551,7 @@ int rsx_metal_backend_pump_messages(void)
  
  void rsx_metal_backend_present(void)
  {
@@ -26074,7 +26235,7 @@ index 5dc2cfdd..503087d1 100644
      /* Under the draw engine the frame belongs to it: a host that drives the
       * flip itself (the harness, the boot smoke title) calls here, and a title
       * whose FIFO carries 0xE944 presents through the engine's own sink. */
-@@ -5406,26 +9543,14 @@ void rsx_metal_backend_present(void)
+@@ -5406,26 +9561,14 @@ void rsx_metal_backend_present(void)
          if (ft_t0) ps3_ft_span(PS3_FT_PRESENT, 0, 0, 0, ft_t0, ps3_ft_now());
          return;
      }
@@ -26101,7 +26262,7 @@ index 5dc2cfdd..503087d1 100644
          } else {
              drawable = [s_layer nextDrawable];
              if (!drawable) {            /* compositor is busy; skip this frame */
-@@ -5504,10 +9629,8 @@ void rsx_metal_backend_present(void)
+@@ -5504,10 +9647,8 @@ void rsx_metal_backend_present(void)
              [cb waitUntilCompleted];
          } else {
              dispatch_semaphore_t sem = s_inflight;
@@ -52540,6 +52701,49 @@ index 509b243a..8ebcbfc5 100644
  
  static void reset_maps(void) {
      memset(s_io_mappings,0,sizeof(s_io_mappings));s_io_mapping_count=0;
+diff --git a/tests/test_rsx_hud_ramp.c b/tests/test_rsx_hud_ramp.c
+new file mode 100644
+index 00000000..1c0d9c7a
+--- /dev/null
++++ b/tests/test_rsx_hud_ramp.c
+@@ -0,0 +1,37 @@
++#include "rsx_hlsl_usage.h"
++
++#include <stdio.h>
++
++#define SAMPLERS "SamplerState rsx_samp[16];\n"
++#define MASK "h[0] = rsx_tex[0].Sample(rsx_samp[0], uv);\n"
++#define RAMP "h[1] = rsx_tex[1].Sample(rsx_samp[1], uv);\n"
++#define CUTOUT "if (any(cc0.wwww < (float4)0)) discard;\n"
++#define THRESHOLD "{ float4 _v = (float4)((float4)(((h[1]).xxxx) >  ((fp_constants[4]).xxxx))); }\n"
++
++static int check(const char* label, const char* ps, u32 expected)
++{
++    const u32 actual = rsx_hlsl_hud_ramp_units(ps);
++    if (actual == expected) return 0;
++    fprintf(stderr, "%s: expected mask %#x, got %#x\n", label, expected, actual);
++    return 1;
++}
++
++int main(void)
++{
++    int failures = 0;
++    failures += check("mask and ramp", SAMPLERS MASK RAMP CUTOUT THRESHOLD, 3u);
++    failures += check("alpha-tested glyph atlas", SAMPLERS MASK CUTOUT THRESHOLD, 0);
++    failures += check("blended icon", SAMPLERS MASK RAMP, 0);
++    failures += check("two-texture cutout logo", SAMPLERS MASK RAMP CUTOUT, 0);
++    failures += check("two-texture comparison without discard", SAMPLERS MASK RAMP THRESHOLD, 0);
++    failures += check("three sampled units", SAMPLERS MASK RAMP CUTOUT THRESHOLD
++                      "rsx_tex[2].Sample(rsx_samp[2], uv);\n", 0);
++    failures += check("nonadjacent units and buffered alpha test",
++                      SAMPLERS MASK "rsx_tex7.SampleLevel(rsx_samp[7], uv, 0);\n"
++                      "{ float4 _v = (float4)((float4)(((fp_constants[4]).xxxx) <= ((h[7]).xxxx))); }\n"
++                      "if (!(_rsx_out.a >= _rsx_alpha_ref)) discard;\n", 0x81u);
++    failures += check("unrelated constant reference", SAMPLERS MASK RAMP CUTOUT
++                      "{ float4 _v = (float4)((float4)(((h[1]).xxxx) >  ((h[0]).xxxx))); }\n"
++                      "h[2] = fp_constants[4];\n", 0);
++    return failures ? 1 : 0;
++}
 diff --git a/tests/test_sail_boot_callback.cpp b/tests/test_sail_boot_callback.cpp
 index 8d338f31..6240081d 100644
 --- a/tests/test_sail_boot_callback.cpp
