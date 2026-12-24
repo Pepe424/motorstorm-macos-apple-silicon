@@ -11,8 +11,10 @@ import json
 import subprocess
 import sys
 
+from lift_motorstorm_jobs import STAMP_NAME, sdk_dir
+
 ROOT = Path(__file__).resolve().parents[1]
-SDK = ROOT / 'vendor/ps3recomp/tools'
+SDK = sdk_dir() / 'tools'
 GAME_HASH = '983baf06f5357a66b3f97fd5ac20252b50a4161b6373ba290c8206a833250c0d'
 # ELF offset, loaded text address, measured processing entry, text byte count.
 MODULES = [(0xF85180, 0x30400, 0x30720, 8896),
@@ -38,6 +40,8 @@ def main():
                           ('spu_recomp.c', 'spu_recomp.h', 'report.json')]]
     if stamp.exists() and stamp.read_text() == fingerprint and all(p.exists() for p in products):
         return
+    (OUT / STAMP_NAME).unlink(missing_ok=True)
+    stamp.unlink(missing_ok=True)
     sys.path.insert(0, str(SDK))
     from find_spu_functions import detect_functions
     declarations, signatures, cases = [], [], []

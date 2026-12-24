@@ -5,8 +5,10 @@ from pathlib import Path
 import subprocess
 import sys
 
+from lift_motorstorm_jobs import STAMP_NAME, sdk_dir
+
 ROOT = Path(__file__).resolve().parents[1]
-SDK = ROOT / 'vendor/ps3recomp/tools'
+SDK = sdk_dir() / 'tools'
 sys.path.insert(0, str(SDK))
 from elf_parser import ELFFile
 from wrap_spu_elf import wrap
@@ -27,6 +29,7 @@ for byte in raw:
     fingerprint = ((fingerprint ^ byte) * 0x100000001b3) & 0xffffffffffffffff
 assert fingerprint == 0x46EAABFB56B7B1B5, hex(fingerprint)
 out = ROOT / 'port/spu/wws_policy'
+(out.parent / STAMP_NAME).unlink(missing_ok=True)
 out.mkdir(parents=True, exist_ok=True)
 (out / 'policy.bin').write_bytes(raw)
 (out / 'policy.elf').write_bytes(wrap(raw, base=0xA00, entry=0xA00))

@@ -105,9 +105,9 @@ if [ ! -f "$header" ]; then
         echo "error: RECOMP_DIR has no ppu_recomp.h: $header" >&2
         exit 1
     fi
-    sh tools/analyze_game.sh
-    python3 tools/lift_motorstorm_audio.py
+    PS3RECOMP_DIR="$ps3recomp_dir" sh tools/analyze_game.sh --macos
 fi
+PS3RECOMP_DIR="$ps3recomp_dir" python3 tools/lift_motorstorm_jobs.py --check
 # The lift's header must start with the effective SDK's lifter preamble (inline
 # store gates, memory model); an older lift would otherwise rebuild silently (#81).
 lifter="$ps3recomp_dir/tools/ppu_lifter.py"
@@ -119,7 +119,7 @@ if ! python3 -c 'import sys; sys.path.insert(0, sys.argv[1])
 from ppu_lifter import HEADER_PREAMBLE
 sys.exit(not open(sys.argv[2]).read().startswith(HEADER_PREAMBLE))' "$ps3recomp_dir/tools" "$header"; then
     echo "error: $header predates $lifter." >&2
-    echo "Re-lift: sh tools/analyze_game.sh && python3 tools/lift_motorstorm_audio.py" >&2
+    echo "Re-lift: PS3RECOMP_DIR=\"$ps3recomp_dir\" sh tools/analyze_game.sh --macos" >&2
     exit 1
 fi
 base_flags="${EXTRA_FLAGS:--mcpu=apple-m1}"

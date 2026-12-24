@@ -4,7 +4,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+from unittest.mock import patch
 
 import lift_motorstorm_jobs
 
@@ -20,7 +22,8 @@ def main():
         port.mkdir()
         for name in ('play-1080p60.command', 'test_ppu_locals.py',
                      'specialize_ppu_locals.py', 'build_macos_1080p60.sh',
-                     'macos_runtime_options.cmake'):
+                     'macos_runtime_options.cmake', 'lift_motorstorm_jobs.py',
+                     'lift_motorstorm_audio.py', 'lift_policy.py'):
             shutil.copyfile(ROOT / 'tools' / name, tools / name)
 
         (tools / 'third_party').symlink_to(ROOT / 'tools/third_party', target_is_directory=True)
@@ -59,17 +62,63 @@ def main():
         for sdk in (root / 'vendor/ps3recomp', root / 'custom sdk', root / 'override'):
             (sdk / 'tools').mkdir(parents=True)
             (sdk / 'tools/ppu_lifter.py').write_text('HEADER_PREAMBLE = "test preamble"\n')
+            for name in lift_motorstorm_jobs.SDK_SOURCES:
+                (sdk / 'tools' / name).write_text(f'# {sdk.name} {name}\n')
         custom = root / 'custom sdk'
         override = root / 'override'
-        for sdk, extra, expected in (
-            ('', '', root / 'vendor/ps3recomp'),
-            (custom, '', custom),
-            (root / 'missing-sdk', f'-DPS3RECOMP_DIR:PATH={override}', override),
-        ):
-            result = run('sh', 'tools/build_macos_1080p60.sh',
-                         PS3RECOMP_DIR=str(sdk), EXTRA_CMAKE_ARGS=extra)
-            arguments = [arg for arg in result.stdout.splitlines() if arg.startswith('-DPS3RECOMP_DIR')]
-            assert result.returncode == 42 and arguments[-1].split('=', 1)[1] == str(expected), result
+        spu = port / 'spu'
+        spu.mkdir()
+        stamp = spu / lift_motorstorm_jobs.STAMP_NAME
+
+        def build(sdk='', extra=''):
+            return run('sh', 'tools/build_macos_1080p60.sh', PS3RECOMP_DIR=str(sdk), EXTRA_CMAKE_ARGS=extra)
+
+        def assert_stamp_rejected(result, reason):
+            assert result.returncode == 1 and not result.stdout, result
+            assert reason in result.stderr and 'python3 tools/lift_motorstorm_jobs.py' in result.stderr, result
+
+        assert_stamp_rejected(build(), lift_motorstorm_jobs.STAMP_NAME)
+        with patch.object(lift_motorstorm_jobs, 'ROOT', root):
+            for sdk, extra, expected in (
+                ('', '', root / 'vendor/ps3recomp'),
+                (custom, '', custom),
+                (root / 'missing-sdk', f'-DPS3RECOMP_DIR:PATH={override}', override),
+            ):
+                stamp.write_bytes(lift_motorstorm_jobs.source_fingerprint(expected))
+                result = build(sdk, extra)
+                arguments = [arg for arg in result.stdout.splitlines() if arg.startswith('-DPS3RECOMP_DIR')]
+                assert result.returncode == 42 and arguments[-1].split('=', 1)[1] == str(expected), result
+            stamp.write_bytes(lift_motorstorm_jobs.source_fingerprint(root / 'vendor/ps3recomp'))
+            assert_stamp_rejected(build(custom), 'source fingerprint mismatch')
+            lifter = root / 'vendor/ps3recomp/tools/spu_lifter.py'
+            lifter.write_text('# updated lifter\n')
+            assert_stamp_rejected(build(), 'source fingerprint mismatch')
+
+            def finish_lift(sdk, output):
+                assert sdk == custom and output == spu and not stamp.exists()
+
+            def run_lift(lift):
+                with patch.dict(os.environ, PS3RECOMP_DIR=str(custom)), \
+                        patch.object(sys, 'argv', ['lift_motorstorm_jobs.py']), \
+                        patch.object(lift_motorstorm_jobs, 'lift_spu', lift):
+                    lift_motorstorm_jobs.main()
+
+            for error in (subprocess.CalledProcessError(1, ['lifter']), KeyboardInterrupt()):
+                run_lift(finish_lift)
+                assert build(custom).returncode == 42
+
+                def abort_lift(sdk, output):
+                    finish_lift(sdk, output)
+                    raise error
+
+                try:
+                    run_lift(abort_lift)
+                except type(error):
+                    assert not stamp.exists()
+                    assert_stamp_rejected(build(custom), lift_motorstorm_jobs.STAMP_NAME)
+                else:
+                    raise AssertionError('Lift unexpectedly succeeded')
+        print('PASS #221 SPU stamp rejects missing, stale, failed, and interrupted lifts')
         print('PASS #225 SDK default, environment path, and explicit override')
 
         source = root / 'registry.c'
