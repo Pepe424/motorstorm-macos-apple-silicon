@@ -322,6 +322,11 @@ static bool g_independent_vblank = false; /* set before creating any threads */
 /* MOTORSTORM_VBLANK_HZ (default 59.94) sets the guest vblank rate. The game
  * caps itself at 30 FPS by counting vblanks. */
 static std::atomic<int64_t> vblank_period_ns{16683333};
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+static constexpr double kMaxVblankHz = RSX_VBLANK_HZ_MAX; /* Unlimited: 500 FPS */
+#else
+static constexpr double kMaxVblankHz = 480.0;
+#endif
 static std::atomic<bool> window_closed{false};
 
 #if TARGET_OS_IPHONE
@@ -833,8 +838,7 @@ static uint32_t paced_frame_vblanks()
 #endif
     }();
     if (!on) return frame_vblanks.load(std::memory_order_relaxed);
-    const int64_t period = vblank_period_ns.load(std::memory_order_relaxed);
-    const uint32_t menu = period > 0 ? (uint32_t)(1e9 / 60.0 / (double)period + 0.5) : 0;
+    const uint32_t menu = motorstorm_menu_vblanks(vblank_period_ns.load(std::memory_order_relaxed));
     const uint32_t race_vblanks = frame_vblanks.load(std::memory_order_relaxed);
     if (menu <= race_vblanks) return race_vblanks;
     const unsigned mark = race_flip.load(std::memory_order_relaxed);
@@ -854,7 +858,7 @@ static int guest_result;
 static void apply_macos_fps_cap(int cap_preset, double vblank_hz)
 {
     (void)cap_preset;
-    if (vblank_hz >= 30.0 && vblank_hz <= 480.0) {
+    if (vblank_hz >= 30.0 && vblank_hz <= kMaxVblankHz) {
         const int64_t period_ns = (int64_t)(1e9 / vblank_hz);
         const int64_t previous_period = vblank_period_ns.exchange(period_ns, std::memory_order_relaxed);
         const bool enable_pacing = !frame_vblanks.load(std::memory_order_relaxed);
@@ -908,7 +912,7 @@ extern "C" int motorstorm_main(int argc, char** argv)
         }
         g_independent_vblank = true;
     }
-    if (const char* e = getenv("MOTORSTORM_VBLANK_HZ"); e && atof(e) >= 30.0 && atof(e) <= 480.0) {
+    if (const char* e = getenv("MOTORSTORM_VBLANK_HZ"); e && atof(e) >= 30.0 && atof(e) <= kMaxVblankHz) {
         vblank_period_ns.store((int64_t)(1e9 / atof(e)), std::memory_order_relaxed);
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
     } else {

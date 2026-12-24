@@ -90,8 +90,8 @@ vblanks. With no RSX, `port/main.cpp` synthesizes them.
 | Constant / switch | Value | Meaning |
 |---|---|---|
 | `vblank_period_ns` default | `16683333` (59.94 Hz) | used when nothing else is set |
-| `MOTORSTORM_VBLANK_HZ` | 30-480 accepted | guest vblank rate |
-| **macOS** saved cap | 30 FPS = `59.94`, 60 FPS = `119.88` (default), Unlimited = `240` | `rsx_metal_fps_cap_hz()` |
+| `MOTORSTORM_VBLANK_HZ` | 30-1000 accepted on macOS (30-480 elsewhere) | guest vblank rate |
+| **macOS** saved cap | 30 FPS = `59.94`, 60 FPS = `119.88` (default), 90/120/144/240 FPS = `180`/`240`/`288`/`480`, Match Display = 2x `NSScreen.maximumFramesPerSecond` (60 fallback), Unlimited = `1000` (500 FPS, the 2 ms `motorstorm_fixed_delta` floor) | `rsx_metal_fps_cap_hz()` |
 | `MOTORSTORM_FRAME_VBLANKS` | **macOS** default `2` | vblanks per game frame |
 | per-frame interval | `*(TOC+0x7F44)` | read by the vblank handler `0x0087EF88` |
 
