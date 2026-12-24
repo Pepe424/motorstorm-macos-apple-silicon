@@ -62218,10 +62218,10 @@ index 00000000..78fc2e8d
 +} /* extern "C" */
 +#endif
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6a6d9d9a..07ac5d1a 100644
+index 6a6d9d9a..3f7c7da8 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -144,22 +144,75 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
+@@ -144,22 +144,104 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
  #ifdef __cplusplus
  extern "C" {
  #endif
@@ -62261,34 +62261,63 @@ index 6a6d9d9a..07ac5d1a 100644
 -    VM_RAW_ST(uint64_t, ea, lo); VM_RAW_ST(uint64_t, ea + 8, hi); }
 +    else memcpy(_p, &_v, sizeof(T)); \
 +    vm_raw_store_end(_locked); } while (0)
-+/* lvx/stvx: ea is quadword-aligned, so one page check covers the access. Each
-+ * 8-byte half stays single-copy atomic: on ARM64 a volatile vector access is
-+ * one LDR/STR Q, which the architecture treats as two atomic doublewords. */
++/* lvx/stvx: ea is quadword-aligned, so the access has one page flag. Each
++ * 8-byte half is one relaxed atomic access, as on Cell. A clean page takes the
++ * short path; everything else is out of line and keeps the guest's halves:
++ *  - A load on a page with GPU bytes syncs and reads each half by itself. One
++ *    16-byte request would miss a surface that covers only half of it.
++ *  - A store on a flagged page revokes the line and stores under the copy lock.
++ *  - A store on a clean page samples the flag again afterwards: the render
++ *    thread may have registered the line since the first sample, and its copy
++ *    would overwrite the vector. It revokes the line and never stores again,
++ *    which could undo a newer store from another guest thread. */
 +#if defined(__aarch64__)
-+#include <arm_neon.h>
-+typedef uint8x16_t __attribute__((may_alias)) vm_raw_v16;
++#include <arm_neon.h>   /* ppu_vperm */
 +#endif
++typedef struct vm_raw_q { uint64_t lo, hi; } vm_raw_q;
++static inline __attribute__((noinline, cold)) vm_raw_q vm_raw_ld16_dirty(uint32_t ea) {
++    vm_raw_q v;
++    v.lo = VM_RAW_LD(uint64_t, ea);
++    v.hi = VM_RAW_LD(uint64_t, ea + 8u);
++    return v;
++}
++static inline __attribute__((always_inline)) void vm_raw_put16(uint32_t ea, vm_raw_q v) {
++    uint64_t* p = (uint64_t*)(vm_base + ea);
++    __atomic_store_n(p, v.lo, __ATOMIC_RELAXED);
++    __atomic_store_n(p + 1, v.hi, __ATOMIC_RELAXED);
++}
++static inline __attribute__((noinline, cold)) void vm_raw_st16_flagged(uint32_t ea, vm_raw_q v) {
++    ps3_gpu_push_lock();
++    ps3_gpu_sync_invalidate(ea, 16);
++    vm_raw_put16(ea, v);
++    ps3_gpu_push_unlock();
++}
++static inline __attribute__((noinline, cold)) void vm_raw_st16_revoke(uint32_t ea) {
++    ps3_gpu_push_lock();
++    ps3_gpu_sync_invalidate(ea, 16);
++    ps3_gpu_push_unlock();
++}
 +static inline __attribute__((always_inline)) void vm_raw_ld16(void* dst, uint64_t a) {
 +    const uint32_t ea = (uint32_t)a;
-+    ps3_gpu_read_sync(ea, 16);
-+#if defined(__aarch64__)
-+    vst1q_u8((uint8_t*)dst, *(const volatile vm_raw_v16*)(vm_base + ea));
-+#else
-+    const uint64_t* p = (const uint64_t*)(vm_base + ea);
-+    const uint64_t v[2] = { __atomic_load_n(p, __ATOMIC_RELAXED), __atomic_load_n(p + 1, __ATOMIC_RELAXED) };
-+    memcpy(dst, v, 16);
-+#endif
++    vm_raw_q v;
++    if (__builtin_expect(__atomic_load_n(&ps3_gpu_dirty_pages[ea >> 12], __ATOMIC_RELAXED) & PS3_GPU_DIRTY_PAGE, 0)) {
++        v = vm_raw_ld16_dirty(ea);
++    } else {
++        const uint64_t* p = (const uint64_t*)(vm_base + ea);
++        v.lo = __atomic_load_n(p, __ATOMIC_RELAXED);
++        v.hi = __atomic_load_n(p + 1, __ATOMIC_RELAXED);
++    }
++    memcpy(dst, &v, 16);
 +}
 +static inline __attribute__((always_inline)) void vm_raw_st16(uint64_t a, const void* src) {
 +    const uint32_t ea = (uint32_t)a;
-+    const int locked = vm_raw_store_begin(ea, 16);
-+#if defined(__aarch64__)
-+    *(volatile vm_raw_v16*)(vm_base + ea) = vld1q_u8((const uint8_t*)src);
-+#else
-+    uint64_t* p = (uint64_t*)(vm_base + ea); uint64_t v[2]; memcpy(v, src, 16);
-+    __atomic_store_n(p, v[0], __ATOMIC_RELAXED); __atomic_store_n(p + 1, v[1], __ATOMIC_RELAXED);
-+#endif
-+    vm_raw_store_end(locked);
++    const unsigned char* flags = &ps3_gpu_dirty_pages[ea >> 12];
++    vm_raw_q v;
++    memcpy(&v, src, 16);
++    if (__builtin_expect(__atomic_load_n(flags, __ATOMIC_RELAXED), 0)) { vm_raw_st16_flagged(ea, v); return; }
++    vm_raw_put16(ea, v);
++    __atomic_signal_fence(__ATOMIC_SEQ_CST);   /* keep the second sample after the store */
++    if (__builtin_expect(__atomic_load_n(flags, __ATOMIC_RELAXED), 0)) vm_raw_st16_revoke(ea);
 +}
 +/* vperm: d[i] = (a || b)[c[i] & 31], vectors in guest byte order. A byte loop
 + * did not vectorize (one ldrb per byte); on ARM64 it is one TBL. */
@@ -62306,7 +62335,7 @@ index 6a6d9d9a..07ac5d1a 100644
  extern int      vm_inline_ok;
  extern int      vm_inline_st_ok;
  extern uint32_t ppu_vm_size;
-@@ -196,7 +249,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
+@@ -196,7 +278,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
   * as the hardware sees put whoever writes it), so only the 32-bit store tests
   * that. */
  typedef struct ppu_mm { uint8_t* vb; int64_t ld_span, st_span; uint32_t poll, put; } ppu_mm;
@@ -62315,7 +62344,7 @@ index 6a6d9d9a..07ac5d1a 100644
  {
      const uint32_t hi = (ppu_vm_size != 0 && ppu_vm_size < 0xE0000000u) ? ppu_vm_size : 0xE0000000u;
      const int64_t span = hi > 0x10000u ? (int64_t)(hi - 0x10000u) : 0;
-@@ -211,104 +264,101 @@ static inline ppu_mm ppu_mm_take(void)
+@@ -211,104 +293,101 @@ static inline ppu_mm ppu_mm_take(void)
  /* [ea, ea + n) inside [0x10000, 0x10000 + span). Below 0x10000 the 32-bit
   * subtraction wraps past any span. Signed, so span - n is computed once per
   * function and a span of 0 still turns everything away. */
@@ -62329,19 +62358,19 @@ index 6a6d9d9a..07ac5d1a 100644
 + * and one SPU line, and are single-copy atomic, as on Cell. Unaligned ones go
 + * out of line. */
 +static inline __attribute__((always_inline)) unsigned vm_mm_gpu_flags(uint32_t ea)
- {
--    return vm_mm_in(m->ld_span, ea, n);
++{
 +    return __atomic_load_n(&ps3_gpu_dirty_pages[ea >> 12], __ATOMIC_RELAXED);
- }
--static inline int vm_mm_st_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
++}
 +static inline __attribute__((always_inline)) int vm_mm_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
  {
--    if (!__builtin_expect(vm_mm_in(m->st_span, ea, n), 1) ||
+-    return vm_mm_in(m->ld_span, ea, n);
 +    return vm_mm_in(m->ld_span, ea, n) && !(ea & (n - 1u)) &&
 +           !__builtin_expect(vm_mm_gpu_flags(ea) & PS3_GPU_DIRTY_PAGE, 0);
-+}
+ }
+-static inline int vm_mm_st_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
 +static inline __attribute__((always_inline)) int vm_mm_st_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
-+{
+ {
+-    if (!__builtin_expect(vm_mm_in(m->st_span, ea, n), 1) ||
 +    if (!__builtin_expect(vm_mm_in(m->st_span, ea, n) && !(ea & (n - 1u)), 1) ||
          __builtin_expect((g_barrier_sync_watch | g_null_sweep_hi) != 0, 0))
          return 0;
@@ -62465,7 +62494,7 @@ index 6a6d9d9a..07ac5d1a 100644
  #ifndef PPU_NO_INLINE_LOADS
  #define vm_read8(a)  vm_read8_inl(a)
  #define vm_read16(a) vm_read16_inl(a)
-@@ -2777,11 +2827,14 @@ class PPULifter:
+@@ -2777,11 +2856,14 @@ class PPULifter:
              ra, rb = _reg_idx(ops[1]), _reg_idx(ops[2])
              if mn.startswith("stvl"):
                  loop = "for (uint32_t i = 0; i < 16u - sh; i++) m[sh + i] = s[i];"
@@ -62481,7 +62510,7 @@ index 6a6d9d9a..07ac5d1a 100644
  
          if mn == "lwaux":
              rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
-@@ -2886,7 +2939,8 @@ class PPULifter:
+@@ -2886,7 +2968,8 @@ class PPULifter:
              ra = _reg_idx(ops[0])
              rb = _reg_idx(ops[1])
              return (f"{{ uint64_t ea = ({_xea(ra,rb)}) & ~0x7FULL; "
@@ -62491,7 +62520,7 @@ index 6a6d9d9a..07ac5d1a 100644
  
          if mn in ("dcbt", "dcbtst", "dcbf", "dcbst", "dcba", "icbi"):
              return f"/* {mn}: cache hint, no-op */;"
-@@ -3055,15 +3109,7 @@ class PPULifter:
+@@ -3055,15 +3138,7 @@ class PPULifter:
              va = int(ops[1][1:])
              vb = int(ops[2][1:])
              vc = int(ops[3][1:])
@@ -62508,7 +62537,7 @@ index 6a6d9d9a..07ac5d1a 100644
  
          # VMX splat (vspltw, vsplth, vspltb) — duplicate one element across vector
          if mn == "vspltw":
-@@ -4424,6 +4470,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
+@@ -4424,6 +4499,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
      return None
  
  
@@ -62594,7 +62623,7 @@ index 6a6d9d9a..07ac5d1a 100644
  def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts=None):
      """Find `mtctr rX; bctr` switch dispatchers and read their jump tables.
  
-@@ -4752,6 +4877,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4752,6 +4906,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
                  break                           # first definition of cand wins/loses
              if disp is not None:
                  _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
