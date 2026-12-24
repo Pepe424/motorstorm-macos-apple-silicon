@@ -87,6 +87,8 @@ failure reopens or creates a bug.
 - [`#210`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/210) Staged bench binaries (`MotorStormRecomp-<variant>`) evade `pgrep -x MotorStormRecomp` guard
 - [`#211`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/211) `#171` binary hits `WRONG WAY` at race clock ~56.6 s in 6 of 7 bench runs
 - [`#215`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/215) Native 4K particles (`#139`) cost ~6.9 FPS (−10.5%) and deeper lows at 4K
+- [`#218`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/218) Fallback depth `s_depth` lacks `ShaderRead`/`PixelFormatView` for MSAA import (latent)
+- [`#219`](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/219) Depth snapshots allocate a new chain-size texture each frame (4K particles)
 - [4.12](https://github.com/Pepe424/motorstorm-macos-apple-silicon/issues/86) Split the RSX render thread into FIFO decode and draw translation/encode threads (paused after M0/M0b/design/M5a + #89–#92 fixes: FIFO parse only 9.8% active, Main PPU 11.04 ms/f + GPU 9.89 ms/f cap headroom; Boundary B & Mode 2 on hold)
 
 ## Runtime review follow-ups
