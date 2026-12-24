@@ -143,6 +143,8 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 
 ## Current numbers (The Grizzly, ~40 s into the race)
 
+"Unlimited" below is `MOTORSTORM_VBLANK_HZ=240` (120 FPS ceiling, VSync off), what `bench.sh` still runs; since #105 that is the 120 FPS preset and menu Unlimited is 500 FPS.
+
 | Config | FPS | Limit |
 |---|---|---|
 | 1440p, 60 cap, no PGO, combined runtime | 59.5 (min 55.9) | cap |
@@ -248,7 +250,7 @@ the env var overrides the saved value. "Off" switches exist for A/B tests.
 |---|---|---|
 | Upscaler (restart), `PS3_UPSCALER=off\|spatial[:ratio]` | MetalFX Spatial, HUD at output res | off |
 | Sharper HUD Text, `PS3_HUD_SHARP` | upscaled HUD textures | on |
-| VSync (No Tearing), `PS3_VSYNC` | displaySync also at Unlimited | on |
+| VSync (No Tearing), `PS3_VSYNC` | `displaySyncEnabled` at every cap; locked on with Match Display (#105) | on |
 | Detail Distance (restart), `MOTORSTORM_DETAIL_DISTANCE` | GroundRush range, Original (`1`), Extended (`1.5`), or Far (`2`) | Original |
 | Motion Blur (live), `PS3_MOTION_BLUR` / `MOTORSTORM_MOTION_BLUR` | Scales/clears packed half2 velocity `rt[1]` post-MetalFX (`0`–`200%`, 25% steps; `100%` skips dispatch) | 100% |
 | Field of View (live), `PS3_FOV` / `MOTORSTORM_FOV` | Tangent-ratio PPU `func_0027AE30` bounds-checked hook (`0` = `63° (Default)`, `50°`–`120°` presets; `50`–`130` custom, `63.28°` base HFOV; `MOTORSTORM_FOV_LOG=1` logs) | 63° (Default) |

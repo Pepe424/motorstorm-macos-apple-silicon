@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../../vendor/ps3recomp/libs/video/rsx_metal_display_layout.h"
+#include "../frame_timing.h"
 
 static void test_resolution_presets(void)
 {
@@ -77,15 +78,76 @@ static void test_graphics_quality_options(void)
     assert(rsx_metal_resolve_native_msaa("0", "1", &from_env) == 0 && from_env == 1);
     assert(rsx_metal_resolve_native_msaa("1", "0", &from_env) == 1 && from_env == 1);
 
-    // Frame Rate Cap (30 / 60 / Unlimited)
+    // Frame Rate Cap (#105): 30/60/90/120/144/240, Match Display (VSync), Unlimited
     assert(rsx_metal_resolve_fps_cap(NULL, NULL, &from_env) == RSX_FPS_CAP_60 && from_env == 0);
-    assert(rsx_metal_resolve_fps_cap(NULL, "30", &from_env) == RSX_FPS_CAP_30 && from_env == 0);
-    assert(rsx_metal_resolve_fps_cap(NULL, "unlimited", &from_env) == RSX_FPS_CAP_UNLIMITED && from_env == 0);
-    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_30) - 59.94) < 1e-3);
-    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_60) - 119.88) < 1e-3);
-    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_UNLIMITED) - 240.0) < 1e-3);
+    assert(rsx_metal_resolve_fps_cap("", "30", &from_env) == RSX_FPS_CAP_30 && from_env == 0);
+    assert(rsx_metal_resolve_fps_cap(NULL, "bogus", &from_env) == RSX_FPS_CAP_60 && from_env == 0);
+    assert(rsx_metal_parse_fps_cap("30fps") == RSX_FPS_CAP_30);
+    assert(rsx_metal_parse_fps_cap("uncapped") == RSX_FPS_CAP_UNLIMITED);
+    assert(rsx_metal_parse_fps_cap("0") == RSX_FPS_CAP_UNLIMITED);
+    assert(rsx_metal_parse_fps_cap("UNLIMITED") == RSX_FPS_CAP_UNLIMITED);
+    assert(rsx_metal_parse_fps_cap("match") == RSX_FPS_CAP_DISPLAY);
+    {
+        /* Every preset: unique key that round-trips, label, menu slot, Hz = 2x FPS. */
+        static const double fps[RSX_FPS_CAP_COUNT] = {
+            [RSX_FPS_CAP_30] = 29.97, [RSX_FPS_CAP_60] = 59.94, [RSX_FPS_CAP_90] = 90,
+            [RSX_FPS_CAP_120] = 120, [RSX_FPS_CAP_144] = 144, [RSX_FPS_CAP_240] = 240,
+            [RSX_FPS_CAP_DISPLAY] = 60, [RSX_FPS_CAP_UNLIMITED] = 500 };
+        int in_menu[RSX_FPS_CAP_COUNT] = {0};
+        for (int cap = 0; cap < RSX_FPS_CAP_COUNT; cap++) {
+            in_menu[rsx_metal_fps_cap_order[cap]]++;
+            assert(rsx_metal_parse_fps_cap(rsx_metal_fps_cap_key(cap)) == cap);
+            assert(rsx_metal_resolve_fps_cap(NULL, rsx_metal_fps_cap_key(cap), &from_env) == cap && !from_env);
+            assert(rsx_metal_fps_cap_label(cap)[0]);
+            for (int other = 0; other < cap; other++)
+                assert(strcmp(rsx_metal_fps_cap_key(cap), rsx_metal_fps_cap_key(other)));
+            const double hz = rsx_metal_fps_cap_hz(cap, 0);
+            assert(fabs(hz - 2.0 * fps[cap]) < 1e-9);
+            assert(hz >= RSX_VBLANK_HZ_MIN && hz <= RSX_VBLANK_HZ_MAX);
+            /* The 500 FPS ceiling is the 2 ms fixed_delta floor. */
+            assert(1e6 * 2.0 / hz >= MOTORSTORM_MIN_RAW_RACE_FRAME_US - 1e-6);
+        }
+        for (int cap = 0; cap < RSX_FPS_CAP_COUNT; cap++) assert(in_menu[cap] == 1);
+        assert(rsx_metal_fps_cap_order[RSX_FPS_CAP_COUNT - 1] == RSX_FPS_CAP_UNLIMITED);
+        assert(!strcmp(rsx_metal_fps_cap_label(RSX_FPS_CAP_DISPLAY), "Match Display (VSync)"));
+        /* Persisted keys written before #105 keep their meaning. */
+        assert(!strcmp(rsx_metal_fps_cap_key(RSX_FPS_CAP_30), "30"));
+        assert(!strcmp(rsx_metal_fps_cap_key(RSX_FPS_CAP_60), "60"));
+        assert(!strcmp(rsx_metal_fps_cap_key(RSX_FPS_CAP_UNLIMITED), "unlimited"));
+    }
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_30, 0) - 59.94) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_60, 0) - 119.88) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_UNLIMITED, 0) - 1000.0) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(-1, 0) - 119.88) < 1e-9);
+    // Match Display: native refresh, 60 fallback, clamped to 30..500; fixed caps ignore it.
+    assert(rsx_metal_display_fps(0) == 60 && rsx_metal_display_fps(-5) == 60);
+    assert(rsx_metal_display_fps(24) == 30 && rsx_metal_display_fps(1000) == 500);
+    assert(rsx_metal_display_fps(60) == 60 && rsx_metal_display_fps(120) == 120);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_DISPLAY, 0) - 120.0) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_DISPLAY, 60) - 120.0) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_DISPLAY, 120) - 240.0) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_DISPLAY, 144) - 288.0) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_DISPLAY, 240) - 480.0) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_DISPLAY, 9999) - 1000.0) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_60, 240) - 119.88) < 1e-9);
+    assert(fabs(rsx_metal_fps_cap_hz(RSX_FPS_CAP_UNLIMITED, 60) - 1000.0) < 1e-9);
+    // VSync follows its toggle at every cap; Match Display always syncs.
+    for (int cap = 0; cap < RSX_FPS_CAP_COUNT; cap++) {
+        assert(rsx_metal_fps_cap_display_sync(cap, 1) == 1);
+        assert(rsx_metal_fps_cap_display_sync(cap, 0) == (cap == RSX_FPS_CAP_DISPLAY));
+    }
+    // MOTORSTORM_VBLANK_HZ wins and maps to the nearest fixed preset (never Match Display).
     assert(rsx_metal_resolve_fps_cap("59.94", "unlimited", &from_env) == RSX_FPS_CAP_30 && from_env == 1);
-    assert(rsx_metal_resolve_fps_cap("240", "30", &from_env) == RSX_FPS_CAP_UNLIMITED && from_env == 1);
+    assert(rsx_metal_resolve_fps_cap("119.88", "30", &from_env) == RSX_FPS_CAP_60 && from_env == 1);
+    assert(rsx_metal_resolve_fps_cap("180", "30", &from_env) == RSX_FPS_CAP_90 && from_env == 1);
+    assert(rsx_metal_resolve_fps_cap("240", "30", &from_env) == RSX_FPS_CAP_120 && from_env == 1); /* bench.sh */
+    assert(rsx_metal_resolve_fps_cap("288", "display", &from_env) == RSX_FPS_CAP_144 && from_env == 1);
+    assert(rsx_metal_resolve_fps_cap("480", "30", &from_env) == RSX_FPS_CAP_240 && from_env == 1);
+    assert(rsx_metal_resolve_fps_cap("1000", "30", &from_env) == RSX_FPS_CAP_UNLIMITED && from_env == 1);
+    assert(rsx_metal_resolve_fps_cap("30", "90", &from_env) == RSX_FPS_CAP_30 && from_env == 1);
+    assert(rsx_metal_resolve_fps_cap("1001", "90", &from_env) == RSX_FPS_CAP_90 && from_env == 0);
+    assert(rsx_metal_resolve_fps_cap("29", "display", &from_env) == RSX_FPS_CAP_DISPLAY && from_env == 0);
+    assert(rsx_metal_resolve_fps_cap("fast", "144", &from_env) == RSX_FPS_CAP_144 && from_env == 0);
 
     // Ground detail is launch-only, with an explicit override and stock fallback.
     assert(rsx_metal_resolve_detail_distance(NULL, NULL, &from_env) == 0 && from_env == 0);

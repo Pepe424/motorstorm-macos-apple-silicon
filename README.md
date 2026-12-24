@@ -79,7 +79,7 @@ values fall back to the default (details:
 | Setting | Variable | Values (default in bold) |
 |---|---|---|
 | Render resolution (restart) | `PS3RECOMP_METAL_RES_SCALE` | 1 (720p), **1.5 (1080p)**, 2 (1440p), 3 (4K) |
-| Frame rate | `MOTORSTORM_VBLANK_HZ` | 59.94 = 30 FPS, **119.88 = 60 FPS**, 240 = Unlimited |
+| Frame rate | `MOTORSTORM_VBLANK_HZ` (2x FPS, 30-1000) | 59.94 = 30 FPS, **119.88 = 60 FPS**, 180/240/288/480 = 90/120/144/240 FPS, 1000 = Unlimited (500 FPS); menu also has Match Display (VSync) |
 | Native 2x MSAA (restart) | `RSX_METAL_NATIVE_MSAA` | **1** (the game's own 2x AA on real MSAA), 0 |
 | FXAA | `PS3_AA` | **0**, 1 |
 | Anisotropic filtering | `PS3_ANISO` | off, 2-16, **8** |
@@ -88,7 +88,7 @@ values fall back to the default (details:
 | Motion Blur (live) | `PS3_MOTION_BLUR`, `MOTORSTORM_MOTION_BLUR` | 0 (Off) to 200% in 25% steps, **100%** |
 | Field of View (live) | `PS3_FOV`, `MOTORSTORM_FOV` | **0 = 63° (Default)**, presets 50°-120°, custom 50-130 |
 | Sharpening (CAS) | `PS3_SHARPEN` | **0**-1 |
-| VSync | `PS3_VSYNC` | **on**, off |
+| VSync (every cap; always on with Match Display) | `PS3_VSYNC` | **on**, off |
 | Upscaler (restart) | `PS3_UPSCALER` | **off**, `spatial[:ratio]` (MetalFX Spatial) |
 | 10-bit output (restart) | `PS3_10BIT` | **off**, on |
 | Window size | `PS3RECOMP_METAL_WINDOW` | e.g. `1280x720` |

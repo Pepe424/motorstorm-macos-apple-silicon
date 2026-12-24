@@ -41,7 +41,7 @@ if [ -n "${PS3_ANISO:-}" ]; then
     export PS3_ANISO
 fi
 # Target frame rate: unset lets the persisted View -> Frame Rate menu setting
-# apply (default 60 FPS = 119.88 Hz / 2 vblanks; 30 FPS / Unlimited also available).
+# apply (default 60 FPS = 119.88 Hz / 2 vblanks; 30-240 FPS, Match Display, Unlimited).
 # Explicit MOTORSTORM_VBLANK_HZ / MOTORSTORM_FRAME_VBLANKS still override.
 if [ -n "${MOTORSTORM_VBLANK_HZ:-}" ]; then
     export MOTORSTORM_VBLANK_HZ

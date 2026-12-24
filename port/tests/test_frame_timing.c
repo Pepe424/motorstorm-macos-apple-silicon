@@ -132,5 +132,14 @@ int main(void)
     check_scale(8342, 33367, 0.125f, 8342.0f / 33367.0f);
     assert(motorstorm_scale_frame_step(2000, 33367, 0.125f) == 0.125f);
     check_scale(50000, 33367, 0.125f, 34000.0f / 33367.0f);
+
+    /* Menu pacing (#105): 60 FPS menu interval per preset vblank rate. With
+     * pacing on, the guest gets max(menu, race=2) outside a race; default 60
+     * FPS (119.88 Hz) writes 2 either way, as with pacing off. */
+    static const struct { double hz; uint32_t menu; } menus[] = {
+        {59.94, 1}, {119.88, 2}, {120, 2}, {180, 3}, {240, 4}, {288, 5}, {480, 8}, {1000, 17}};
+    for (unsigned i = 0; i < sizeof(menus) / sizeof(menus[0]); ++i)
+        assert(motorstorm_menu_vblanks((int64_t)(1e9 / menus[i].hz)) == menus[i].menu);
+    assert(motorstorm_menu_vblanks(0) == 0 && motorstorm_menu_vblanks(-1) == 0);
     return 0;
 }

@@ -40,6 +40,13 @@ static inline float motorstorm_scale_frame_step(int64_t real_us, int64_t nominal
     return scale < (double)min_scale ? min_scale : (float)scale;
 }
 
+/* Vblanks per frame for 60 FPS menus at a guest vblank period (0: unknown).
+ * Only computed when menu pacing is on; a result <= the race interval keeps it. */
+static inline uint32_t motorstorm_menu_vblanks(int64_t vblank_period_ns)
+{
+    return vblank_period_ns > 0 ? (uint32_t)(1e9 / 60.0 / (double)vblank_period_ns + 0.5) : 0;
+}
+
 /* Boost first-window count (vehicle +0x450) on the guest simulation clock.
  * The guest seeds N = trunc(seconds * rate) and debits one per update; this
  * keeps the count but debits one per 1e6/rate us of simulation time instead. */
