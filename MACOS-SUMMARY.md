@@ -3,19 +3,33 @@
 Rules: `AGENTS.md`. Read this, then `MACOS-TODO.md` (the plan; every item there is
 mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
-## Handoff (state on 2026-12-23)
+## Handoff (state on 2026-12-25)
 
+- **Merged since the install, NOT in the installed game (`main` `c0f5c08`, runtime `ef8fb719`).** `build/game` is still the 2026-12-23 PGO build of `4121f7e` below. FPS pairs here are A/B within one session; do not compare them across entries.
+  - `#226` (`#138`/`#199`/`#210`): `bench.sh`/`run_race.py` fail on driver failure, early exit or a short sample window; guest frame times also when minimized; the running-game guard sees `MotorStormRecomp-<variant>`.
+  - `#227` (`#144`, `#222`–`#225`): fail-closed launcher, `MOTORSTORM_NATIVE_JOBS` needs exactly `1`, more tests wired into `tools/test_runtime.sh`.
+  - `#243` (`#209`, `#228`, part of `#215`): `PixelFormatView` only on MSAA depth twins with stencil writes. `bench.sh 4k`, 3 undisturbed pairs: mean +2.22 FPS, 2/3 won, inside the noise.
+  - `#250` (`#221`): the build stops when `port/spu` is stale against its 12 fingerprinted lift inputs.
+  - `#259` (`#181`): HUD upscaler skips the boost gauge's ramp and mask. Lost gauge pixels 2,470 of 33,859 (7.3%) -> 0 over 31 probed 4K frames; no measurable FPS change. The soft 256x128 source stays open in `#71`.
+  - `#261` (`#219`): snapshot texture pool. Release PGO, 3 matched pairs, race script without the final `100:0x4000` press: **`4k` 57.78 -> 75.67 FPS (+31.0%, 1 s low 51.69 -> 64.36, 3/3 won)**, `cpu` 93.82 -> 95.01 (+1.3%, 3/3 won); pool peak 586.28 MiB.
+  - `#265` (`#105`): 30/60/90/120/144/240, Match Display and Unlimited (500 FPS) presets, independent VSync. Race clock ratio 1.0000–1.0002 at 119.88/240/288/1000 Hz vblank; no measurable regression. Races stayed below 120 FPS, and the View menu was not clicked, so Match Display and live switching need a user check.
+- **Tried and not merged (issues still open):**
+  - `#174` fragment-program fast lookup, dropped: 6 pairs each, `cpu` 90.87 -> 89.30, `4k` 71.14 -> 70.31; both confidence intervals include 0.
+  - `#77` Rank 1 encoder-state reuse, dropped: `4k` 57.50 -> 58.28 (6 pairs), `cpu` 91.46 -> 91.25 (3 pairs); no measurable gain.
+  - `#192` `MOTORSTORM_JOB_ARITHMETIC=ON`, dropped, stays OFF: `cpu` on top of `#191`, 93.46 -> 88.93 (−4.9%, 0/4 won); it loses the e12E10 A87C fast skip (`#239`).
+  - `#191` constant-target SPU branches, held: `cpu` 92.23 -> 93.25 (+1.1%, 7/11 pairs won, p = 0.24). The PGO profile lacks 229 changed functions; retrain, then repeat.
+- **In progress, no result yet:** `#52` (Havok waits), `#103` (L2 gamma).
 - **2026-12-23 Wave C + Stage 6 PGO (`main` `4121f7e`, runtime `30c70561`):**
   - Landed PRs: `#150`/`#151`/`#153`/`#154` (B24 physics/pad/save fixes), `#164`/`#167` (`#161` PPU register locals), `#169`/`#175`/`#179` (`#129`/`#134` NID `0xA9A76FB8` resolved/`#152` flake), `#185` (`#48` Temporal no HUD split), `#194` (`#182`/`#188` macOS env defaults), `#195` (`#186` job-chain spin path), `#196` (`#119`/`#176`/`#177`/`#183`/`#184` harness & test fixes), `#212` (`#111` configurable player name defaulting to macOS username), `#213` (`#180` Metal `PixelFormatView` validation fix + `#36` Outcome B twin-tap MSAA composite), `#214` (`#198` PPU `spu_host_line_committed` wire + `#197` SPURS inline admission on by default).
-  - `build/game/MotorStormRecomp` is the ad-hoc-signed Wave C Clang PGO build from `build/wavec-pgo` (2026-12-23, `main` `4121f7e`, runtime `30c70561`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-23-main-4121f7e-cpu4k.profdata`, 22,451,200 B, merged 1× `cpu` + 1× `4k` training race). SHA-256 `42fe6ba6dcc19480a0c6c946da040bf6aa8ee7d8df653b754fc56ba20c954b2a`. Previous Dec 19 baseline backed up at `~/Developer/motorstorm-work/backups/2026-12-19-ce283e0-MotorStormRecomp` (SHA-256 `194d830ab9cebd78a816537d12d6008257997f8f1241c9ef219ad778852e69a3`).
+  - `build/game/MotorStormRecomp` (181,667,536 B) is the ad-hoc-signed Wave C Clang PGO build from `build/wavec-pgo` (2026-12-23, `main` `4121f7e`, runtime `30c70561`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-23-main-4121f7e-cpu4k.profdata` (22,451,200 B), merged 1× `cpu` + 1× `4k` training race). SHA-256 `42fe6ba6dcc19480a0c6c946da040bf6aa8ee7d8df653b754fc56ba20c954b2a`. Previous Dec 19 baseline backed up at `~/Developer/motorstorm-work/backups/2026-12-19-ce283e0-MotorStormRecomp` (SHA-256 `194d830ab9cebd78a816537d12d6008257997f8f1241c9ef219ad778852e69a3`).
   - Validation (`#141` closed, `#215` attributed): all 6 runtime/patch test suites PASS (`apply --reverse --check` exit 0); 2-race `multi_race.py` PASS; `0` failure signatures across 11 `native.log` files (`UNRESOLVED NID 0xA9A76FB8` gone).
   - A/B/A/B vs Dec 19 PGO (`ce283e0`): **`cpu` 93.50 vs 83.63 FPS (+9.87 FPS, +11.8%, won 3/3)**; **`4k` matched at 1080p particles (`RSX_METAL_PARTICLE_MAX_SCALE=1.5`) 65.64 vs 63.14 FPS (+2.50 FPS, +4.0%, 1 s lows 62.00–64.02 vs 56.97–60.00, won 2/2)**; **`4k` default native 4K particles (`#139`) 58.75 FPS** (−6.89 FPS / −10.5% vs capped `1.5`, lows 47.01–53.00; tracked in `#215`).
-  - `#171` (`0x1E9C` VP upload dirty-on-change, 86.4% identical words) held in preserved worktree `cpu-rsx-171` pending `#211` (`WRONG WAY!` 6/7 vs 0/14).
+  - `#171` (`0x1E9C` VP upload dirty-on-change, 86.4% identical words) held in preserved worktree `cpu-rsx-171` pending `#217`: `bench.sh` parks the bike at an uncontrolled heading, the likely cause of the `#211` rejects (`WRONG WAY!` 6/7 vs 0/14).
 
 ### Earlier history (2026-12-19 and prior)
 
 - **2026-12-18/19 Stage 1 fixes & cleanup:** #107 standalone cleanup and docs, #120 (B24) slow-frame clamp, center 128 and `F3` scaling, #122 (B23) sRGB layer, #124 (B21) pass-dump alpha/MRT logging, #125 (B28) Motion Blur at 150% with velocity restore and MSAA twin, #127 (B25) 1024–4096 `B8` async rut maps (L3 4K rose from 38.4–39.4 to 56.0–58.8 FPS), #128 (B26/B15) mip/sampler dump and ~0.5 FPS cost for B15, and #133 (B22/#126) `<key>-<translator>.msl` shader cache isolation and sparse `cellVdec` empty-sequence logging. B20 (#98) closed and #134 filed.
-- `build/game/MotorStormRecomp` is the ad-hoc-signed Wave C Clang PGO build from `build/wavec-pgo` (2026-12-23, `main` `4121f7e`, runtime `30c70561`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-23-main-4121f7e-cpu4k.profdata`, 22,451,200 B). SHA-256 `42fe6ba6dcc19480a0c6c946da040bf6aa8ee7d8df653b754fc56ba20c954b2a`. Previous Dec 19 baseline backed up at `~/Developer/motorstorm-work/backups/2026-12-19-ce283e0-MotorStormRecomp` (SHA-256 `194d830ab9cebd78a816537d12d6008257997f8f1241c9ef219ad778852e69a3`). See the Stage 1 play-test checklist in `MACOS-TODO.md`.
+- `build/game/MotorStormRecomp` (181,667,536 B) is the ad-hoc-signed Wave C Clang PGO build from `build/wavec-pgo` (2026-12-23, `main` `4121f7e`, runtime `30c70561`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-23-main-4121f7e-cpu4k.profdata` (22,451,200 B)). SHA-256 `42fe6ba6dcc19480a0c6c946da040bf6aa8ee7d8df653b754fc56ba20c954b2a`. Previous Dec 19 baseline backed up at `~/Developer/motorstorm-work/backups/2026-12-19-ce283e0-MotorStormRecomp` (SHA-256 `194d830ab9cebd78a816537d12d6008257997f8f1241c9ef219ad778852e69a3`). See the Stage 1 play-test checklist in `MACOS-TODO.md`.
 - A/B/A/B against the previous PGO binary measured **64.80 FPS** vs **65.53 FPS** at `4k` (−1.1%, ~95.7% GPU busy, within noise) and **71.50 FPS** vs **70.39 FPS** at `cpu` (+1.6%, three valid runs each, overlapping ranges, within noise). `multi_race.py` 2-race PASS at **51.9 FPS** with zero crashes or dropped draws. The only unresolved NID logged was the pre-existing `UNRESOLVED NID 0xA9A76FB8` (#134), once per run.
 - Phase 2 View Options 2026-12-17: Added `2.11` (#70) `Far (2x)` Detail Distance preset, live `Motion Blur` (`0% (Off)`–`200%`, via deferred post-MetalFX packed-`half2` velocity `rt[1]` clear/scale; `c465` excluded after `1/c465.x` + `sin/cos` audit), and live `Field of View` (`50°`, `55°`, `60°`, `63° (Default)`, `70°`–`120°`, SHA-256-guarded `patch_fov.py` hook on `func_0027AE30` bounds-checked path). Warm/idle `bench.sh cpu`: **83.22 FPS** (`83.44`/`83.00`, min `75.87`/`78.13`) vs `opta` `78.78`; idle `4K` default: **64.17 FPS** (`min 61.95`); `DD=2x 4K`: **63.78 FPS**; `MB=0% 4K`: **61.50 FPS**; `multi_race.py 2` passed cleanly with all 3 active. (`50–60°` FOV and `175–200%` blur presets added afterward and rebuilt/unit-tested; not re-benchmarked).
 - 4.12 (#86) Option A 2026-12-17: M0/M0b profiling showed pure FIFO parse is 9.8% active (below 10% gate) and Main PPU (11.04 ms/f) + Metal GPU (9.89 ms/f) cap 1080p headroom. Per `review-v3` and user decision (Opt A), Boundary B (`M1–M4`) and Mode 2 (`M5b–d`) are on hold; landed `M5a` single-owner draw pre-work extraction (`rsx_prework.{h,c}`, `test_rsx_prework.c`) and 4 pre-existing mode-0 fixes (`#89` nil-fence overwrite + atomic `s_eng_encoding_failed`, `#90` `s_report_data` sync, `#91` `gcm_note_spu_put` lock+wake order, `#92` `display_buffers`/`last_flip_buffer` sync). Warm A/B (`bench.sh cpu` 720p): 78.78 FPS (`78.95`/`78.60`) vs baseline 75.03 FPS (`74.89`/`75.17`); warm `4k`: 65.16 FPS (`opta-4k-r2`, `r1` had a 17.02 FPS warmup dip, avg 61.44) vs baseline 62.77/63.94 FPS; `multi_race.py 6` passed all 6 races.
@@ -51,7 +65,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 ## Goal
 
 MotorStorm (PS3), statically recompiled to macOS on Apple Silicon (dev Mac:
-M1 Max, macOS 27.2.1 / Darwin 27.2.0, Xcode 27.2):
+M1 Max, macOS 27.3 / Darwin 27.3.0, Xcode 27.3):
 
 - Stable 60+ FPS at a 4K render with all GPU settings on; then 120 FPS.
 - Game speed and logic must stay correct at any frame rate.
@@ -77,7 +91,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `main` (protected default branch) on `origin` = github.com/Pepe424/motorstorm-macos-apple-silicon (public, standalone); changes land via `<type>/<topic>` branches and PRs |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, local branch `main`, on top of upstream ps3recomp `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binaries | `build/game/MotorStormRecomp` is the ad-hoc-signed Wave C Clang PGO build from `build/wavec-pgo` (2026-12-23, `main` `4121f7e`, runtime `30c70561`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-23-main-4121f7e-cpu4k.profdata`, 22,451,200 B). SHA-256 `42fe6ba6dcc19480a0c6c946da040bf6aa8ee7d8df653b754fc56ba20c954b2a`. Previous Dec 19 baseline backed up at `~/Developer/motorstorm-work/backups/2026-12-19-ce283e0-MotorStormRecomp` (SHA-256 `194d830ab9cebd78a816537d12d6008257997f8f1241c9ef219ad778852e69a3`). |
+| Current binaries | `build/game/MotorStormRecomp` (181,667,536 B) is the ad-hoc-signed Wave C Clang PGO build from `build/wavec-pgo` (2026-12-23, `main` `4121f7e`, runtime `30c70561`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-23-main-4121f7e-cpu4k.profdata` (22,451,200 B)). SHA-256 `42fe6ba6dcc19480a0c6c946da040bf6aa8ee7d8df653b754fc56ba20c954b2a`. Previous Dec 19 baseline backed up at `~/Developer/motorstorm-work/backups/2026-12-19-ce283e0-MotorStormRecomp` (SHA-256 `194d830ab9cebd78a816537d12d6008257997f8f1241c9ef219ad778852e69a3`). |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -112,7 +126,7 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 ./tools/play-1080p60.command
 ```
 
-`build/game/MotorStormRecomp` is the ad-hoc-signed Wave C Clang PGO build from `build/wavec-pgo` (2026-12-23, `main` `4121f7e`, runtime `30c70561`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-23-main-4121f7e-cpu4k.profdata`, 22,451,200 B). SHA-256 `42fe6ba6dcc19480a0c6c946da040bf6aa8ee7d8df653b754fc56ba20c954b2a`. Previous Dec 19 baseline backed up at `~/Developer/motorstorm-work/backups/2026-12-19-ce283e0-MotorStormRecomp` (SHA-256 `194d830ab9cebd78a816537d12d6008257997f8f1241c9ef219ad778852e69a3`).
+`build/game/MotorStormRecomp` (181,667,536 B) is the ad-hoc-signed Wave C Clang PGO build from `build/wavec-pgo` (2026-12-23, `main` `4121f7e`, runtime `30c70561`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-23-main-4121f7e-cpu4k.profdata` (22,451,200 B)). SHA-256 `42fe6ba6dcc19480a0c6c946da040bf6aa8ee7d8df653b754fc56ba20c954b2a`. Previous Dec 19 baseline backed up at `~/Developer/motorstorm-work/backups/2026-12-19-ce283e0-MotorStormRecomp` (SHA-256 `194d830ab9cebd78a816537d12d6008257997f8f1241c9ef219ad778852e69a3`).
 
 ## Benchmarks (tools/perf)
 
@@ -245,12 +259,15 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
 
 View menu items are saved in the `com.motorstorm.ps3recomp` defaults suite;
 the env var overrides the saved value. "Off" switches exist for A/B tests.
+Rows tagged #105, #181, #209, #215 or #219 describe `main` `c0f5c08`; the
+installed `4121f7e` game does not have them yet.
 
 | Menu / env | What | Default |
 |---|---|---|
 | Upscaler (restart), `PS3_UPSCALER=off\|spatial[:ratio]` | MetalFX Spatial, HUD at output res | off |
 | Sharper HUD Text, `PS3_HUD_SHARP` | upscaled HUD textures | on |
 | VSync (No Tearing), `PS3_VSYNC` | `displaySyncEnabled` at every cap; locked on with Match Display (#105) | on |
+| Frame Rate (live), `MOTORSTORM_VBLANK_HZ` (30–1000, = 2x FPS) | 30/60/90/120/144/240, Match Display (VSync), Unlimited (500 FPS max) (#105) | 60 |
 | Detail Distance (restart), `MOTORSTORM_DETAIL_DISTANCE` | GroundRush range, Original (`1`), Extended (`1.5`), or Far (`2`) | Original |
 | Motion Blur (live), `PS3_MOTION_BLUR` / `MOTORSTORM_MOTION_BLUR` | Scales/clears packed half2 velocity `rt[1]` post-MetalFX (`0`–`200%`, 25% steps; `100%` skips dispatch) | 100% |
 | Field of View (live), `PS3_FOV` / `MOTORSTORM_FOV` | Tangent-ratio PPU `func_0027AE30` bounds-checked hook (`0` = `63° (Default)`, `50°`–`120°` presets; `50`–`130` custom, `63.28°` base HFOV; `MOTORSTORM_FOV_LOG=1` logs) | 63° (Default) |
@@ -264,6 +281,8 @@ the env var overrides the saved value. "Off" switches exist for A/B tests.
 | `RSX_METAL_DEPTH_PFV=1` | PixelFormatView on every MSAA depth twin, as in #180 (default: only twins with stencil writes, #209) | off |
 | `RSX_METAL_PARTICLE_DEPTH_PFV=1` | PixelFormatView kept on the promoted particle zeta (#215) | off |
 | `RSX_METAL_PARTICLE_MAX_SCALE=1.5\|2\|3` | particle chain scale cap (4K: 1920x1080, 2560x1440 + bilateral, native) | native through 4K |
+| `RSX_METAL_SNAPSHOT_POOL=0` | new texture per snapshot, no pool (#219) | on |
+| `RSX_METAL_HUD_RAMP_SKIP=0` | boost-gauge ramp and mask upscaled as before (#181) | on |
 | `RSX_METAL_HOIST_SNAPSHOTS=0` | no cube snapshot hoist (2.4) | on |
 | `RSX_METAL_EARLY_ANYWHERE=1` | old early command-buffer cut (2.4) | off |
 | `RSX_METAL_FINE_NOISE=0` | coarse noise tile as before (B4) | on |
@@ -274,7 +293,8 @@ the env var overrides the saved value. "Off" switches exist for A/B tests.
 Tests: `sh tools/test_macos_display_layout.sh` (settings resolver),
 `sh tools/test_metal_depth_ms_resolve.sh` (in-place MSAA resolves, GPU),
 `python3 tools/test_native_copy.py`, `python3 tools/test_ppu_vperm.py`.
-`tools/test_metal_bias.sh` does not compile (stale, see TODO 2.10 note).
+`tools/test_metal_depth_ms_resolve.sh` does not compile now (#202, #242);
+`tools/test_metal_bias.sh` works again (#170) and runs in `tools/test_runtime.sh`.
 
 
 ## Known facts worth not rediscovering
