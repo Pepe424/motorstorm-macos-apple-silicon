@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 STAMP_NAME = 'motorstorm_spu.sha256'
 EBOOT = 'game/PS3_GAME/USRDIR/EBOOT.elf'
 MOVE_SPU_ASIDE = ('If port/spu is a symlink or is non-empty without a valid inventory.json, '
-                  'move port/spu to an unused path before retrying.')
+                  'move port/spu to an unused path before retrying. '
+                  'If port/spu.previous exists, move it to an unused path before retrying.')
 SDK_SOURCES = (
     'build_spu_workloads.py', 'elf_parser.py', 'find_spu_functions.py',
     'lift_jobmods.py', 'spu_disasm.py', 'spu_elf.py', 'spu_lifter.py',

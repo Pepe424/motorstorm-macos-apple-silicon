@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise tooling without a game binary, retail lift, or CMake build."""
+"""Exercise tooling without a game binary or retail lift."""
 import os
 from pathlib import Path
 import shutil
@@ -95,7 +95,24 @@ def main():
             cache.unlink()
             print('PASS #245 rejects 4 SPU overrides and accepts 2 default configurations')
 
+            checkout_link = root / 'checkout-link'
+            checkout_link.symlink_to(root, target_is_directory=True)
+            (port / 'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.16)\n'
+                'project(MotorStormRecomp NONE)\n'
+                'set(SPU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/spu" CACHE PATH "SPU lift")\n')
+            (tools / 'macos_runtime_options.cmake').write_text('')
+            for attempt in (1, 2):
+                result = run('sh', str(checkout_link / 'tools/build_macos_1080p60.sh'),
+                             PATH=os.environ['PATH'], BUILD_DIR='real-build',
+                             PS3RECOMP_DIR='', EXTRA_CMAKE_ARGS='')
+                assert result.returncode == 0, (attempt, result.stderr)
+            print('PASS #245 configures twice through a checkout symlink with real CMake')
+
             saved_spu = port / 'spu-backup'
+            previous_spu = port / 'spu.previous'
+            previous_spu.mkdir()
+            (previous_spu / 'keep').touch()
             inventory = spu / 'inventory.json'
             stamp.unlink()
             (spu / 'keep').touch()
@@ -108,14 +125,16 @@ def main():
                 result = build()
                 assert_stamp_rejected(result, lift_motorstorm_jobs.STAMP_NAME)
                 assert 'move port/spu to an unused path before retrying' in result.stderr, result
+                assert 'If port/spu.previous exists, move it to an unused path before retrying' in result.stderr, result
                 assert (spu / 'keep').is_file()
+                assert (previous_spu / 'keep').is_file()
             stamp.write_bytes(lift_motorstorm_jobs.source_fingerprint(root / 'vendor/ps3recomp'))
             result = run('python3', 'tools/lift_motorstorm_jobs.py')
             assert result.returncode == 1 and 'is a symlink' in result.stderr, result
             assert spu.is_symlink() and (saved_spu / stamp.name).is_file()
             spu.unlink()
             saved_spu.rename(spu)
-            print('PASS #246 gives recovery guidance for 3 layouts and preserves a symlink target')
+            print('PASS #246 gives recovery guidance for 3 layouts and preserves the symlink target and spu.previous')
 
             executable = root / lift_motorstorm_jobs.EBOOT
             executable.parent.mkdir(parents=True)

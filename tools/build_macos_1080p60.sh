@@ -50,8 +50,9 @@ def reaches(pat, prefix):  # Can glob pat (* and ?, no [) match some name starti
 assert all(reaches(p, "CMAKE_PROJECT_") for p in ("*", "**", "C?AKE_*", "CMAKE_PROJECT_*LEVEL*", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES"))
 assert not any(reaches(p, "CMAKE_PROJECT_") for p in ("CMAKE_PROJECT", "CMAKE_HOME_*", "FOO_*", "MOTORSTORM_*"))
 # Protected entries CMake (or this wrapper) itself writes and rewrites on every configure.
+# CMake uses the logical checkout path, as does the wrapper include.
 own = lambda k, v: (k, v) in (("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", include),
-                            ("SPU_DIR", os.path.abspath("port/spu"))) or k in (
+                            ("SPU_DIR", os.path.join(os.path.dirname(os.path.dirname(include)), "port/spu"))) or k in (
     "CMAKE_HOME_DIRECTORY", "MOTORSTORM_CHECK_RECOMP_PREAMBLE", "CMAKE_FIND_PACKAGE_REDIRECTS_DIR") or (
     k.startswith("CMAKE_PROJECT_") and "INCLUDE" not in k)  # NAME, VERSION*, DESCRIPTION, ...
 cache, include, args = sys.argv[1], sys.argv[2], iter(sys.argv[3:])
