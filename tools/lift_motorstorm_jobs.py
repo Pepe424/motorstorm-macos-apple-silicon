@@ -1,17 +1,42 @@
 #!/usr/bin/env python3
-"""Experimental WWS overlay lift; runtime opt-in: MOTORSTORM_NATIVE_JOBS=1.
+"""Refresh the macOS SPU lift, including opt-in WWS job overlays.
 
 Reuses ps3recomp's signature matching and job-module lifter. Extracts only
 headers within the hash-verified retail executable; unsupported instruction
 counts must be reviewed before promoting this experiment to the default.
 """
-from pathlib import Path
+import argparse
 import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
 import struct
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+STAMP_NAME = 'motorstorm_spu.sha256'
+EBOOT = 'game/PS3_GAME/USRDIR/EBOOT.elf'
+SDK_SOURCES = (
+    'build_spu_workloads.py', 'elf_parser.py', 'find_spu_functions.py',
+    'lift_jobmods.py', 'spu_disasm.py', 'spu_elf.py', 'spu_lifter.py',
+    'spu_program_pipeline.py', 'wrap_spu_elf.py',
+)
+
+
+def sdk_dir():
+    override = os.environ.get('PS3RECOMP_DIR')
+    return (ROOT / 'port' / override).resolve() if override else ROOT / 'vendor/ps3recomp'
+
+
+def source_fingerprint(sdk):
+    sources = [sdk / 'tools' / name for name in SDK_SOURCES]
+    sources += [ROOT / 'tools' / name for name in
+                ('lift_motorstorm_audio.py', 'lift_motorstorm_jobs.py', 'lift_policy.py')]
+    # Fixed-width hashes preserve file boundaries without embedding checkout paths.
+    return hashlib.sha256(b''.join(hashlib.sha256(path.read_bytes()).digest()
+                                   for path in sources)).hexdigest().encode('ascii') + b'\n'
 
 
 def gate_registration(source):
@@ -28,13 +53,18 @@ def gate_registration(source):
                             '    fprintf(stderr, "[native-jobs] registering 10 compiled WWS modules\\n");')
 
 
-def main():
-    data = (ROOT / 'game/PS3_GAME/USRDIR/EBOOT.elf').read_bytes()
-    assert hashlib.sha256(data).hexdigest() == '983baf06f5357a66b3f97fd5ac20252b50a4161b6373ba290c8206a833250c0d'
-    out = ROOT / 'port/spu/jobmods'
-    out.mkdir(exist_ok=True)
+def read_game():
+    data = (ROOT / EBOOT).read_bytes()
+    if hashlib.sha256(data).hexdigest() != '983baf06f5357a66b3f97fd5ac20252b50a4161b6373ba290c8206a833250c0d':
+        raise SystemExit('Unsupported MotorStorm executable: refusing SPU lift.')
+    return data
+
+
+def lift_jobs(sdk, spu, data):
+    out = spu / 'jobmods'
+    out.mkdir(parents=True, exist_ok=True)
     position = 0
-    count = 0
+    names = set()
     while True:
         position = data.find(bytes.fromhex('c0dec0de'), position)
         if position < 0:
@@ -47,16 +77,64 @@ def main():
         assert 0x30 <= entry < size < 0x3c000 and base + size <= len(data)
         raw = data[base:base+size]
         digest = hashlib.sha1(raw).hexdigest()[:12]
-        (out / f'jobmod_{digest}_e{entry:04X}.bin').write_bytes(raw)
-        count += 1
-    assert count == 10
-    registration = ROOT / 'port/spu/jobmods_register.c'
-    subprocess.run([sys.executable, str(ROOT / 'vendor/ps3recomp/tools/lift_jobmods.py'),
-                    '--jobmods', str(out), '--out', str(ROOT / 'port/spu'),
+        name = f'jobmod_{digest}_e{entry:04X}'
+        (out / f'{name}.bin').write_bytes(raw)
+        names.add(name)
+    assert len(names) == 10
+    registration = spu / 'jobmods_register.c'
+    subprocess.run([sys.executable, str(sdk / 'tools/lift_jobmods.py'),
+                    '--jobmods', str(out), '--out', str(spu),
                     '--register', str(registration)], check=True)
-    for path in (ROOT / 'port/spu').glob('jobmod_*/*.[ch]'):
+    # lift_jobmods.py can exit zero after skipping individual failures.
+    manifest = json.loads((spu / 'jobmods_manifest.json').read_text())
+    if {module['name'] for module in manifest} != names:
+        raise SystemExit('Incomplete WWS job module lift. See lifter output above.')
+    for path in spu.glob('jobmod_*/*.[ch]'):
         path.write_text(path.read_text().replace('../../runtime/spu/', ''))
     registration.write_text(gate_registration(registration.read_text()))
+
+
+def lift_spu(sdk, spu):
+    data = read_game()
+    subprocess.run([sys.executable, str(sdk / 'tools/build_spu_workloads.py'),
+                    '--input', str(ROOT / EBOOT),
+                    '--lifted', str(spu), '--out', str(spu / 'spu_workloads.c'),
+                    '--constructor', '--title', 'MotorStorm'], check=True)
+    env = dict(os.environ, PS3RECOMP_DIR=str(sdk))
+    subprocess.run([sys.executable, str(ROOT / 'tools/lift_policy.py')], env=env, check=True)
+    lift_jobs(sdk, spu, data)
+    subprocess.run([sys.executable, str(ROOT / 'tools/lift_motorstorm_audio.py')], env=env, check=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='Verify the macOS SPU lift stamp.')
+    mode.add_argument('--jobs-only', action='store_true', help='Generate only the WWS job overlays.')
+    args = parser.parse_args()
+    sdk = sdk_dir()
+    spu = ROOT / 'port/spu'
+    stamp = spu / STAMP_NAME
+    if args.check:
+        try:
+            if stamp.read_bytes() == source_fingerprint(sdk):
+                return
+            reason = 'source fingerprint mismatch'
+        except OSError as error:
+            reason = str(error)
+        prefix = '' if sdk == ROOT / 'vendor/ps3recomp' else f'PS3RECOMP_DIR={shlex.quote(str(sdk))} '
+        raise SystemExit(f'error: cannot verify {stamp} against {sdk}: {reason}\n'
+                         f'Re-lift: {prefix}python3 tools/lift_motorstorm_jobs.py')
+
+    stamp.unlink(missing_ok=True)
+    if args.jobs_only:
+        lift_jobs(sdk, spu, read_game())
+        return
+    fingerprint = source_fingerprint(sdk)
+    lift_spu(sdk, spu)
+    if fingerprint != source_fingerprint(sdk):
+        raise SystemExit('SPU lifter sources changed during generation. Run the lift again.')
+    stamp.write_bytes(fingerprint)
 
 
 if __name__ == "__main__":
