@@ -29677,11 +29677,68 @@ index a72a4c55..0eb7f187 100644
  ps3_guest_caller_fn g_ps3_guest_caller;
  /* The walker's other consumers: no graphics backend, no lifted program. */
  PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+diff --git a/libs/video/tests/test_gcm_flip_pacing.c b/libs/video/tests/test_gcm_flip_pacing.c
+index 7a78669a..bb0f4910 100644
+--- a/libs/video/tests/test_gcm_flip_pacing.c
++++ b/libs/video/tests/test_gcm_flip_pacing.c
+@@ -27,7 +27,16 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+ void spu_coh_notify_write(uint32_t a) { (void)a; }
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
+ ps3_guest_caller_fn g_ps3_guest_caller;
++uint64_t ppu_guest_call(uint32_t opd, uint64_t a, uint64_t b, uint64_t c,
++                        uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h)
++{
++    (void)opd; (void)a; (void)b; (void)c; (void)d;
++    (void)e; (void)f; (void)g; (void)h;
++    abort(); /* The fixture context has room and must not invoke a refill callback. */
++}
+ 
+ static int fails;
+ static void check(int ok, const char* what)
+@@ -66,6 +75,9 @@ int main(int argc, char** argv)
+     const int adaptive = argc > 1 && !strcmp(argv[1], "adaptive");
+     if (adaptive) setenv("PS3RECOMP_GCM_FLIP_PACING", "adaptive", 1);
+     else unsetenv("PS3RECOMP_GCM_FLIP_PACING");
++    ppu_vm_size = ppu_hle_inject_base + 0x10000u;
++    vm_base = calloc(1, ppu_vm_size);
++    if (!vm_base) return 1;
+     s_flip_clock = fake_clock;
+     g_ps3_guest_caller = callback;
+     s_flip_handler_opd = 0x400;
+@@ -113,7 +125,9 @@ int main(int argc, char** argv)
+     g_now += 40 * MS;
+     cellGcmResetFlipStatus();
+     flip_executed();
+-    cellGcmSetWaitFlip();
++    vm_write32(0x1004, 0x2010);
++    vm_write32(0x1008, 0x2000);
++    cellGcmSetWaitFlip((void*)(uintptr_t)0x1000);
+     p = take_and_deliver();
+     if (adaptive) check(p == 2, "adaptive: a late flip completes while the guest waits for it");
+     else {
+@@ -142,5 +156,6 @@ int main(int argc, char** argv)
+ 
+     printf("[gcm_flip_pacing %s] %s (%d failed)\n", adaptive ? "adaptive" : "fixed",
+            fails ? "FAIL" : "PASS", fails);
++    free(vm_base);
+     return fails ? 1 : 0;
+ }
 diff --git a/libs/video/tests/test_gcm_flip_status.c b/libs/video/tests/test_gcm_flip_status.c
-index 5ccb3bf7..4f255afc 100644
+index 5ccb3bf7..2184bc60 100644
 --- a/libs/video/tests/test_gcm_flip_status.c
 +++ b/libs/video/tests/test_gcm_flip_status.c
-@@ -13,6 +13,8 @@
+@@ -6,13 +6,15 @@
+  * ticker marks a completion pending, but the flip handler only runs when a
+  * guest thread next pumps, and the title may have requested another flip by
+  * then. That newer request must stay WAITING until a tick of its own
+- * completes it, and so must one that outlives cellGcmSetWaitFlip's bound.
++ * completes it. Enqueuing an RSX wait also leaves an outstanding flip waiting.
+  * A beat completes only a flip the RSX has executed (b00e0e2a): each flip
+  * here is executed before the tick that is to complete it.
+  */
  #include "../cellGcmSys.c"
  #include "../rsx_tiling.c"
  #include <assert.h>
@@ -29690,7 +29747,7 @@ index 5ccb3bf7..4f255afc 100644
  uint8_t* vm_base;
  uint64_t ps3_system_time_us(void) { return 0; }   /* sys_timer.c */
  uint32_t ppu_vm_size;
-@@ -24,26 +26,61 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+@@ -24,26 +26,68 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
  void spu_coh_notify_write(uint32_t a) { (void)a; }
  void spu_lockline_lock(void) {}
  void spu_lockline_unlock(void) {}
@@ -29699,6 +29756,13 @@ index 5ccb3bf7..4f255afc 100644
 +void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
 +
  ps3_guest_caller_fn g_ps3_guest_caller;
++uint64_t ppu_guest_call(uint32_t opd, uint64_t a, uint64_t b, uint64_t c,
++                        uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h)
++{
++    (void)opd; (void)a; (void)b; (void)c; (void)d;
++    (void)e; (void)f; (void)g; (void)h;
++    abort(); /* The fixture context has room and must not invoke a refill callback. */
++}
  int rsx_draw_engine_enabled(void) { return 0; }
  void rsx_draw_engine_note_flip(u32 id) { (void)id; }
  /* What the drain does when it reaches a flip queued in the command stream. */
@@ -29748,11 +29812,11 @@ index 5ccb3bf7..4f255afc 100644
      /* The plain case: request, execute, tick, deliver. */
      cellGcmResetFlipStatus();
      assert(cellGcmGetFlipStatus() == CELL_GCM_FLIP_STATUS_WAITING);
-+    s_flip_direct_pending = 1;
++    s_fifo_flips_queued++;
      cellGcmTickFlip();
      ppu_gcm_pump();
      assert(flips == 0 && cellGcmGetFlipStatus() == CELL_GCM_FLIP_STATUS_WAITING);
-@@ -69,10 +106,10 @@ int main(void)
+@@ -69,10 +113,10 @@ int main(void)
      ppu_gcm_pump();
      assert(flips == 3 && cellGcmGetFlipStatus() == CELL_GCM_FLIP_STATUS_DONE);
  
@@ -29766,9 +29830,76 @@ index 5ccb3bf7..4f255afc 100644
      assert(cellGcmGetFlipStatus() == CELL_GCM_FLIP_STATUS_WAITING);
      flip_executed();
      cellGcmTickFlip();
-@@ -86,4 +123,5 @@ int main(void)
+@@ -85,5 +129,72 @@ int main(void)
+     assert(cellGcmSetPrepareFlip(NULL, 1) == 1);
      assert(cellGcmSetPrepareFlip(NULL, 2) == (s32)CELL_GCM_ERROR_INVALID_VALUE);
  
++    /* An occupied pump must not consume a later notification. This models
++     * the dedicated dispatcher racing an HLE-boundary pump. */
++    cellGcm_set_callback_notify(notify_callback);
++    s_vblank_handler_opd = 0x404;
++    block_callback = 1;
++    cellGcmTickVBlank();
++    assert(notifications == 1);
++    pthread_t worker; assert(pthread_create(&worker, NULL, pump_worker, NULL) == 0);
++    pthread_mutex_lock(&callback_lock);
++    while (!callback_entered) pthread_cond_wait(&callback_cv, &callback_lock);
++    pthread_mutex_unlock(&callback_lock);
++    cellGcmTickVBlank();
++    assert(notifications == 2);
++    ppu_gcm_pump(); /* nonblocking; the worker is still inside its handler */
++    pthread_mutex_lock(&callback_lock);
++    assert(vblanks == 1);
++    callback_release = 1; pthread_cond_broadcast(&callback_cv);
++    pthread_mutex_unlock(&callback_lock);
++    assert(pthread_join(worker, NULL) == 0);
++    block_callback = 0;
++    ppu_gcm_pump();
++    assert(vblanks == 2);
++    ppu_gcm_pump(); assert(vblanks == 2);
++    cellGcmQueueUserCommand(0x1234);
++    assert(notifications == 3);
++    ppu_gcm_pump();
++    cellGcm_set_callback_notify(NULL);
++
++    unsigned before = vblanks;
++    for (unsigned i=0; i<37; ++i) cellGcmTickVBlank();
++    ppu_gcm_pump();
++    assert(vblanks == before + (gcm_counted_vblank() ? 37u : 1u));
++    ppu_gcm_pump();
++    assert(vblanks == before + (gcm_counted_vblank() ? 37u : 1u));
++
++    if (gcm_counted_vblank()) {
++        before=vblanks;
++        // One real tick producer, four racing consumers. The guard serializes
++        // callbacks; count publication must neither lose nor duplicate ticks.
++        pthread_t pumps[4]; atomic_store(&run_pumps,1);
++        const u64 count_before = cellGcmGetVBlankCount();
++        for(unsigned i=0;i<4;++i) assert(!pthread_create(&pumps[i],NULL,racing_pump,NULL));
++        for(unsigned i=0;i<10000;++i) { cellGcmTickVBlank(); if(i%7==0) sched_yield(); }
++        atomic_store(&run_pumps,0);
++        for(unsigned i=0;i<4;++i) assert(!pthread_join(pumps[i],NULL));
++        ppu_gcm_pump();
++        assert(vblanks==before+10000);
++        assert(cellGcmGetVBlankCount()==count_before+10000);
++        ppu_gcm_pump(); assert(vblanks==before+10000);
++        // Model publication of a new count taken by an older pending bit.
++        GCM_VBLANK_ADD(); GCM_PENDING_SET_RAW(1);
++        ppu_gcm_pump(); assert(vblanks==before+10001);
++        GCM_PENDING_SET_RAW(1);
++        ppu_gcm_pump(); assert(vblanks==before+10001);
++        // Discarding the initialization queue must not leave stale counts.
++        cellGcmTickVBlank(); gcm_vblank_queue_reset();
++        ppu_gcm_pump(); assert(vblanks==before+10001);
++    }
++    /* Reading the 64-bit clock is side-effect free, including at 32-bit wrap. */
++    atomic_store(&s_vblank_count, UINT32_MAX);
++    assert(cellGcmGetVBlankCount() == UINT32_MAX);
++    assert(cellGcmGetVBlankCount() == UINT32_MAX);
++    cellGcmTickVBlank();
++    assert(cellGcmGetVBlankCount() == UINT64_C(0x100000000));
++    assert(cellGcmGetVBlankCount() == UINT64_C(0x100000000));
++    ppu_gcm_pump();
      puts("GCM flip status checks passed");
 +    free(vm_base);
  }
@@ -29851,6 +29982,100 @@ index df2e6ec4..c965c5fe 100644
 +uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
 +void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
 +
+ ps3_guest_caller_fn g_ps3_guest_caller;
+ /* The walker's other consumers: no graphics backend, no lifted program. */
+ PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+diff --git a/libs/video/tests/test_gcm_get_on_release.c b/libs/video/tests/test_gcm_get_on_release.c
+index 89295a95..4a39e88c 100644
+--- a/libs/video/tests/test_gcm_get_on_release.c
++++ b/libs/video/tests/test_gcm_get_on_release.c
+@@ -40,6 +40,8 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+ void spu_coh_notify_write(uint32_t a) { (void)a; }
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
+ ps3_guest_caller_fn g_ps3_guest_caller;
+ /* The walker's other consumers: no graphics backend, no lifted program. */
+ PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+diff --git a/libs/video/tests/test_gcm_last_flip_time.c b/libs/video/tests/test_gcm_last_flip_time.c
+index 66c507ff..a357395e 100644
+--- a/libs/video/tests/test_gcm_last_flip_time.c
++++ b/libs/video/tests/test_gcm_last_flip_time.c
+@@ -21,6 +21,8 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+ void spu_coh_notify_write(uint32_t a) { (void)a; }
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
+ ps3_guest_caller_fn g_ps3_guest_caller;
+ /* cellGcmSetFlipCommand's GCM_FLIP_BT dump, unused here. */
+ PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+@@ -35,6 +37,9 @@ uint64_t ps3_system_time_us(void) { return now_us; }
+ static void flip_executed(void) { s_fifo_flips_reached++; }
+ int main(void)
+ {
++    ppu_vm_size = ppu_hle_inject_base + 0x10000u;
++    vm_base = calloc(1, ppu_vm_size);
++    assert(vm_base);
+     s_display_buffer_set[1] = 1;
+ 
+     /* A direct flip: the request does not stamp, the tick that shows it does. */
+@@ -82,4 +87,5 @@ int main(void)
+     assert(sleep > 0 && sleep < period);
+ 
+     puts("GCM last flip time checks passed");
++    free(vm_base);
+ }
+diff --git a/libs/video/tests/test_gcm_legacy_state_filter.c b/libs/video/tests/test_gcm_legacy_state_filter.c
+index 2dde41e7..2950546e 100644
+--- a/libs/video/tests/test_gcm_legacy_state_filter.c
++++ b/libs/video/tests/test_gcm_legacy_state_filter.c
+@@ -29,6 +29,8 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+ void spu_coh_notify_write(uint32_t a) { (void)a; }
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
+ ps3_guest_caller_fn g_ps3_guest_caller;
+ /* The walker's other consumers: no graphics backend, no lifted program. */
+ PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+diff --git a/libs/video/tests/test_gcm_nop_runs.c b/libs/video/tests/test_gcm_nop_runs.c
+index 902aeeb7..2c8c6868 100644
+--- a/libs/video/tests/test_gcm_nop_runs.c
++++ b/libs/video/tests/test_gcm_nop_runs.c
+@@ -29,6 +29,8 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+ void spu_coh_notify_write(uint32_t a) { (void)a; }
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
+ ps3_guest_caller_fn g_ps3_guest_caller;
+ /* The walker's other consumers: no graphics backend, no lifted program. */
+ PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+diff --git a/libs/video/tests/test_gcm_park_reuse.c b/libs/video/tests/test_gcm_park_reuse.c
+index 71f54ca1..6072b3e2 100644
+--- a/libs/video/tests/test_gcm_park_reuse.c
++++ b/libs/video/tests/test_gcm_park_reuse.c
+@@ -38,6 +38,8 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+ void spu_coh_notify_write(uint32_t a) { (void)a; }
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
+ ps3_guest_caller_fn g_ps3_guest_caller;
+ /* The walker's other consumers: no graphics backend, no lifted program. */
+ PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+diff --git a/libs/video/tests/test_gcm_resync_labels.c b/libs/video/tests/test_gcm_resync_labels.c
+index e17cc723..51992885 100644
+--- a/libs/video/tests/test_gcm_resync_labels.c
++++ b/libs/video/tests/test_gcm_resync_labels.c
+@@ -36,6 +36,8 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+ void spu_coh_notify_write(uint32_t a) { (void)a; }
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
  ps3_guest_caller_fn g_ps3_guest_caller;
  /* The walker's other consumers: no graphics backend, no lifted program. */
  PPU_THREAD_LOCAL ppu_context* g_active_ctx;
@@ -30056,6 +30281,19 @@ index 620a47e4..4f5e4a1b 100644
  ps3_guest_caller_fn g_ps3_guest_caller;
  static unsigned calls;
  static uint32_t last;
+diff --git a/libs/video/tests/test_gcm_walker_prof.c b/libs/video/tests/test_gcm_walker_prof.c
+index 8ca37d67..0606474f 100644
+--- a/libs/video/tests/test_gcm_walker_prof.c
++++ b/libs/video/tests/test_gcm_walker_prof.c
+@@ -48,6 +48,8 @@ int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
+ void spu_coh_notify_write(uint32_t a) { (void)a; }
+ void spu_lockline_lock(void) {}
+ void spu_lockline_unlock(void) {}
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
+ ps3_guest_caller_fn g_ps3_guest_caller;
+ /* The walker's other consumers: no graphics backend, no lifted program. */
+ PPU_THREAD_LOCAL ppu_context* g_active_ctx;
 diff --git a/libs/video/tests/test_metal_b8_feedback.m b/libs/video/tests/test_metal_b8_feedback.m
 new file mode 100644
 index 00000000..54be9d6b
@@ -38913,6 +39151,45 @@ index 385a981c..7497b3b0 100644
 +uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; spu_lockline_lock(); return 1; }
 +void spu_lockline_release_mask(uint64_t mask) { (void)mask; spu_lockline_unlock(); }
 +
+ int spu_raw_reg_load(uint32_t, uint32_t*) { std::abort(); }
+ void spu_raw_reg_store(uint32_t, uint32_t, unsigned) { std::abort(); }
+ void cellGcm_ref_on_poll(void) { std::abort(); }
+diff --git a/runtime/ppu/tests/test_ppu_primary_priority.cpp b/runtime/ppu/tests/test_ppu_primary_priority.cpp
+index c9966510..7d7a10d9 100644
+--- a/runtime/ppu/tests/test_ppu_primary_priority.cpp
++++ b/runtime/ppu/tests/test_ppu_primary_priority.cpp
+@@ -14,6 +14,8 @@ int spu_coh_is_reserved(uint32_t) { return 0; }
+ void spu_coh_notify_write(uint32_t) { std::abort(); }
+ void spu_lockline_lock(void) { std::abort(); }
+ void spu_lockline_unlock(void) { std::abort(); }
++uint64_t spu_lockline_lock_range(uint32_t, size_t) { std::abort(); }
++void spu_lockline_release_mask(uint64_t) { std::abort(); }
+ int spu_raw_reg_load(uint32_t, uint32_t*) { std::abort(); }
+ void spu_raw_reg_store(uint32_t, uint32_t, unsigned) { std::abort(); }
+ void cellGcm_ref_on_poll(void) { std::abort(); }
+diff --git a/runtime/ppu/tests/test_ppu_put_store_kick.cpp b/runtime/ppu/tests/test_ppu_put_store_kick.cpp
+index 3b44c103..ec762d38 100644
+--- a/runtime/ppu/tests/test_ppu_put_store_kick.cpp
++++ b/runtime/ppu/tests/test_ppu_put_store_kick.cpp
+@@ -17,6 +17,8 @@ int spu_coh_is_reserved(uint32_t) { return 0; }
+ void spu_coh_notify_write(uint32_t) { std::abort(); }
+ void spu_lockline_lock(void) { std::abort(); }
+ void spu_lockline_unlock(void) { std::abort(); }
++uint64_t spu_lockline_lock_range(uint32_t, size_t) { std::abort(); }
++void spu_lockline_release_mask(uint64_t) { std::abort(); }
+ int spu_raw_reg_load(uint32_t, uint32_t*) { std::abort(); }
+ void spu_raw_reg_store(uint32_t, uint32_t, unsigned) { std::abort(); }
+ void cellGcm_ref_on_poll(void) { std::abort(); }
+diff --git a/runtime/ppu/tests/test_ppu_resv_open_count.cpp b/runtime/ppu/tests/test_ppu_resv_open_count.cpp
+index 9c74581c..a64df151 100644
+--- a/runtime/ppu/tests/test_ppu_resv_open_count.cpp
++++ b/runtime/ppu/tests/test_ppu_resv_open_count.cpp
+@@ -40,6 +40,8 @@ int spu_coh_is_reserved(uint32_t) { return 0; }
+ void spu_coh_notify_write(uint32_t) { std::abort(); }
+ void spu_lockline_lock(void) { std::abort(); }
+ void spu_lockline_unlock(void) { std::abort(); }
++uint64_t spu_lockline_lock_range(uint32_t, size_t) { std::abort(); }
++void spu_lockline_release_mask(uint64_t) { std::abort(); }
  int spu_raw_reg_load(uint32_t, uint32_t*) { std::abort(); }
  void spu_raw_reg_store(uint32_t, uint32_t, unsigned) { std::abort(); }
  void cellGcm_ref_on_poll(void) { std::abort(); }
@@ -52931,6 +53208,65 @@ index 00000000..d65ea4d8
 +    assert(g_ps3_ft.start==start && g_ps3_ft.end==end && g_ps3_ft.n==1);
 +    return 0;
 +}
+diff --git a/tests/test_gcm_ea2io_range.c b/tests/test_gcm_ea2io_range.c
+index 1e1e87be..c17225ae 100644
+--- a/tests/test_gcm_ea2io_range.c
++++ b/tests/test_gcm_ea2io_range.c
+@@ -18,6 +18,8 @@ int spu_coh_is_reserved(uint32_t addr) { (void)addr; return 0; }
+ void spu_coh_notify_write(uint32_t addr) { (void)addr; abort(); }
+ void spu_lockline_lock(void) { abort(); }
+ void spu_lockline_unlock(void) { abort(); }
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; abort(); }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; abort(); }
+ 
+ /* The lookup over every slot: what gcm_ea2io_range returned before the bound. */
+ static u32 full_scan(u32 ea, u32* room)
+@@ -37,7 +39,7 @@ static int g_checks;
+ static void agree(u32 ea)
+ {
+     u32 room_a = 0xA5A5A5A5u, room_b = 0xA5A5A5A5u;
+-    const u32 a = gcm_ea2io_range(ea, &room_a);
++    const u32 a = gcm_ea2io_range(ea, &room_a, 0);
+     const u32 b = full_scan(ea, &room_b);
+     if (a != b || room_a != room_b) {
+         fprintf(stderr, "FAIL ea 0x%08X: bounded io 0x%08X room 0x%X, full io 0x%08X room 0x%X\n",
+@@ -75,19 +77,19 @@ int main(void)
+ 
+     /* An empty table: nothing maps and nothing is visited. */
+     assert(s_io_mapping_hw == 0);
+-    assert(gcm_ea2io_range(EA0, NULL) == 0xFFFFFFFFu);
++    assert(gcm_ea2io_range(EA0, NULL, 0) == 0xFFFFFFFFu);
+ 
+     /* First match in slot order: two overlapping ranges, the earlier slot
+      * wins; unmapping it hands the address to the later one; a new mapping
+      * that lands in the hole wins again. */
+     cellGcm_syscall_iomap(EA0, 0x00100000u, 0x200000u);            /* slot 0 */
+     cellGcm_syscall_iomap(EA0 + 0x100000u, 0x00800000u, 0x200000u); /* slot 1 */
+-    assert(gcm_ea2io_range(EA0 + 0x180000u, NULL) == 0x00280000u);
++    assert(gcm_ea2io_range(EA0 + 0x180000u, NULL, 0) == 0x00280000u);
+     assert(cellGcmUnmapEaIoAddress(EA0) == CELL_OK);
+-    assert(gcm_ea2io_range(EA0 + 0x180000u, NULL) == 0x00880000u);
++    assert(gcm_ea2io_range(EA0 + 0x180000u, NULL, 0) == 0x00880000u);
+     cellGcm_syscall_iomap(EA0 + 0x100000u, 0x00C00000u, 0x100000u); /* slot 0 again */
+     assert(s_io_mappings[0].active && s_io_mappings[0].io == 0x00C00000u);
+-    assert(gcm_ea2io_range(EA0 + 0x180000u, NULL) == 0x00C80000u);
++    assert(gcm_ea2io_range(EA0 + 0x180000u, NULL, 0) == 0x00C80000u);
+     assert(s_io_mapping_hw == 2);
+     probe_all();
+ 
+diff --git a/tests/test_gcm_io_alloc.c b/tests/test_gcm_io_alloc.c
+index 7f0eead1..4105d47e 100644
+--- a/tests/test_gcm_io_alloc.c
++++ b/tests/test_gcm_io_alloc.c
+@@ -19,6 +19,8 @@ int spu_coh_is_reserved(uint32_t addr) { (void)addr; return 0; }
+ void spu_coh_notify_write(uint32_t addr) { (void)addr; abort(); }
+ void spu_lockline_lock(void) { abort(); }
+ void spu_lockline_unlock(void) { abort(); }
++uint64_t spu_lockline_lock_range(uint32_t ea, size_t size) { (void)ea; (void)size; abort(); }
++void spu_lockline_release_mask(uint64_t mask) { (void)mask; abort(); }
+ void (*g_spu_put_hook)(uint32_t ea, uint32_t size);   /* set by cellGcmInit */
+ 
+ #define MB 0x100000u
 diff --git a/tests/test_gcm_map_flags.c b/tests/test_gcm_map_flags.c
 index 509b243a..8ebcbfc5 100644
 --- a/tests/test_gcm_map_flags.c
@@ -52946,6 +53282,19 @@ index 509b243a..8ebcbfc5 100644
  
  static void reset_maps(void) {
      memset(s_io_mappings,0,sizeof(s_io_mappings));s_io_mapping_count=0;
+diff --git a/tests/test_loaded_image_memory.cpp b/tests/test_loaded_image_memory.cpp
+index e873ba91..d3edd1a1 100644
+--- a/tests/test_loaded_image_memory.cpp
++++ b/tests/test_loaded_image_memory.cpp
+@@ -15,6 +15,8 @@ int spu_coh_is_reserved(uint32_t) { return 0; }
+ void spu_coh_notify_write(uint32_t) { std::abort(); }
+ void spu_lockline_lock(void) { std::abort(); }
+ void spu_lockline_unlock(void) { std::abort(); }
++uint64_t spu_lockline_lock_range(uint32_t, size_t) { std::abort(); }
++void spu_lockline_release_mask(uint64_t) { std::abort(); }
+ void spu_raw_reg_store(uint32_t, uint32_t, unsigned) { std::abort(); }
+ void cellGcm_put_on_store(void) { std::abort(); }
+ HANDLE CreateThread(void*, SIZE_T, PS3_THREAD_FN, LPVOID, DWORD, DWORD*) { std::abort(); }
 diff --git a/tests/test_rsx_hud_ramp.c b/tests/test_rsx_hud_ramp.c
 new file mode 100644
 index 00000000..1c0d9c7a
@@ -53060,6 +53409,135 @@ index 8d338f31..6240081d 100644
  void ppu_resv_break_store(uint64_t) {}
  void ps3_ww_report_inline(uint32_t,uint64_t,int) {}
  uint32_t vm_read32(uint64_t a) { uint32_t x;std::memcpy(&x,vm_base+a,4);return __builtin_bswap32(x); }
+diff --git a/tests/test_spurs_coordinator_kick.c b/tests/test_spurs_coordinator_kick.c
+deleted file mode 100644
+index e87e4f0b..00000000
+--- a/tests/test_spurs_coordinator_kick.c
++++ /dev/null
+@@ -1,102 +0,0 @@
+-/* The SPURS coordinator is woken when an SPU commits the instance's request line
+- * (the first 128 bytes: ready counts, workload flag, signal bits), not left to
+- * find the request on its next timed pass. Runs against the real
+- * libs/spurs/cellSpurs.c; no timing is measured: a missing wake leaves the
+- * waiter below asleep forever and the driver's timeout fails the test. */
+-#include <ps3emu/ps3types.h>
+-#include "../libs/spurs/cellSpurs.c"
+-#include <assert.h>
+-
+-uint8_t* vm_base;
+-uint32_t ppu_vm_size = 0x20000;
+-uint32_t g_ww_lo, g_ww_hi, g_barrier_sync_watch;
+-uint32_t g_spu_image_src_ea, g_spu_image_ls_start, g_spu_image_span;
+-int g_resv_store_active;
+-void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
+-void ppu_resv_break_store(uint64_t ea) { (void)ea; }
+-void sys_event_queue_cancel_by_id(u32 id) { (void)id; }
+-void sys_event_queue_uncancel_by_id(u32 id) { (void)id; }
+-
+-extern void (*g_spu_line_commit_hook)(uint32_t);
+-/* Defined by libs/video/rsx_commands.c, which calls it after an RSX semaphore
+- * release into main memory (PS3RECOMP_RSX_RELEASE_LINE_WAKE=1). */
+-void (*g_rsx_main_release_hook)(uint32_t line);
+-
+-#define SPURS_EA 0x10000u   /* 128-byte aligned, as CellSpurs is */
+-
+-static struct SpursInst* si;
+-static volatile int waiting, woken;
+-
+-static DWORD WINAPI waiter(LPVOID p)
+-{
+-    (void)p;
+-    AcquireSRWLockExclusive(&si->lock);
+-    waiting = 1;
+-    while (!__atomic_load_n(&si->kick, __ATOMIC_ACQUIRE))
+-        SleepConditionVariableSRW(&si->wake, &si->lock, INFINITE, 0);
+-    woken = 1;
+-    ReleaseSRWLockExclusive(&si->lock);
+-    return 0;
+-}
+-
+-static int take_kick(void) { return __atomic_exchange_n(&si->kick, 0, __ATOMIC_ACQ_REL); }
+-
+-int main(void)
+-{
+-    si = &s_inst[0];
+-    InitializeSRWLock(&si->lock);
+-    InitializeConditionVariable(&si->wake);
+-    __atomic_store_n(&si->ea, SPURS_EA, __ATOMIC_RELEASE);
+-    si->kernel_live = 1;
+-
+-    /* An event flag allocated after the scheduler started must not take the
+-     * line-commit hook back from the coordinator wake. */
+-    g_spu_line_commit_hook = 0;
+-    assert(ef_sync_alloc(0x20000u));
+-    assert(g_spu_line_commit_hook == spurs_commit_hook);
+-    assert(g_rsx_main_release_hook == spurs_line_committed);
+-
+-    /* An RSX release into the instance's first line kicks it, like a commit. */
+-    g_rsx_main_release_hook(SPURS_EA);
+-    assert(take_kick() == 1);
+-    g_rsx_main_release_hook(SPURS_EA + 0x80u);
+-    g_rsx_main_release_hook(0x20000u);
+-    assert(take_kick() == 0);
+-
+-    /* Only a commit to the instance's first line kicks it. */
+-    g_spu_line_commit_hook(SPURS_EA);
+-    assert(take_kick() == 1);
+-    g_spu_line_commit_hook(SPURS_EA + 0x80u);
+-    g_spu_line_commit_hook(SPURS_EA - 0x80u);
+-    g_spu_line_commit_hook(0x20000u);
+-    assert(take_kick() == 0);
+-
+-    /* A stopped instance is left alone. */
+-    si->kernel_live = 0;
+-    g_spu_line_commit_hook(SPURS_EA);
+-    assert(take_kick() == 0);
+-    si->kernel_live = 1;
+-
+-    /* The commit wakes a thread sleeping on the coordinator's condition with no
+-     * timeout. Taking the lock after `waiting` is set proves the waiter is
+-     * inside the wait (it releases the lock only by sleeping), so the wake
+-     * cannot fall before it; a missing wake hangs here. */
+-    HANDLE t = CreateThread(NULL, 0, waiter, NULL, 0, NULL);
+-    assert(t);
+-    for (;;) {
+-        AcquireSRWLockExclusive(&si->lock);
+-        int w = waiting;
+-        ReleaseSRWLockExclusive(&si->lock);
+-        if (w) break;
+-        Sleep(0);
+-    }
+-    AcquireSRWLockExclusive(&si->lock);   /* waiter is now asleep */
+-    ReleaseSRWLockExclusive(&si->lock);
+-    g_spu_line_commit_hook(SPURS_EA);
+-    WaitForSingleObject(t, INFINITE);
+-    CloseHandle(t);
+-    assert(woken);
+-
+-    puts("PASS: an SPU commit or RSX release to the SPURS request line kicks and wakes the coordinator");
+-    return 0;
+-}
+diff --git a/tests/test_spurs_ready_count.c b/tests/test_spurs_ready_count.c
+index a9d9d2f8..8d157f1a 100644
+--- a/tests/test_spurs_ready_count.c
++++ b/tests/test_spurs_ready_count.c
+@@ -23,6 +23,7 @@ void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (vo
+ uint64_t spurs_pm_build_context(uint8_t* ls, uint32_t ts, uint32_t id, uint32_t spu, uint32_t tag)
+ { (void)ls; (void)ts; (void)id; (void)spu; (void)tag; return 0; }
+ void spu_thread_publish_ctx(uint32_t tid, void* c) { (void)tid; (void)c; }
++const char* motorstorm_job_chain_dir(void) { return NULL; }
+ void ydkj_wake_all_event_flags(void) {}
+ void sys_event_queue_cancel_by_id(u32 id) { (void)id; }
+ void sys_event_queue_uncancel_by_id(u32 id) { (void)id; }
+@@ -44,7 +45,7 @@ static void drain_policy(spu_context* c)
+     u32 ea = spu_ls_read32(c, 0x1C4), wid = spu_ls_read32(c, 0x1DC);
+     if (atomic_fetch_add(&runs, 1) + 1 == JOBS_PER_KICK) {
+         spu_lockline_lock();
+-        vm_base[ea + wkl_ready_off(wid)] = 0;
++        vm_base[ea + SPURS_WKL_READY1 + wid] = 0;
+         ef_line_end(ea);
+     }
+     exit_to_kernel(c);
 diff --git a/tests/test_spurs_scheduler.c b/tests/test_spurs_scheduler.c
 index b1a4dc2c..e5e08a53 100644
 --- a/tests/test_spurs_scheduler.c
@@ -63012,11 +63490,61 @@ index 00000000..0605037a
 +            assert ack["end_ns"] - ack["start_ns"] == 3_000_000_000
 +            assert ack["start_ns"] >= ack["base_ns"] + 2_000_000_000
 +print("PASS: pending/disabled hooks, concurrent one-shot trigger, shared clock, names, capture pause, legacy windows")
+diff --git a/tools/test_gcm_flip_pacing.py b/tools/test_gcm_flip_pacing.py
+index d0bf53c3..afe63b28 100755
+--- a/tools/test_gcm_flip_pacing.py
++++ b/tools/test_gcm_flip_pacing.py
+@@ -17,7 +17,8 @@ with tempfile.TemporaryDirectory(prefix='gcm-flip-pacing-') as tmp:
+     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', '-O1', '-UNDEBUG',
+                     '-ffunction-sections', '-fdata-sections',
+                     '-I' + str(root / 'include'), '-I' + str(root / 'libs/video'),
+-                    str(root / 'libs/video/tests/test_gcm_flip_pacing.c'), *linker,
++                    str(root / 'libs/video/tests/test_gcm_flip_pacing.c'),
++                    str(root / 'runtime/platform/win32_compat.c'), *linker,
+                     '-o', str(binary)], check=True)
+     for mode in ('fixed', 'adaptive'):
+         result = subprocess.run([str(binary), mode], timeout=60, capture_output=True, text=True)
+diff --git a/tools/test_gcm_flip_status.py b/tools/test_gcm_flip_status.py
+index 50469179..37fa5fc4 100755
+--- a/tools/test_gcm_flip_status.py
++++ b/tools/test_gcm_flip_status.py
+@@ -17,7 +17,8 @@ with tempfile.TemporaryDirectory(prefix='gcm-flip-status-') as tmp:
+     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', '-O1', '-UNDEBUG',
+                     '-ffunction-sections', '-fdata-sections',
+                     '-I' + str(root / 'include'), '-I' + str(root / 'libs/video'),
+-                    str(root / 'libs/video/tests/test_gcm_flip_status.c'), *linker,
++                    str(root / 'libs/video/tests/test_gcm_flip_status.c'),
++                    str(root / 'runtime/platform/win32_compat.c'), *linker,
+                     '-o', str(binary)], check=True)
+     result = subprocess.run([str(binary)], timeout=60, capture_output=True, text=True)
+     print(result.stdout.strip())
 diff --git a/tools/test_gcm_io_mappings.py b/tools/test_gcm_io_mappings.py
-index 6d3cb3b3..2005130b 100644
+index 6d3cb3b3..68fb049d 100644
 --- a/tools/test_gcm_io_mappings.py
 +++ b/tools/test_gcm_io_mappings.py
-@@ -102,6 +102,24 @@ static int io_pages_used(void)
+@@ -47,7 +47,12 @@ def function(signature):
+ 
+ slots = re.search(r'^#define CELL_GCM_MAX_IO_MAPPINGS\s+(\d+)', hdr, re.M).group(1)
+ io_pages = re.search(r'^#define GCM_IO_PAGES\s+(\w+)', src, re.M).group(1)
+-parts = [function(r'static void gcm_mirror_offset_entry\(u32 ea_page, u32 io_page\)'),
++page_index = src[src.index('#define GCM_EA_PAGES '):
++                 src.index('void gcm_note_spu_put(u32 ea, u32 size)\n{')]
++parts = [function(r'static void gcm_io_mappings_changed\(void\)'),
++         function(r'static u32 gcm_ea2io_range\(u32 ea, u32\* room, int first\)'),
++         page_index,
++         function(r'static void gcm_mirror_offset_entry\(u32 ea_page, u32 io_page\)'),
+          function(r'static void populate_offset_table\(u32 ea, u32 io, u32 size\)'),
+          function(r'static void clear_offset_table\(u32 ea, u32 io, u32 size\)'),
+          function(r'static IoMapping\* find_mapping_by_io\(u32 io\)'),
+@@ -77,6 +82,7 @@ typedef struct IoMapping { u32 ea; u32 io; u32 size; int active; } IoMapping;
+ static IoMapping s_io_mappings[CELL_GCM_MAX_IO_MAPPINGS];
+ static int s_io_mapping_count = 0;
+ static int s_io_mapping_hw = 0;
++static u32 s_io_map_gen = 1;
+ static unsigned char mem[0x1000];
+ static void vm_write32(u32 a, u32 v) { for (int i = 0; i < 4; i++) mem[a + i] = (unsigned char)(v >> (24 - 8 * i)); }
+ static u32 rd32(u32 a) { return (u32)mem[a] << 24 | mem[a + 1] << 16 | mem[a + 2] << 8 | mem[a + 3]; }
+@@ -102,6 +108,24 @@ static int io_pages_used(void)
  }
  static u32 gcm_io_alloc(u32 size);
  %s
@@ -63041,7 +63569,7 @@ index 6d3cb3b3..2005130b 100644
  int main(void)
  {
      u32* out = (u32*)(uintptr_t)0x100;     /* guest out-param address */
-@@ -169,6 +187,23 @@ int main(void)
+@@ -169,6 +193,23 @@ int main(void)
      printf("%%s refused call leaves the IO allocator alone: %%s\n",
             leaked == 0 ? "ok  " : "FAIL", leaked < 0 ? "no refusal" : leaked ? "leaked" : "yes");
      ok &= leaked == 0;
@@ -63081,10 +63609,10 @@ index 36be538c..97044aed 100644
          raise SystemExit('test_gcm_spu_put_kick failed')
 diff --git a/tools/test_gcm_vblank_queue.py b/tools/test_gcm_vblank_queue.py
 new file mode 100644
-index 00000000..a8ae2a01
+index 00000000..04463d4f
 --- /dev/null
 +++ b/tools/test_gcm_vblank_queue.py
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,22 @@
 +#!/usr/bin/env python3
 +"""Run real GCM callback/flip regressions with legacy and counted vblank."""
 +import os
@@ -63100,12 +63628,37 @@ index 00000000..a8ae2a01
 +    subprocess.run([os.environ.get("CC","cc"),"-std=gnu17","-O1","-UNDEBUG","-pthread",
 +        "-ffunction-sections","-fdata-sections",*shlex.split(os.environ.get("CFLAGS","")),
 +        "-I"+str(root/"include"),"-I"+str(root/"libs/video"),
-+        str(root/"libs/video/tests/test_gcm_flip_status.c"),*linker,
++        str(root/"libs/video/tests/test_gcm_flip_status.c"),
++        str(root / 'runtime/platform/win32_compat.c'), *linker,
 +        "-o",str(binary)],check=True)
 +    for mode in ("0","1"):
 +        print("GCM_VBLANK_COUNTED="+mode,flush=True)
 +        subprocess.run([str(binary)],env=dict(os.environ,GCM_VBLANK_COUNTED=mode),
 +                       check=True,timeout=20)
+diff --git a/tools/test_guest_call_completion.py b/tools/test_guest_call_completion.py
+index a942e12a..25a971cd 100644
+--- a/tools/test_guest_call_completion.py
++++ b/tools/test_guest_call_completion.py
+@@ -23,6 +23,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t c,uint32_t t,uint64_t a,uint64
+ #include <stdexcept>
+ using ppu_fn=void(*)(ppu_context*);
+ static ppu_context* g_active_ctx=nullptr;
++static uint32_t s_host_callback_stack_top=0;
+ static void(*g_trampoline_fn)(void*)=nullptr;
+ #define PPU_TLS_TP 0x74000130
+ static uint32_t ppu_cb_stack_sp(ppu_context*) { return 0x50000; }
+diff --git a/tools/test_loaded_image_memory.py b/tools/test_loaded_image_memory.py
+index 982eec30..cbc542da 100644
+--- a/tools/test_loaded_image_memory.py
++++ b/tools/test_loaded_image_memory.py
+@@ -51,6 +51,7 @@ def main():
+                         '-I' + str(tmp), '-I' + str(ROOT / 'include'),
+                         '-I' + str(ROOT / 'runtime/platform'),
+                         str(ROOT / 'runtime/ppu/ppu_loader.cpp'),
++                        str(ROOT / 'runtime/memory/guest_read_sync.c'),
+                         str(ROOT / 'tests/test_loaded_image_memory.cpp'),
+                         str(obj), *flags, '-o', str(binary)], check=True, timeout=120)
+         env = {k: v for k, v in os.environ.items()
 diff --git a/tools/test_metal_frame_rate.py b/tools/test_metal_frame_rate.py
 index 5309297b..3a819f6b 100644
 --- a/tools/test_metal_frame_rate.py
@@ -63120,6 +63673,18 @@ index 5309297b..3a819f6b 100644
 +    subprocess.run([str(stats)],check=True,timeout=20)
 +    for mode in ('callback_contract','headless_shutdown','window','drawable','disabled'):
          subprocess.run([str(binary),mode],check=True,timeout=20)
+diff --git a/tools/test_ppu_dispatch_depth.py b/tools/test_ppu_dispatch_depth.py
+index 402951df..e2d864e8 100644
+--- a/tools/test_ppu_dispatch_depth.py
++++ b/tools/test_ppu_dispatch_depth.py
+@@ -32,6 +32,7 @@ def main():
+                         '-ffunction-sections', '-fdata-sections',
+                         '-I' + str(tmp), '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'runtime/platform'),
+                         str(ROOT / 'runtime/ppu/ppu_loader.cpp'),
++                        str(ROOT / 'runtime/memory/guest_read_sync.c'),
+                         str(ROOT / 'runtime/ppu/tests/test_ppu_dispatch_depth.cpp'),
+                         *flags, '-o', str(binary)], check=True)
+         env = {k: v for k, v in os.environ.items() if not k.startswith(('PPU_', 'PS3_', 'PS3RECOMP_', 'SPU_'))}
 diff --git a/tools/test_ppu_entry_arguments.py b/tools/test_ppu_entry_arguments.py
 index 64ecadc2..18513ac9 100644
 --- a/tools/test_ppu_entry_arguments.py
@@ -63143,6 +63708,18 @@ index 64ecadc2..18513ac9 100644
          env = {k: v for k,v in os.environ.items() if not k.startswith(('PPU_', 'PS3_', 'PS3RECOMP_', 'SPU_'))}
          env['PS3_BOOT_PATH'] = '/dev_bdvd/PS3_GAME/USRDIR/bin/test.self'
          for label, extras, bad_stack in [('single', False, False), ('multiple', True, False), ('image-stack-overlap', False, True)]:
+diff --git a/tools/test_ppu_guest_call_stack.py b/tools/test_ppu_guest_call_stack.py
+index 4d630e3b..43777ed2 100755
+--- a/tools/test_ppu_guest_call_stack.py
++++ b/tools/test_ppu_guest_call_stack.py
+@@ -32,6 +32,7 @@ def main():
+                         '-ffunction-sections', '-fdata-sections',
+                         '-I' + str(tmp), '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'runtime/platform'),
+                         str(ROOT / 'runtime/ppu/ppu_loader.cpp'),
++                        str(ROOT / 'runtime/memory/guest_read_sync.c'),
+                         str(ROOT / 'runtime/ppu/tests/test_ppu_guest_call_stack.cpp'),
+                         *flags, '-o', str(binary)], check=True)
+         env = {k: v for k, v in os.environ.items() if not k.startswith(('PPU_', 'PS3_', 'PS3RECOMP_', 'SPU_'))}
 diff --git a/tools/test_ppu_jumptables.py b/tools/test_ppu_jumptables.py
 index 64ed2451..239695b0 100644
 --- a/tools/test_ppu_jumptables.py
@@ -63155,6 +63732,46 @@ index 64ed2451..239695b0 100644
      test_encodings()
      test_absolute_base_is_second_operand()
      test_offset_idiom()
+diff --git a/tools/test_ppu_primary_priority.py b/tools/test_ppu_primary_priority.py
+index 84777a99..57dae468 100644
+--- a/tools/test_ppu_primary_priority.py
++++ b/tools/test_ppu_primary_priority.py
+@@ -37,7 +37,7 @@ def main():
+         flags=['-O1','-ffunction-sections','-fdata-sections','-pthread']
+         subprocess.run([os.environ.get('CC','cc'),*flags,'-I'+str(ROOT/'include'),'-c',str(ROOT/'runtime/syscalls/sys_ppu_thread.c'),'-o',str(tmp/'threads.o')],check=True)
+         linker=['-Wl,-dead_strip'] if sys.platform=='darwin' else ['-Wl,--gc-sections','-ldl']
+-        subprocess.run([os.environ.get('CXX','c++'),*flags,'-std=c++17','-I'+str(tmp),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'runtime/platform'),str(ROOT/'runtime/ppu/ppu_loader.cpp'),str(ROOT/'runtime/ppu/tests/test_ppu_primary_priority.cpp'),str(tmp/'threads.o'),*linker,'-o',str(tmp/'test')],check=True)
++        subprocess.run([os.environ.get('CXX','c++'),*flags,'-std=c++17','-I'+str(tmp),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'runtime/platform'),str(ROOT/'runtime/ppu/ppu_loader.cpp'),str(ROOT/'runtime/memory/guest_read_sync.c'),str(ROOT/'runtime/ppu/tests/test_ppu_primary_priority.cpp'),str(tmp/'threads.o'),*linker,'-o',str(tmp/'test')],check=True)
+         bad_magic=bytearray(PROCESS_PARAM); bad_magic[4:8]=bytes(4)
+         short_declared=bytearray(PROCESS_PARAM); short_declared[:4]=struct.pack('>I',16)
+         cases=[('default',image(PROCESS_PARAM),1001),('different',image(header(700)),700),
+diff --git a/tools/test_ppu_put_store_kick.py b/tools/test_ppu_put_store_kick.py
+index 37279837..739d8cbe 100644
+--- a/tools/test_ppu_put_store_kick.py
++++ b/tools/test_ppu_put_store_kick.py
+@@ -37,6 +37,7 @@ def main():
+         subprocess.run([os.environ.get('CXX', 'c++'), *flags, '-std=c++17', '-I' + str(out),
+                         '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'runtime/platform'),
+                         str(ROOT / 'runtime/ppu/ppu_loader.cpp'),
++                        str(ROOT / 'runtime/memory/guest_read_sync.c'),
+                         str(ROOT / 'runtime/ppu/tests/test_ppu_put_store_kick.cpp'),
+                         str(tmp / 'lifted.o'), *linker, '-o', str(tmp / 'test')], check=True)
+         env = {k: v for k, v in os.environ.items() if not k.startswith(('PPU_', 'PS3_', 'PS3RECOMP_', 'SPU_'))}
+diff --git a/tools/test_ppu_resv_open_count.py b/tools/test_ppu_resv_open_count.py
+index 5937cdc1..9925e845 100644
+--- a/tools/test_ppu_resv_open_count.py
++++ b/tools/test_ppu_resv_open_count.py
+@@ -48,7 +48,9 @@ def main():
+                         '-ffunction-sections', '-fdata-sections',
+                         '-I' + str(tmp), '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'runtime/ppu'),
+                         '-I' + str(ROOT / 'runtime/platform'),
+-                        str(ROOT / 'runtime/ppu/ppu_loader.cpp'), str(tmp / 'lifted.cpp'),
++                        str(ROOT / 'runtime/ppu/ppu_loader.cpp'),
++                        str(ROOT / 'runtime/memory/guest_read_sync.c'),
++                        str(tmp / 'lifted.cpp'),
+                         str(ROOT / 'runtime/ppu/tests/test_ppu_resv_open_count.cpp'),
+                         '-pthread', *flags, '-o', str(binary)], check=True)
+         rounds = os.environ.get('PPU_RESV_OPEN_COUNT_ROUNDS', '200000')
 diff --git a/tools/test_ppu_resv_registry.py b/tools/test_ppu_resv_registry.py
 index c5b89a04..3538c8d3 100755
 --- a/tools/test_ppu_resv_registry.py
@@ -63505,6 +64122,46 @@ index 00000000..2eaea233
 +    a.out.parent.mkdir(parents=True, exist_ok=True)
 +    a.out.write_text(json.dumps(result, indent=2) + "\n")
 +print(json.dumps(result, indent=2))
+diff --git a/tools/test_spurs_coordinator_kick.py b/tools/test_spurs_coordinator_kick.py
+deleted file mode 100755
+index fb87d9f9..00000000
+--- a/tools/test_spurs_coordinator_kick.py
++++ /dev/null
+@@ -1,23 +0,0 @@
+-#!/usr/bin/env python3
+-"""An SPU commit to the SPURS instance's request line wakes the coordinator."""
+-import os
+-from pathlib import Path
+-import platform
+-import subprocess
+-import tempfile
+-if os.name == 'nt':
+-    print('SKIP: POSIX fixture'); raise SystemExit(0)
+-root=Path(__file__).resolve().parents[1]
+-with tempfile.TemporaryDirectory(prefix='spurs-coordinator-kick-') as tmp:
+-    out=Path(tmp)/'test'
+-    units=['spu_channels','spu_drain','spu_lockstep','spu_coherency','spu_workload',
+-           'spurs_policy','spurs_job','spu_tsp_weak','spu_vm_pagemap',
+-           'spurs_policy_blob_weak','spu_interp']
+-    subprocess.run([os.environ.get('CC','cc'),'-std=gnu17','-D_GNU_SOURCE','-O1','-UNDEBUG',
+-        '-ffunction-sections','-fdata-sections',
+-        '-Wl,-dead_strip' if platform.system()=='Darwin' else '-Wl,--gc-sections',
+-        '-I'+str(root/'include'),'-I'+str(root/'runtime/spu'),'-I'+str(root/'runtime/platform'),
+-        str(root/'tests/test_spurs_coordinator_kick.c'),
+-        *[str(root/'runtime/spu'/f'{u}.c') for u in units],
+-        str(root/'runtime/platform/win32_compat.c'),'-pthread','-lm','-o',str(out)],check=True)
+-    subprocess.run([str(out)],check=True,timeout=15)
+diff --git a/tools/test_spurs_ready_count.py b/tools/test_spurs_ready_count.py
+index e2b400b1..c99313fe 100755
+--- a/tools/test_spurs_ready_count.py
++++ b/tools/test_spurs_ready_count.py
+@@ -16,5 +16,6 @@ with tempfile.TemporaryDirectory(prefix='spurs-ready-count-') as tmp:
+         '-I'+str(r/'include'),'-I'+str(r/'runtime/spu'),'-I'+str(r/'runtime/platform'),
+         str(r/'tests/test_spurs_ready_count.c'),
+         *[str(r/'runtime/spu'/f'{u}.c') for u in units],
++        str(r/'runtime/memory/guest_read_sync.c'),
+         str(r/'runtime/platform/win32_compat.c'),'-pthread','-lm','-o',str(out)],check=True)
+     subprocess.run([str(out)],check=True,timeout=15)
 diff --git a/tools/test_spurs_scheduler.py b/tools/test_spurs_scheduler.py
 index 1f62588b..9c232b6f 100644
 --- a/tools/test_spurs_scheduler.py

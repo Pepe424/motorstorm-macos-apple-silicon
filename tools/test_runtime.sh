@@ -35,6 +35,14 @@ run test_sysutil_username python3 ./test_sysutil_username.py
 for t in test_gcm_spu_put_kick test_spu_context_registries test_spu_interpreter_handoff test_ppu_entry_arguments test_trophy_registration test_lwmutex_semantics test_font_hle_nids; do
     run "$t" python3 "../vendor/ps3recomp/tools/$t.py"
 done
+for t in test_gcm_ea2io_range test_gcm_flip_status test_gcm_vblank_queue test_gcm_get_on_release \
+    test_gcm_legacy_state_filter test_gcm_nop_runs test_gcm_park_reuse test_gcm_resync_labels \
+    test_gcm_walker_prof test_gcm_io_alloc test_gcm_io_mappings test_gcm_flip_stream \
+    test_gcm_get_on_jump test_gcm_handler_thread test_gcm_map_flags test_rsx_tiling \
+    test_rsx_legacy_effect_methods test_guest_call_completion test_loaded_image_memory test_ppu_dispatch_depth \
+    test_ppu_guest_call_stack test_ppu_primary_priority test_ppu_put_store_kick test_ppu_resv_open_count; do
+    run "$t" python3 "../vendor/ps3recomp/tools/$t.py"
+done
 if [ "$skip" -eq 0 ]; then
     echo "$pass PASS, $fail FAIL"
 else
