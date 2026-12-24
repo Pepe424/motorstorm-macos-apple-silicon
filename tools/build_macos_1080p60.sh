@@ -30,9 +30,10 @@ def checked(t, v, where):  # The modeled subset; :STATIC/:INTERNAL survive -U, ;
         die(where)
     return t, v
 # The one protected spec for -D, -U, the reused cache, and the environment: code
-# injection, package discovery, the configure-time check, and the wrapper include.
+# injection, package discovery, the configure-time check, the wrapper include,
+# and the SPU directory covered by the stamp check.
 EXACT = {"CMAKE_TOOLCHAIN_FILE", "CMAKE_HOME_DIRECTORY", "CMAKE_MODULE_PATH", "CMAKE_PREFIX_PATH",
-         "MOTORSTORM_CHECK_RECOMP_PREAMBLE"}
+         "MOTORSTORM_CHECK_RECOMP_PREAMBLE", "SPU_DIR"}
 PREFIXES = ("CMAKE_PROJECT_", "CMAKE_USER_MAKE_RULES_OVERRIDE", "Python3_", "CMAKE_FIND_PACKAGE_")
 protected = lambda k: k in EXACT or k.startswith(PREFIXES)
 def reaches(pat, prefix):  # Can glob pat (* and ?, no [) match some name starting with prefix?
@@ -49,7 +50,8 @@ def reaches(pat, prefix):  # Can glob pat (* and ?, no [) match some name starti
 assert all(reaches(p, "CMAKE_PROJECT_") for p in ("*", "**", "C?AKE_*", "CMAKE_PROJECT_*LEVEL*", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES"))
 assert not any(reaches(p, "CMAKE_PROJECT_") for p in ("CMAKE_PROJECT", "CMAKE_HOME_*", "FOO_*", "MOTORSTORM_*"))
 # Protected entries CMake (or this wrapper) itself writes and rewrites on every configure.
-own = lambda k, v: (k, v) == ("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", include) or k in (
+own = lambda k, v: (k, v) in (("CMAKE_PROJECT_MotorStormRecomp_INCLUDE", include),
+                            ("SPU_DIR", os.path.abspath("port/spu"))) or k in (
     "CMAKE_HOME_DIRECTORY", "MOTORSTORM_CHECK_RECOMP_PREAMBLE", "CMAKE_FIND_PACKAGE_REDIRECTS_DIR") or (
     k.startswith("CMAKE_PROJECT_") and "INCLUDE" not in k)  # NAME, VERSION*, DESCRIPTION, ...
 cache, include, args = sys.argv[1], sys.argv[2], iter(sys.argv[3:])
@@ -65,8 +67,8 @@ if "--fresh" not in sys.argv and os.path.isfile(cache):
             continue
         if e[0] in cur:
             cur[e[0]] = checked(*e[1:], cache + ": " + line.strip())
-        elif protected(e[0]) and e[2] and not own(e[0], e[2]):
-            die(cache + ": " + line.strip() + " (project hook; reconfigure with --fresh)")
+        elif protected(e[0]) and (e[2] or e[0] == "SPU_DIR") and not own(e[0], e[2]):
+            die(cache + ": " + line.strip() + " (protected cache entry; reconfigure with --fresh)")
 for a in args:
     if a == "--fresh":
         continue

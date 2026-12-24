@@ -2,16 +2,39 @@
 """Check the macOS snapshot guard and its real compiler dependency boundary."""
 import argparse
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import build_macos_runtime as mac
 
 
 class SnapshotGuard(unittest.TestCase):
+    def test_audio_lift_uses_snapshot_sdk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            staging = cache / 'preparing'
+            sdk = staging / 'vendor/ps3recomp'
+
+            def archive(repo, revision, destination, *paths):
+                destination.mkdir(parents=True)
+                if destination == staging:
+                    (staging / 'research').mkdir()
+                    (staging / 'research/ps3recomp-commit.txt').write_text('0' * 40)
+
+            with patch.object(mac, 'CACHE', cache), patch.object(mac, 'SOURCE', cache / 'source'), \
+                    patch.object(mac, 'archive', side_effect=archive), patch.object(mac, 'run') as run, \
+                    patch.dict(os.environ, PS3RECOMP_DIR='/outside/sdk'):
+                mac.prepare('test')
+
+            audio, = (call for call in run.call_args_list if 'tools/lift_motorstorm_audio.py' in call.args)
+            self.assertEqual(audio.kwargs['cwd'], staging)
+            self.assertEqual(audio.kwargs.get('env', {}).get('PS3RECOMP_DIR'), str(sdk))
+
     def test_mutated_added_and_linked_source_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'snapshot'

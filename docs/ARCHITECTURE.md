@@ -14,14 +14,16 @@ addresses are for v03.10 only.
 
 ```
 game/PS3_GAME/USRDIR/EBOOT.elf  (your copy, never committed)
-  |  tools/analyze_game.sh
+  |  sh tools/analyze_game.sh --macos
   |    ppu_loader.py, gen_imports.py, find_functions.py      -> research/ (local)
   |    ppu_lifter.py --code-end 0xdca5b4 --chunks 96          -> port/recompiled/ppu_recomp_NNN.cpp
-  |    build_spu_workloads.py --title MotorStorm              -> port/spu/ (+ spu_workloads.c)
-  |    tools/lift_policy.py          raw WWS policy missed by ELF-only SPU discovery
-  |    tools/lift_motorstorm_jobs.py WWS job overlays -> port/spu/jobmods (opt-in MOTORSTORM_NATIVE_JOBS=1)
   |    tools/patch_job_wait.py, tools/patch_frame_step.py     hooks into the lifted source
-  |  tools/lift_motorstorm_audio.py   Multistream DSP overlays
+  |    tools/lift_motorstorm_jobs.py
+  |      build_spu_workloads.py --title MotorStorm            -> port/spu/ (+ spu_workloads.c)
+  |      tools/lift_policy.py        raw WWS policy missed by ELF-only SPU discovery
+  |      WWS job overlays           -> port/spu/jobmods (opt-in MOTORSTORM_NATIVE_JOBS=1)
+  |      tools/lift_motorstorm_audio.py  Multistream DSP overlays
+  |      port/spu/motorstorm_spu.sha256  written after all SPU lifts succeed
   v
 port/CMakeLists.txt  post-lift hooks applied into build/ copies, never in place:
     patch_detail_distance.py (unit 060), patch_fov.py (unit 035),
