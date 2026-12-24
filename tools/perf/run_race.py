@@ -49,6 +49,56 @@ def extract_clock(ocr_text):
 MAX_RACE_START_S = 86.0
 
 
+# Staged A/B copies run as MotorStormRecomp-<variant>; pgrep -x MotorStormRecomp misses them (#210).
+GAME_NAME = re.compile(r'MotorStormRecomp(-[^/]*)?')
+
+
+def running_games(ps_out):
+    """(pid, path) of game processes in `ps -axo pid=,comm=` output, staged variants included."""
+    games = []
+    for line in ps_out.splitlines():
+        pid, _, comm = line.strip().partition(' ')
+        comm = comm.strip()
+        if GAME_NAME.fullmatch(os.path.basename(comm)):
+            games.append((int(pid), comm))
+    return games
+
+
+def require_no_game():
+    """Refuse to launch while any game runs, ours or the user's (CLAUDE.md §5)."""
+    ps = subprocess.run(['/bin/ps', '-axo', 'pid=,comm='], capture_output=True, text=True)
+    if ps.returncode != 0:
+        raise SystemExit(f'Cannot list processes to check for a running game (ps rc={ps.returncode})')
+    games = running_games(ps.stdout)
+    if games:
+        raise SystemExit(f'A game is already running: {games}')
+
+
+FPS_LINE = re.compile(
+    r'\[RSX FPS\] display=([\d.]+) guest=([\d.]+) avg_ms=([\d.]+) p95_ms=([\d.]+) max_ms=([\d.]+)'
+    r'(?: age_s=[\d.]+ guest_avg_ms=([\d.]+) guest_p95_ms=([\d.]+) guest_max_ms=([\d.]+))?')
+
+
+def window_samples(window_text, duration):
+    """[RSX FPS] rows of the timed window without its partial first and last 1 s buckets. Raise when
+    fewer than duration - 3 rows remain: the log was cut short or the timer stalled. Older binaries
+    print no guest_* fields; those rows carry None there."""
+    rows = [tuple(None if v == '' else float(v) for v in m) for m in FPS_LINE.findall(window_text)][1:-1]
+    need = max(1, int(duration) - 3)
+    if len(rows) < need:
+        raise RuntimeError(f'Incomplete sample window: {len(rows)} [RSX FPS] rows, need {need} for '
+                           f'--duration {duration:g}')
+    return rows
+
+
+def check_window(rc, elapsed, duration):
+    """Fail closed when the game exited (any code) or the window ran short of --duration."""
+    if rc is not None:
+        raise RuntimeError(f'Game exited with code {rc} after {elapsed:.1f} s of the {duration:g} s window')
+    if elapsed < duration:
+        raise RuntimeError(f'Timed window ran {elapsed:.1f} s of {duration:g} s')
+
+
 def clock_wait(race_t, target):
     """Seconds from the screenshot until the race clock reads target (#184)."""
     if race_t > target:
@@ -137,6 +187,7 @@ def main():
     out = args.out.resolve()
     if out.exists():
         raise SystemExit(f'Choose a fresh output directory: {out}')
+    require_no_game()
     out.mkdir(parents=True)
 
     batt = subprocess.run(['pmset', '-g', 'batt'], capture_output=True, text=True)
@@ -222,21 +273,14 @@ def main():
                 staging.replace(pad)
             time.sleep(0.025)
 
+        check_window(child.poll(), time.monotonic() - t_win, args.duration)
         end_offset = log.stat().st_size
         with log.open('r', errors='ignore') as f:
             full_log = f.read()
         window_text = full_log.encode('utf-8', 'ignore')[offset:end_offset].decode('utf-8', 'ignore')
-        matches = re.findall(
-            r'\[RSX FPS\] display=([\d.]+) guest=([\d.]+) avg_ms=([\d.]+) p95_ms=([\d.]+) max_ms=([\d.]+)',
-            window_text
-        )
-        # Drop first and last partial 1-second boundary buckets.
-        trimmed = matches[1:-1] if len(matches) > 4 else matches
-        disp = [float(m[0]) for m in trimmed]
-        guest = [float(m[1]) for m in trimmed]
-        avg_ms = [float(m[2]) for m in trimmed]
-        p95_ms = [float(m[3]) for m in trimmed]
-        max_ms = [float(m[4]) for m in trimmed]
+        trimmed = window_samples(window_text, args.duration)
+        disp, guest, avg_ms, p95_ms, max_ms, g_avg, g_p95, g_max = zip(*trimmed)
+        has_guest_ms = None not in g_avg
         qos_lines = [ln for ln in full_log.splitlines() if ln.startswith('[host qos]')]
         result = {
             'run': out.name,
@@ -253,8 +297,12 @@ def main():
             'avg_ms_mean': round(statistics.mean(avg_ms), 2),
             'p95_ms_mean': round(statistics.mean(p95_ms), 2),
             'max_ms_worst': round(max(max_ms), 2),
-            'guest_fps_series': guest,
-            'p95_ms_series': p95_ms,
+            # Guest flip-to-flip frame times (#199); avg_ms_* above fall back to them when minimized.
+            'guest_avg_ms_mean': round(statistics.mean(g_avg), 2) if has_guest_ms else None,
+            'guest_p95_ms_mean': round(statistics.mean(g_p95), 2) if has_guest_ms else None,
+            'guest_max_ms_worst': round(max(g_max), 2) if has_guest_ms else None,
+            'guest_fps_series': list(guest),
+            'p95_ms_series': list(p95_ms),
             'qos_lines': qos_lines,
         }
         (out / 'fps.json').write_text(json.dumps(result, indent=2) + '\n')
@@ -280,6 +328,8 @@ def main():
                 time.sleep(0.025)
             sout, _ = samp.communicate(timeout=15)
             print(f'[{out.name}] sample rc={samp.returncode}', flush=True)
+            if samp.returncode != 0 or child.poll() is not None:
+                raise RuntimeError(f'sample rc={samp.returncode}, game rc={child.poll()}: {sout[-300:]!r}')
     finally:
         stop_child(child)
 

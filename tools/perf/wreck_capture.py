@@ -15,7 +15,7 @@ import time
 
 from PIL import Image, ImageChops, ImageStat
 
-from run_race import child_env, extract_clock, isolate_gamedata
+from run_race import child_env, extract_clock, isolate_gamedata, require_no_game
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OCR = ROOT / 'build/ocr_frame'
@@ -203,9 +203,7 @@ def main():
     env = launch_env(os.environ, args, pad, frame, log)
     if out.exists() or out.is_symlink():
         p.error(f'Choose a fresh output directory: {out}')
-    if subprocess.run(['/usr/bin/pgrep', '-x', 'MotorStormRecomp'],
-                      stdout=subprocess.DEVNULL).returncode != 1:
-        p.error('A game is already running or process ownership cannot be checked')
+    require_no_game()
     if not OCR.exists():
         OCR.parent.mkdir(exist_ok=True)
         subprocess.run(['swiftc', '-O', str(ROOT / 'tools/ocr_frame.swift'), '-o', str(OCR)], check=True)
