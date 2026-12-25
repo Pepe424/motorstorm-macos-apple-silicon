@@ -28,7 +28,7 @@ static uint8_t payload[16];   // what the store under test must have written bef
 extern "C" void ps3_gpu_push_lock(void) { assert(!locked); locked = true; ++lock_calls; }
 extern "C" void ps3_gpu_push_unlock(void) {
     assert(locked && inv_locked);
-    assert(!memcmp(vm_base + last_inv_ea, payload, last_inv_bytes));
+    assert(!memcmp(vm_base + last_inv_ea, payload + (last_inv_ea & 15), last_inv_bytes));
     locked = false;
 }
 
@@ -157,21 +157,21 @@ static void check_all(bool off, uint32_t vm_size)
 
         ps3_gpu_dirty_pages[0x40004000u >> 12] = 1;
         vm_raw_st16(0x40004010u, vec);
-        assert(inv_calls == 1 && last_inv_ea == 0x40004010u && last_inv_bytes == 16u && !locked);
+        assert(inv_calls == 2 && last_inv_ea == 0x40004018u && last_inv_bytes == 8u && !locked);
         assert(memcmp(vm_base + 0x40004010u, vec, 16) == 0);
         ps3_gpu_dirty_pages[0x40004000u >> 12] = 0;
 
-        // A push page: revoke and store under the copy lock, for both raw forms.
+        // A push page: revoke and store each half under the copy lock, for both raw forms.
         ps3_gpu_dirty_pages[0x40004000u >> 12] = PS3_GPU_PUSH_PAGE;
         lock_calls = 0;
         inv_locked = false;
         vm_raw_st16(0x40004020u, vec);
-        assert(inv_calls == 2 && last_inv_ea == 0x40004020u && last_inv_bytes == 16u && inv_locked && lock_calls == 1 && !locked);
+        assert(inv_calls == 4 && last_inv_ea == 0x40004028u && last_inv_bytes == 8u && inv_locked && lock_calls == 2 && !locked);
         const uint32_t word = 0x11223344u;
         memcpy(payload, &word, 4);
         inv_locked = false;
         VM_RAW_ST(uint32_t, 0x40004030u, word);
-        assert(inv_calls == 3 && last_inv_ea == 0x40004030u && last_inv_bytes == 4u && inv_locked && lock_calls == 2 && !locked);
+        assert(inv_calls == 5 && last_inv_ea == 0x40004030u && last_inv_bytes == 4u && inv_locked && lock_calls == 3 && !locked);
         ps3_gpu_dirty_pages[0x40004000u >> 12] = 0;
     }
 }

@@ -1,16 +1,43 @@
 // The lifter's guest-memory helpers against the ones they replaced (#52 C1/C2),
-// on the real guest_read_sync.c. Usage: test [equivalence|concurrency]
-// With -DHOOK_FLAG_LOADS the helpers' page-flag loads call flag_loaded(), which
-// lets the registration tests act between a check and the store it guards.
+// on the real guest_read_sync.c. Usage: test [surface|equivalence|concurrency]
+// With -DTRACE every page-flag sample, payload access and tracker call of a helper
+// goes through point(), which records it and can act as the render thread there.
 #include <atomic>
 #include <cstdint>
-#ifdef HOOK_FLAG_LOADS
-static void flag_loaded(const volatile void* flag);
-#define __atomic_load_n(p, order) ({ auto _hp = (p); auto _hv = __atomic_load_n(_hp, order); flag_loaded(_hp); _hv; })
+#ifdef TRACE
+#include <cstring>
+enum Kind { SAMPLE = 16, SAMPLED, LOAD, LOADED, STORE, STORED, DISPATCH, INVALIDATE, TAKE, GIVE };
+static void point(Kind kind, uint32_t ea, unsigned n);
+static void access(const volatile void* p, unsigned n, bool store, bool after);
+#define __atomic_load_n(p, order) ({ auto _hp = (p); access(_hp, sizeof *_hp, false, false); \
+    auto _hv = __atomic_load_n(_hp, order); access(_hp, sizeof *_hp, false, true); _hv; })
+#define __atomic_store_n(p, v, order) ({ auto _hp = (p); access(_hp, sizeof *_hp, true, false); \
+    __atomic_store_n(_hp, v, order); access(_hp, sizeof *_hp, true, true); })
+#define ps3_gpu_sync_dispatch traced_dispatch
+#define ps3_gpu_sync_invalidate traced_invalidate
+#define ps3_gpu_push_lock traced_lock
+#define ps3_gpu_push_unlock traced_unlock
 #endif
 #include "ppu_recomp.h"
 #include "ppu_mem_reference.h"
+#ifdef TRACE
 #undef __atomic_load_n
+#undef __atomic_store_n
+#undef ps3_gpu_sync_dispatch
+#undef ps3_gpu_sync_invalidate
+#undef ps3_gpu_push_lock
+#undef ps3_gpu_push_unlock
+extern "C" {
+void ps3_gpu_sync_dispatch(uint32_t, uint32_t);
+void ps3_gpu_sync_invalidate(uint32_t, uint32_t);
+void ps3_gpu_push_lock(void);
+void ps3_gpu_push_unlock(void);
+void traced_dispatch(uint32_t a, uint32_t n) { point(DISPATCH, a, n); ps3_gpu_sync_dispatch(a, n); }
+void traced_invalidate(uint32_t a, uint32_t n) { point(INVALIDATE, a, n); ps3_gpu_sync_invalidate(a, n); }
+void traced_lock(void) { point(TAKE, 0, 0); ps3_gpu_push_lock(); }
+void traced_unlock(void) { point(GIVE, 0, 0); ps3_gpu_push_unlock(); }
+}
+#endif
 #include "guest_read_sync.c"  // the vendor's; its static state is compared
 #include <algorithm>
 #include <chrono>
@@ -127,7 +154,7 @@ static Result run(bool ref, bool store, unsigned n, uint32_t ea, const Setup& s,
     return r;
 }
 
-static uint64_t cases, unaligned_out_of_line, second_line_notified;
+static uint64_t cases;
 static void compare(uint32_t ea, const Setup& s) {
     // Signalling, quiet and negative NaNs, a denormal and -0: vectors are raw bits.
     static const uint32_t words[][4] = {{0x7FA00001u, 0xFFC12345u, 0x00000001u, 0x80000000u},
@@ -145,17 +172,7 @@ static void compare(uint32_t ea, const Setup& s) {
         SAME(!memcmp(a.dirty, b.dirty, sizeof a.dirty));
         SAME(!memcmp(a.push, b.push, sizeof a.push));
         SAME(a.epoch == b.epoch);
-        if (a.events != b.events) {
-            // Only an unaligned access may differ: it now always goes out of line,
-            // which also notifies an SPU that reserved the second line it touches.
-            SAME((ea & (n - 1)) && a.events.empty());
-            SAME(b.events[0] == ((uint64_t)(store ? WRITE : READ) << 40 | (uint64_t)n << 32 | ea));
-            ++unaligned_out_of_line;
-            if (b.events.size() > 1) {
-                SAME(b.events.size() == 2 && store && b.events[1] == ((uint64_t)NOTIFY << 40 | ((ea + n - 1) & ~127u)));
-                ++second_line_notified;
-            }
-        }
+        SAME(a.events == b.events);
 #undef SAME
     }
 }
@@ -210,15 +227,15 @@ static void equivalence() {
             g_spu_coh_bits = nullptr; vm_inline_ok = vm_inline_st_ok = 1; g_barrier_sync_watch = g_null_sweep_hi = 0;
         }
     }
-    CHECK(unaligned_out_of_line && second_line_notified, "expected differences never exercised");
-    printf("PASS equivalence: %llu cases, 0 mismatches (%llu unaligned now out of line, %llu of them notify a second reserved line)\n",
-           (unsigned long long)cases, (unsigned long long)unaligned_out_of_line, (unsigned long long)second_line_notified);
+    printf("PASS equivalence: %llu cases, 0 mismatches\n", (unsigned long long)cases);
 }
 
-// Render thread: owns the first half of a page and keeps copying GPU bytes over
-// the lines no guest store has revoked. Another thread registers and drops the
-// second half, so the shared page's flags change throughout. The guest thread's
-// stores must all survive, and a reader must never see a torn doubleword.
+// Two tests, because the tracker's copy is a plain memcpy that no guest load may
+// overlap in a defined program (#297). COPY: the render thread owns the first half
+// of a page and keeps copying GPU bytes over the lines no guest store has revoked;
+// the stores must all survive. TEAR: a reader races the stores, without copies, and
+// must never see a torn doubleword. In both, a neighbour registers, marks and drops
+// the second half, so the shared page's flags change throughout.
 static constexpr uint32_t TARGET = 0x40020000u, HALF = 2048;
 static void value(uint64_t* v, uint32_t k) { v[0] = (uint64_t)k << 32 | (uint32_t)~k; v[1] = (uint64_t)(uint32_t)~k << 32 | k; }
 static void put(uint32_t ea, uint32_t k, int broken) {
@@ -228,11 +245,20 @@ static void put(uint32_t ea, uint32_t k, int broken) {
     else if (broken == 3) {                                                  // the high half goes before it
         memcpy(vm_base + ea + 8, v + 1, 8); VM_RAW_ST(uint64_t, ea, v[0]);
     }
-    else for (int i = 0; i < 16; ++i) ((volatile uint8_t*)vm_base)[ea + i] = ((const uint8_t*)v)[i];
+    else for (int i = 0; i < 16; ++i) __atomic_store_n(vm_base + ea + i, ((const uint8_t*)v)[i], __ATOMIC_RELAXED);
 }
 // The runtime's push lock is an unfair spinlock: back-to-back holders starve the guest.
 static void gap() { std::this_thread::sleep_for(std::chrono::microseconds(1)); }
-static void race(unsigned rounds, int broken, uint64_t* lost, uint64_t* torn, uint64_t* loads) {
+static void flip_flags(std::atomic<bool>* stop) {
+    while (!*stop) {
+        CHECK(ps3_gpu_push_track(TARGET + HALF, HALF, 1), "neighbour registration");
+        ps3_gpu_sync_mark(TARGET + HALF, HALF, PS3_GPU_SYNC_DEMAND);
+        ps3_gpu_sync_mark(TARGET + HALF, HALF, 0);
+        __atomic_fetch_and(&ps3_gpu_dirty_pages[TARGET >> 12], (unsigned char)~PS3_GPU_DIRTY_PAGE, __ATOMIC_RELEASE);
+        ps3_gpu_push_track(TARGET + HALF, HALF, 0); gap(); }
+}
+static uint64_t copy_race(unsigned rounds, int broken) {
+    uint64_t lost = 0;
     // GPU bytes satisfy the same hi == ~lo rule as the guest's.
     std::vector<uint32_t> gpu(HALF / 4);
     for (unsigned i = 0; i < gpu.size(); ++i) gpu[i] = i & 1 ? 0xEEEEEEEEu : 0x11111111u;
@@ -240,15 +266,7 @@ static void race(unsigned rounds, int broken, uint64_t* lost, uint64_t* torn, ui
     for (uint32_t ea = 0; ea < HALF; ea += 16) memcpy(vm_base + TARGET + ea, gpu.data(), 16);
     std::atomic<bool> stop{false};
     std::atomic<unsigned> open{0}, stored{0};
-    std::thread neighbour([&] { while (!stop) {
-        CHECK(ps3_gpu_push_track(TARGET + HALF, HALF, 1), "neighbour registration");
-        ps3_gpu_sync_mark(TARGET + HALF, HALF, PS3_GPU_SYNC_DEMAND);
-        ps3_gpu_sync_mark(TARGET + HALF, HALF, 0);
-        __atomic_fetch_and(&ps3_gpu_dirty_pages[TARGET >> 12], (unsigned char)~PS3_GPU_DIRTY_PAGE, __ATOMIC_RELEASE);
-        ps3_gpu_push_track(TARGET + HALF, HALF, 0); gap(); } });
-    std::thread reader([&] { while (!stop) for (uint32_t ea = 0; ea < HALF; ea += 16) {
-        uint64_t v[2]; vm_raw_ld16(v, TARGET + ea); ++*loads;
-        for (uint64_t h : v) *torn += (uint32_t)(h >> 32) != (uint32_t)~h; } });
+    std::thread neighbour(flip_flags, &stop);
     std::thread guest([&] { for (unsigned r = 1; r <= rounds; ++r) {
         while (open.load(std::memory_order_acquire) != r) {}
         for (uint32_t ea = 0; ea < HALF; ea += 16) put(TARGET + ea, r * 256 + ea / 16, broken);
@@ -262,145 +280,237 @@ static void race(unsigned rounds, int broken, uint64_t* lost, uint64_t* torn, ui
         for (uint32_t ea = 0; ea < HALF; ea += 16) {
             uint64_t v[2], want[2]; memcpy(v, vm_base + TARGET + ea, 16);
             value(want, r * 256 + ea / 16);
-            *lost += v[0] != want[0] || v[1] != want[1];
+            lost += v[0] != want[0] || v[1] != want[1];
         }
         ps3_gpu_push_track(TARGET, HALF, 0);
     }
-    stop = true; guest.join(); reader.join(); neighbour.join();
+    stop = true; guest.join(); neighbour.join();
     CHECK(!push_lock, "push lock left held");
+    return lost;
+}
+static uint64_t tear_race(unsigned rounds, int broken, uint64_t* loads) {
+    uint64_t torn = 0;
+    ps3_gpu_dirty_pages[TARGET >> 12] = 0;
+    for (uint32_t ea = 0; ea < HALF; ea += 16) value((uint64_t*)(vm_base + TARGET + ea), 0);
+    std::atomic<bool> stop{false};
+    std::thread neighbour(flip_flags, &stop);
+    std::thread reader([&] { while (!stop) for (uint32_t ea = 0; ea < HALF; ea += 16) {
+        uint64_t v[2]; vm_raw_ld16(v, TARGET + ea); ++*loads;
+        for (uint64_t h : v) torn += (uint32_t)(h >> 32) != (uint32_t)~h; } });
+    for (unsigned r = 1; r <= rounds; ++r)
+        for (uint32_t ea = 0; ea < HALF; ea += 16) put(TARGET + ea, r * 256 + ea / 16, broken);
+    stop = true; reader.join(); neighbour.join();
+    CHECK(!push_lock, "push lock left held");
+    return torn;
 }
 static void concurrency() {
-    uint64_t lost = 0, torn = 0, loads = 0;
     const unsigned rounds = 50000;
-    race(rounds, 0, &lost, &torn, &loads);
-    CHECK(!lost && !torn, "%llu lost stores, %llu torn doublewords", (unsigned long long)lost, (unsigned long long)torn);
-    printf("PASS concurrency: %u stores, %llu concurrent loads, 0 lost, 0 torn\n", rounds * (HALF / 16), (unsigned long long)loads);
-    // The test must see both failures when they are really there.
-    uint64_t control_lost = 0, control_half = 0, control_torn = 0;
-    race(200, 1, &control_lost, &torn, &loads);
-    race(2000, 3, &control_half, &torn, &loads);
-    race(2000, 2, &lost, &control_torn, &loads);
-    CHECK(control_lost && control_half && control_torn, "controls not detected: lost %llu, high half %llu, torn %llu",
-          (unsigned long long)control_lost, (unsigned long long)control_half, (unsigned long long)control_torn);
+    uint64_t loads = 0, ignored = 0;
+    const uint64_t lost = copy_race(rounds, 0), torn = tear_race(rounds, 0, &loads);
+    CHECK(!lost && !torn && loads, "%llu lost stores, %llu torn doublewords", (unsigned long long)lost, (unsigned long long)torn);
+    printf("PASS concurrency: %u stores under copies, 0 lost; %u stores against %llu loads, 0 torn\n",
+           rounds * (HALF / 16), rounds * (HALF / 16), (unsigned long long)loads);
+    // The tests must see each failure when it is really there.
+    const uint64_t unchecked = copy_race(200, 1), half = copy_race(2000, 3), bytes = tear_race(2000, 2, &ignored);
+    CHECK(unchecked && half && bytes, "controls not detected: lost %llu, high half %llu, torn %llu",
+          (unsigned long long)unchecked, (unsigned long long)half, (unsigned long long)bytes);
     printf("PASS controls: unchecked store loses %llu, early high half loses %llu, byte store tears %llu\n",
-           (unsigned long long)control_lost, (unsigned long long)control_half, (unsigned long long)control_torn);
+           (unsigned long long)unchecked, (unsigned long long)half, (unsigned long long)bytes);
 }
 
-#ifdef HOOK_FLAG_LOADS
-// Registration of the store's own line between the page check and the store. The
-// render thread then copies its snapshot over every line it still owns. Rule: a
-// vector that had not landed when the line was registered must survive whole.
-static constexpr uint32_t LINE = 0x40030000u;
-static thread_local unsigned flag_loads;
-static thread_local void (*on_flag_load)(unsigned nth);
-static void flag_loaded(const volatile void* flag) {
-    const uintptr_t at = (uintptr_t)flag - (uintptr_t)ps3_gpu_dirty_pages;
-    if (at >= sizeof ps3_gpu_dirty_pages || !on_flag_load) return;
-    on_flag_load(++flag_loads);
+#ifdef TRACE
+// The rule for C1 and C2: every flag sample, payload access and tracker call of the
+// helpers as of ef8fb719, in the same order. Then the render thread can act at any
+// point of an access with the same outcome.
+struct Point { Kind kind; uint32_t ea; unsigned n; bool operator==(const Point&) const = default; };
+static std::vector<Point> trace;
+static void (*on_point)(const Point&);
+static void point(Kind kind, uint32_t ea, unsigned n) {
+    trace.push_back({kind, ea, n});
+    if (on_point) on_point(trace.back());
 }
-typedef void (*Store)(uint32_t ea, const uint64_t* v);
-static void store_new(uint32_t ea, const uint64_t* v) { vm_raw_st16(ea, v); }
-static void store_old(uint32_t ea, const uint64_t* v) { ref_vm_raw_st16(ea, v); }
-static void store_one_check(uint32_t ea, const uint64_t* v) {   // C1 as first committed (2029062b)
-    const int locked = vm_raw_store_begin(ea, 16);
-    __atomic_store_n((uint64_t*)(vm_base + ea), v[0], __ATOMIC_RELAXED);
-    __atomic_store_n((uint64_t*)(vm_base + ea + 8), v[1], __ATOMIC_RELAXED);
-    vm_raw_store_end(locked);
+static void access(const volatile void* p, unsigned n, bool store, bool after) {
+    const uintptr_t flag = (uintptr_t)p - (uintptr_t)ps3_gpu_dirty_pages, ea = (uintptr_t)p - (uintptr_t)vm_base;
+    if (flag < sizeof ps3_gpu_dirty_pages) point(after ? SAMPLED : SAMPLE, (uint32_t)flag, 0);
+    else if (ea < 1ull << 32) point(store ? (after ? STORED : STORE) : (after ? LOADED : LOAD), (uint32_t)ea, n);
 }
-static uint8_t gpu_line[64];
-static uint64_t vec[2];
-static unsigned register_at;
-static bool registered, landed;
 
-// Every position of the registration, one thread. Returns the vectors lost.
-static unsigned window(const char* name, Store store) {
-    unsigned positions = 0, lost = 0;
-    value(vec, 0x1234567u);
-    for (unsigned flags : {0u, (unsigned)PS3_GPU_DIRTY_PAGE, (unsigned)PS3_GPU_DEFERRED_PAGE, (unsigned)PS3_GPU_PUSH_PAGE})
-    for (uint32_t ea = LINE; ea < LINE + 64; ea += 16) for (register_at = 1;; ++register_at) {
-        memset(vm_base + LINE, 0, 64);
-        ps3_gpu_dirty_pages[LINE >> 12] = (unsigned char)flags;
-        registered = false; flag_loads = 0;
-        static uint32_t at; at = ea;
-        on_flag_load = [](unsigned nth) {
-            if (nth != register_at || __atomic_load_n(&push_lock, __ATOMIC_RELAXED)) return;   // the lock excludes it
-            landed = !memcmp(vm_base + at, vec, 16);
-            registered = ps3_gpu_push_track(LINE, 64, 1);
-        };
-        store(ea, vec);
-        on_flag_load = nullptr;
-        const unsigned loads = flag_loads;
-        ps3_gpu_push_copy(LINE, vm_base + LINE, gpu_line, 64);
-        if (registered) {
-            ++positions;
-            unsigned kept = 0;
-            for (unsigned i = 0; i < 16; ++i) kept += vm_base[ea + i] == ((uint8_t*)vec)[i];
-            if (!landed && kept != 16) {
-                if (!lost++) printf("%s: page flags %u, registered after check %u: %u of 16 bytes survive\n", name, flags, register_at, kept);
-            }
+static constexpr uint32_t LINE = 0x40030000u, NEXT = LINE + 0x1000u;
+static uint8_t gpu_page[8192];
+enum Op { VECTOR, SCALAR, RAW };
+static const char* const OPS[] = {"vector", "scalar", "raw"};
+struct Access { Op op; bool store; unsigned n; uint32_t ea; };
+static uint8_t guest_bytes[16];
+template<class T> static T guest_value() { T v; memcpy(&v, guest_bytes, sizeof v); return v; }
+static void perform(bool ref, const Access& a, uint8_t* out) {
+    const ppu_mm m = ppu_mm_take();
+    memcpy(out, a.store ? guest_bytes : (const uint8_t[16]){}, 16);
+#define OP(name) (ref ? ref_##name : name)
+#define SIZES(X) switch (a.n) { case 2: X(uint16_t, 16) break; case 4: X(uint32_t, 32) break; default: X(uint64_t, 64) }
+#define SCALAR_LD(T, N) { const T v = __builtin_bswap##N(OP(vm_read##N##_mm)(&m, a.ea)); memcpy(out, &v, sizeof v); }
+#define SCALAR_ST(T, N) OP(vm_write##N##_mm)(&m, a.ea, __builtin_bswap##N(guest_value<T>()));
+#define RAW_LD(T, N) { const T v = ref ? ref_VM_RAW_LD(T, a.ea) : VM_RAW_LD(T, a.ea); memcpy(out, &v, sizeof v); }
+#define RAW_ST(T, N) if (ref) ref_VM_RAW_ST(T, a.ea, guest_value<T>()); else VM_RAW_ST(T, a.ea, guest_value<T>());
+    if (a.op == VECTOR) { if (a.store) OP(vm_raw_st16)(a.ea, guest_bytes); else OP(vm_raw_ld16)(out, a.ea); }
+    else if (a.n == 1) {
+        if (a.store) OP(vm_write8_mm)(&m, a.ea, guest_bytes[0]); else out[0] = OP(vm_read8_mm)(&m, a.ea);
+    }
+    else if (a.op == SCALAR) { if (a.store) SIZES(SCALAR_ST) else SIZES(SCALAR_LD) }
+    else { if (a.store) SIZES(RAW_ST) else SIZES(RAW_LD) }
+}
+static void reset() {
+    for (int i = 0; i < 8192; ++i) { vm_base[LINE + i] = (uint8_t)(i * 37 + 11); gpu_page[i] = (uint8_t)(0xC0 ^ (i & 63) ^ (i >> 6)); }
+    for (uint32_t p : {LINE >> 12, NEXT >> 12})
+        ps3_gpu_dirty_pages[p] = 0, dirty_lines[p] = deferred_lines[p] = push_lines[p] = push_reserved[p] = 0;
+    push_store_epoch = 0; surface_from = 0; surface_to = 1ull << 32;
+    trace.clear(); events.clear(); on_point = nullptr;
+}
+static void render_copy(uint32_t line) { ps3_gpu_push_copy(line, vm_base + line, gpu_page + (line - LINE), 64); }
+
+// What the render thread does at one point. Everything but re-marking a flagged page
+// takes the push lock, so a store that holds it excludes the rest.
+enum Act { NOTHING, REGISTER, REGISTER_COPY, REGISTER_COPY_RETIRE, REPLACE_OWNER, COPY_OWNED, MARK, DEFER, PUBLISHED, WRITE_BACKING, ACTS };
+static void render(unsigned act, uint32_t line) {
+    const unsigned flags = ps3_gpu_dirty_pages[line >> 12];
+    if (push_lock && !((act == MARK || act == PUBLISHED) && flags & PS3_GPU_DIRTY_PAGE) &&
+        !(act == DEFER && flags & PS3_GPU_DEFERRED_PAGE) && act != WRITE_BACKING) return;
+    switch (act) {
+        case REPLACE_OWNER: ps3_gpu_push_track(line, 64, 0); [[fallthrough]];
+        case REGISTER: ps3_gpu_push_track(line, 64, 1); break;
+        case REGISTER_COPY: case REGISTER_COPY_RETIRE:
+            ps3_gpu_push_track(line, 64, 1); render_copy(line);
+            if (act == REGISTER_COPY_RETIRE) ps3_gpu_push_track(line, 64, 0);
+            break;
+        case COPY_OWNED: render_copy(line); break;
+        case MARK: ps3_gpu_sync_mark(line, 64, PS3_GPU_SYNC_DEMAND); break;
+        case DEFER: ps3_gpu_sync_mark(line, 64, PS3_GPU_SYNC_AT_PRESENT); break;
+        case PUBLISHED: ps3_gpu_sync_mark(line, 64, PS3_GPU_SYNC_DEMAND); ps3_gpu_sync_mark(line, 64, 0); break;
+        case WRITE_BACKING: for (int i = 0; i < 64; ++i) vm_base[line + i] ^= 0x55; break;   // tells which payload was read before
+        default:;
+    }
+}
+enum { CLEAN, ARMED, DEMANDED, DEFERRED, NEIGHBOUR, OWNED, OWNED_DEMANDED, STATES };
+static void prepare(unsigned state, uint32_t line) {
+    if (state == ARMED || state == DEMANDED || state == OWNED_DEMANDED) ps3_gpu_sync_mark(line, 64, PS3_GPU_SYNC_DEMAND);
+    if (state == ARMED) ps3_gpu_sync_mark(line, 64, 0);
+    if (state == DEFERRED) ps3_gpu_sync_mark(line, 64, PS3_GPU_SYNC_AT_PRESENT);
+    if (state == NEIGHBOUR) ps3_gpu_push_track(line ^ 0x100, 64, 1);
+    if (state == OWNED || state == OWNED_DEMANDED) ps3_gpu_push_track(line, 64, 1);
+}
+
+struct Outcome {
+    uint8_t value[16]; std::vector<uint8_t> mem; std::vector<Point> trace; std::vector<uint64_t> events;
+    uint64_t lines[2][4]; unsigned flags[2]; uint32_t epoch;
+    bool operator==(const Outcome& o) const {
+        return !memcmp(value, o.value, 16) && mem == o.mem && trace == o.trace && events == o.events &&
+               !memcmp(lines, o.lines, sizeof lines) && !memcmp(flags, o.flags, sizeof flags) && epoch == o.epoch;
+    }
+};
+static unsigned act_at, act_now; static uint32_t act_line;
+static Outcome observe(bool ref, const Access& a, unsigned state, uint32_t line, unsigned surface, unsigned act, unsigned at) {
+    reset(); prepare(state, line);
+    if (surface == FROM_HALF) surface_from = (a.ea & ~15u) + 8; else if (surface == TO_HALF) surface_to = (a.ea & ~15u) + 8;
+    act_at = at; act_now = act; act_line = line;
+    on_point = [](const Point&) { if (trace.size() == act_at) render(act_now, act_line); };
+    Outcome r{};
+    perform(ref, a, r.value);
+    on_point = nullptr;
+    CHECK(!push_lock, "push lock left held");
+    r.trace = trace;
+    // What the renderer and the next reader make of the state the access left.
+    int i = 0;
+    for (uint32_t p : {LINE >> 12, NEXT >> 12}) {
+        const uint64_t lines[4] = {dirty_lines[p], deferred_lines[p], push_lines[p], push_reserved[p]};
+        memcpy(r.lines[i], lines, sizeof lines); r.flags[i++] = ps3_gpu_dirty_pages[p];
+    }
+    r.epoch = push_store_epoch; r.events = events;
+    render_copy(line); ps3_gpu_sync_dispatch(line, 64);
+    r.mem.assign(vm_base + LINE, vm_base + LINE + 8192);
+    return r;
+}
+static bool same_trace() {
+    std::vector<Access> all;
+    for (int store = 0; store < 2; ++store) {
+        for (uint32_t o : {0u, 16u, 48u, 0xFF0u}) all.push_back({VECTOR, (bool)store, 16, LINE + o});
+        for (Op op : {SCALAR, RAW}) for (unsigned n : {1u, 2u, 4u, 8u})
+            for (uint32_t o : {0u, 8u, 1u, 61u, 63u, 0xFF8u, 0xFF9u, 0xFFDu, 0xFFFu})   // aligned; line and page crossings
+                if (n > 1 || op == SCALAR) all.push_back({op, (bool)store, n, LINE + (n == 8 || o != 8 ? o : 12u)});
+    }
+    uint64_t runs = 0, samples = 0;
+    for (const Access& a : all) for (uint32_t line : {a.ea & ~63u, (a.ea + a.n - 1) & ~63u})
+    for (unsigned state = 0; state < STATES; ++state) for (unsigned surface = WHOLE; surface <= TO_HALF; ++surface)
+    for (unsigned act = 0; act < ACTS; ++act) for (unsigned at = 1;; ++at) {
+        const Outcome want = observe(true, a, state, line, surface, act, at), got = observe(false, a, state, line, surface, act, at);
+        ++runs;
+        for (const Point& p : want.trace) samples += p.kind == SAMPLE;
+        if (!(want == got)) {
+            printf("FAIL trace: %s %s n=%u ea=%08x state=%u surface=%u act=%u at point %u of %zu (now %zu), traces %s\n", OPS[a.op],
+                   a.store ? "store" : "load", a.n, a.ea, state, surface, act, at, want.trace.size(), got.trace.size(),
+                   want.trace == got.trace ? "equal" : "differ");
+            return false;
         }
-        ps3_gpu_push_track(LINE, 64, 0);
-        ps3_gpu_dirty_pages[LINE >> 12] = 0;
-        CHECK(!push_lock, "push lock left held");
-        if (register_at >= loads) break;
+        if (act == NOTHING || at >= want.trace.size()) break;
     }
-    CHECK(positions, "registration never placed");
-    return lost;
+    printf("PASS trace: %llu runs, same samples, payload accesses and tracker calls (%llu samples)\n", (unsigned long long)runs, (unsigned long long)samples);
+    return true;
 }
 
-// The same with real threads: random delays only spread the registration over the store.
-static void delay(unsigned* seed, unsigned below_ns) {
-    *seed = *seed * 1103515245u + 12345u;
-    const auto until = std::chrono::steady_clock::now() + std::chrono::nanoseconds((*seed >> 16) % below_ns);
-    while (std::chrono::steady_clock::now() < until) {}
+// The Codex counterexamples, against fixed expectations. A step runs at the first point
+// where its condition holds, or after the access. A registration or copy also waits for
+// the push lock, as the render thread would; a re-mark of a flagged page does not.
+struct Step { bool (*when)(const Point&); void (*act)(); };
+static Access now; static const Step* step; static const Step* steps_end;
+static bool sampled_once(const Point& p) { return p.kind == SAMPLED; }
+static bool landed(unsigned n) { return !memcmp(vm_base + now.ea, guest_bytes, n); }
+static bool low_landed(const Point&) { return landed(8); }
+static bool all_landed(const Point&) { return landed(now.n); }
+static bool low_loaded(const Point& p) { return p.kind == LOADED && p.ea == now.ea; }
+static void do_register() { CHECK(ps3_gpu_push_track(LINE, 64, 1), "registration"); }
+static void do_copy() { render_copy(LINE); }
+static void do_mark() { ps3_gpu_sync_mark(LINE, 64, PS3_GPU_SYNC_DEMAND); }
+static bool can_run(const Step& s) {
+    return !push_lock || (s.act == do_mark && ps3_gpu_dirty_pages[LINE >> 12] & PS3_GPU_DIRTY_PAGE);
 }
-static uint64_t registration_race(Store store, unsigned rounds, uint64_t* after) {
-    std::atomic<unsigned> open{0}, done{0};
-    uint64_t lost = 0; *after = 0;
-    std::thread guest([&] {
-        static thread_local unsigned seed; seed = 1;
-        on_flag_load = [](unsigned nth) {
-            if (nth <= 2) delay(&seed, 20000);
-        };
-        for (unsigned r = 1; r <= rounds; ++r) {
-            while (open.load(std::memory_order_acquire) != r) {}
-            flag_loads = 0;
-            uint64_t v[2]; value(v, r); store(LINE + r % 4 * 16, v);
-            done.store(r, std::memory_order_release);
-        } });
-    unsigned seed = 7;
-    for (unsigned r = 1; r <= rounds; ++r) {
-        const uint32_t ea = LINE + r % 4 * 16;
-        uint64_t want[2]; value(want, r);
-        open.store(r, std::memory_order_release);
-        delay(&seed, 10000);
-        CHECK(ps3_gpu_push_track(LINE, 64, 1), "registration");
-        gap();
-        const uint64_t* p = (const uint64_t*)(vm_base + ea);
-        const bool late = __atomic_load_n(p, __ATOMIC_RELAXED) != want[0] && __atomic_load_n(p + 1, __ATOMIC_RELAXED) != want[1];
-        while (done.load(std::memory_order_acquire) != r) {}
-        ps3_gpu_push_copy(LINE, vm_base + LINE, gpu_line, 64);
-        if (late) { ++*after; lost += memcmp(vm_base + ea, want, 16) != 0; }
-        ps3_gpu_push_track(LINE, 64, 0);
+static bool counterexample(const char* name, const Access& a, unsigned state, const std::vector<Step>& steps, bool gpu_wins) {
+    bool ok = true;
+    for (bool ref : {true, false}) {
+        reset(); prepare(state, LINE);
+        now = a; step = steps.data(); steps_end = step + steps.size();
+        on_point = [](const Point& p) { while (step != steps_end && can_run(*step) && step->when(p)) (step++)->act(); };
+        uint8_t out[16];
+        perform(ref, a, out);
+        on_point = nullptr;
+        while (step != steps_end) (step++)->act();
+        const bool owned = ps3_gpu_push_owned(LINE, 64);
+        const uint32_t epoch = push_store_epoch;
+        render_copy(LINE); ps3_gpu_sync_dispatch(LINE, 64);
+        if (a.store) memcpy(out, vm_base + a.ea, 16);
+        unsigned good = 0;
+        for (unsigned i = 0; i < a.n; ++i)   // a load may keep the low half it read before the mark
+            good += out[i] == (gpu_wins ? gpu_page[a.ea - LINE + i] : guest_bytes[i]);
+        const bool pass = (good == a.n || (!a.store && a.op == VECTOR && good == 8 && !memcmp(out + 8, gpu_page + (a.ea - LINE) + 8, 8))) &&
+                          (!(a.store && gpu_wins) || (owned && !epoch));
+        CHECK(pass || !ref, "%s: the baseline itself fails", name);
+        if (!pass) printf("FAIL %s: %u of %u bytes, owned=%d epoch=%u\n", name, good, a.n, owned, epoch);
+        ok &= pass;
     }
-    guest.join();
-    return lost;
+    if (ok) printf("PASS %s\n", name);
+    return ok;
 }
-static void registration() {
-    memset(gpu_line, 0xEE, sizeof gpu_line);
-    // The controls: both older forms are known to lose stores here.
-    const unsigned old_lost = window("control ef8fb719", store_old), one_lost = window("control one check", store_one_check);
-    CHECK(old_lost && one_lost, "controls not detected: %u, %u", old_lost, one_lost);
-    uint64_t after, control_after;
-    const uint64_t control = registration_race(store_one_check, 5000, &control_after);
-    CHECK(control, "threaded control not detected in %llu late stores", (unsigned long long)control_after);
-    const unsigned lost = window("vm_raw_st16", store_new);
-    CHECK(!lost, "vm_raw_st16 loses %u vectors registered between check and store", lost);
-    const uint64_t raced = registration_race(store_new, 100000, &after);
-    CHECK(!raced && after, "vm_raw_st16 lost %llu of %llu stores that landed after registration",
-          (unsigned long long)raced, (unsigned long long)after);
-    printf("PASS registration: 0 of %llu late stores lost (controls: %u and %u positions, %llu of %llu late stores)\n",
-           (unsigned long long)after, old_lost, one_lost, (unsigned long long)control, (unsigned long long)control_after);
+static bool observations() {
+    memcpy(guest_bytes, "\x12\x34\x56\x78\x9A\xBC\xDE\xF1\x21\x43\x65\x87\xA9\xCB\xED\x1F", 16);
+    ps3_gpu_sync_set_handler(handler);
+    const Access st{VECTOR, true, 16, LINE}, ld{VECTOR, false, 16, LINE};
+    bool ok = counterexample("copy before the final flag sample (#273)", st, CLEAN, {{low_landed, do_register}, {all_landed, do_copy}}, false);
+    ok &= counterexample("newer registration stays owned (#295)", st, CLEAN, {{all_landed, do_register}}, true);
+    ok &= counterexample("first demand mark between the halves (#294)", ld, CLEAN, {{low_loaded, do_mark}}, true);
+    ok &= counterexample("re-mark between the halves (#308)", st, DEMANDED, {{low_landed, do_mark}}, false);
+    for (Op op : {SCALAR, RAW, VECTOR}) for (bool store : {true, false}) {
+        const Access a{op, store, op == VECTOR ? 16u : 4u, LINE};
+        const std::string name = std::string(OPS[op]) + (store ? " store: registration" : " load: demand mark") + " after the first sample (#296)";
+        ok &= counterexample(name.c_str(), a, CLEAN, {{sampled_once, store ? do_register : do_mark}}, !store);
+    }
+    return same_trace() && ok;
 }
 #endif
 
@@ -408,8 +518,8 @@ int main(int argc, char** argv) {
     vm_base = (uint8_t*)mmap(nullptr, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     CHECK(vm_base != MAP_FAILED, "mmap");
     const std::string only = argc > 1 ? argv[1] : "";
-#ifdef HOOK_FLAG_LOADS
-    registration();
+#ifdef TRACE
+    return !observations();
 #else
     if (only.empty() || only == "surface") partial_surface();
     if (only.empty() || only == "equivalence") equivalence();

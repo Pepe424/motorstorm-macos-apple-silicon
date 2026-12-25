@@ -3,8 +3,8 @@
 every index byte value in every lane, aliasing of d with a/b/c, random vectors."""
 import os
 from pathlib import Path
-import re
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +12,7 @@ TEST = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-HELPER
+#include "ppu_recomp.h"
 static void reference(void* d, const void* a, const void* b, const void* c) {
     uint8_t tmp[16];
     for (int i = 0; i < 16; i++) { uint8_t sel = ((const uint8_t*)c)[i] & 0x1F;
@@ -46,16 +46,16 @@ int main(void) {
 
 def main():
     os.environ.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
-    lifter = (ROOT / 'vendor/ps3recomp/tools/ppu_lifter.py').read_text()
-    helper = re.search(r'#if defined\(__aarch64__\)\n#include <arm_neon.h>\n#endif\n'
-                       r'static inline __attribute__\(\(always_inline\)\) void ppu_vperm.*?\n}\n', lifter, re.S)
-    assert helper, 'ppu_vperm not found in the lifter header template'
+    sys.path.insert(0, str(ROOT / 'vendor/ps3recomp/tools'))
+    from ppu_lifter import HEADER_PREAMBLE   # the whole header, wherever ppu_vperm sits in it (#299)
     with tempfile.TemporaryDirectory(prefix='motorstorm-vperm-') as folder:
         source = Path(folder) / 'test.c'
-        source.write_text(TEST.replace('HELPER', helper[0]))
+        source.write_text(TEST)
+        (Path(folder) / 'ppu_recomp.h').write_text(HEADER_PREAMBLE)
         binary = Path(folder) / 'test'
         for flags in ([], ['-U__aarch64__']):   # NEON path, and the portable loop
-            subprocess.run(['clang', '-O2', '-std=c11', *flags, str(source), '-o', str(binary)], check=True)
+            subprocess.run(['clang', '-O2', '-std=c11', *flags, '-I', folder,
+                            '-I', str(ROOT / 'vendor/ps3recomp/include'), str(source), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
 

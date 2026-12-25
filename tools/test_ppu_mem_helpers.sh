@@ -1,7 +1,8 @@
 #!/bin/sh
 # The lifter's guest-memory helpers (#52 C1/C2): same results as before, also over
-# the real loader; no lost or torn vector store under threads or when a push
-# registration lands inside the store; and the vector paths compile as intended.
+# the real loader; the same page-flag samples in the same places, whatever the render
+# thread does at any point; no lost or torn vector store under threads; and the
+# vector paths compile as intended. Needs no GPU, game files or running game.
 # Usage: test_ppu_mem_helpers.sh [vendor directory] (default vendor/ps3recomp)
 set -eu
 cd "$(dirname "$0")/.."
@@ -17,15 +18,16 @@ from ppu_lifter import HEADER_PREAMBLE
 Path(sys.argv[2], 'ppu_recomp.h').write_text(HEADER_PREAMBLE)
 PY
 status=0
-run() { "$@" || { echo "FAILED: $*" >&2; status=1; }; }
+# A hang (a leaked push lock) must fail, not block the gate (#298).
+run() { perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 300 "$@" || { echo "FAILED: $*" >&2; status=1; }; }
 common="-std=gnu++20 -Wall -Wextra -fno-strict-aliasing -fwrapv -ffp-contract=off -DPPU_NO_INLINE_LOADS -I$test_dir -I$vendor/include -I$vendor/runtime/memory"
 clang++ $common -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
   port/tests/test_ppu_mem_helpers.cpp -o "$test_dir/sanitized"
 run "$test_dir/sanitized"
 clang++ $common -O3 port/tests/test_ppu_mem_helpers.cpp -o "$test_dir/optimized"
 run "$test_dir/optimized"
-clang++ $common -O2 -DHOOK_FLAG_LOADS -Wno-unused port/tests/test_ppu_mem_helpers.cpp -o "$test_dir/registration"
-run "$test_dir/registration"
+clang++ $common -O2 -DTRACE -Wno-unused port/tests/test_ppu_mem_helpers.cpp -o "$test_dir/trace"
+run "$test_dir/trace"
 
 clang -O2 -c "$vendor/runtime/memory/guest_read_sync.c" -o "$test_dir/guest_read_sync.o"
 clang++ $common -O2 -w -UNDEBUG -ffunction-sections -fdata-sections -Wl,-dead_strip -pthread -Iport/tests \
@@ -39,6 +41,8 @@ if [ "$(uname -m)" = arm64 ]; then
 #include "ppu_recomp.h"
 extern "C" void leaf_load(ppu_context* c) { vm_raw_ld16(&c->vr[0], c->gpr[3] & ~0xFULL); }
 extern "C" void leaf_store(ppu_context* c) { vm_raw_st16(c->gpr[3] & ~0xFULL, &c->vr[0]); }
+extern "C" uint32_t leaf_read32(const ppu_mm* m, uint64_t a) { return vm_read32_mm(m, a); }
+extern "C" void leaf_write32(const ppu_mm* m, uint64_t a, uint32_t v) { vm_write32_mm(m, a, v); }
 CPP
     clang++ $common -O3 -mno-outline -S "$test_dir/leaf.cpp" -o "$test_dir/leaf.s"
     run python3 - "$test_dir/leaf.s" <<'PY'
@@ -57,7 +61,10 @@ def clean_path(lines):
         out.append(l)
         op, _, args = l.partition('\t')
         if op == 'ret': return out
-        if op == 'ldrb': known = {args.split(',')[0]}
+        regs = re.split(r',\s*', args)
+        if op == 'ldrb': known.add(regs[0])
+        elif op in ('orr', 'and') and regs[1] in known: known.add(regs[0])
+        elif regs[0] in known and not op.startswith(('tb', 'cb', 'st')): known.discard(regs[0])
         taken = None
         if op in ('cbz', 'tbz', 'cbnz', 'tbnz'):
             assert args.split(',')[0] in known, ('branch on something else', l)
@@ -79,20 +86,23 @@ def guest(path, kind):
         size = {'x': 8, 'd': 8, 'q': 16, 'w': 4}[args[0]] if op in (kind + 'r', kind + 'p', kind + 'ur') else 1
         sizes += [size] * (2 if op == kind + 'p' else 1)
     return sizes
-for name, kind, checks, cold in (('load', 'ld', 1, {'dirty': 1}), ('store', 'st', 2, {'flagged': 1, 'revoke': 1})):
+for name, kind, cold in (('load', 'ld', ('ld16_dirty', 'ld8_dirty')), ('store', 'st', ('st16_flagged', 'st8_flagged'))):
     lines = body(f'leaf_{name}')
     path = clean_path(lines)
     text = '\n'.join(lines)
-    assert sum(l.startswith('ldrb') for l in lines) == sum(l.startswith('ldrb') for l in path) == checks, text
     assert guest(path, kind) == [8, 8], (guest(path, kind), text)
     assert guest(path, 'st' if kind == 'ld' else 'ld') == [], text
     assert not any(l.startswith('bl') for l in path), text
-    for suffix, n in cold.items():
-        assert len(re.findall(rf'\tb?l?\t?_\w*vm_raw_{kind}16_{suffix}', text)) == n, text
-    if kind == 'st':   # check, both halves, check
-        order = [('check' if l.startswith('ldrb') else 'store') for l in path if l.startswith('ldrb') or (guest(path[:path.index(l) + 1], 'st') != guest(path[:path.index(l)], 'st'))]
-        assert order[0] == 'check' and order[-1] == 'check' and 'store' in order[1:-1], (order, text)
-    print(f'PASS codegen vector {name}: {len(path)} instructions on a clean page, {checks} flag loads, two 8-byte accesses')
+    for helper in cold:
+        assert len(re.findall(rf'\tb?l?\t?_\w*vm_raw_{helper}', text)) == 1, (helper, text)
+    # Two samples right before each half, none dropped or moved over an access.
+    order = ''.join('s' if l.startswith('ldrb') else 'A' * (len(guest(path[:i + 1], kind)) - len(guest(path[:i], kind)))
+                    for i, l in enumerate(path))
+    assert order == 'ssAssA' and text.count('ldrb') == 4, (order, text)
+    print(f'PASS codegen vector {name}: {len(path)} instructions on a clean page, two flag samples before each 8-byte access')
+for name, samples in (('read32', 2), ('write32', 3)):   # the store also reads the SPU reservation byte
+    assert sum(l.startswith('ldrb') for l in body(f'leaf_{name}')) == samples, body(f'leaf_{name}')
+print('PASS codegen aligned scalar: two flag samples')
 PY
 fi
 exit $status

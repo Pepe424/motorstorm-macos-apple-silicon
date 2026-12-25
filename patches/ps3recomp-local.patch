@@ -332,10 +332,10 @@ index f0a6fcb3..b7d078b0 100644
                  "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/tests/test_vulkan_direct_present.c"
 diff --git a/include/ps3emu/guest_read_sync.h b/include/ps3emu/guest_read_sync.h
 new file mode 100644
-index 00000000..544edd1c
+index 00000000..f2d6791b
 --- /dev/null
 +++ b/include/ps3emu/guest_read_sync.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,80 @@
 +/* On-demand GPU visibility for recompiled CPU reads. Inspired by the page
 + * tracking seam in robbe1912/motorstorm-mv-recomp; independently implemented
 + * for the register-file renderer and its host-thread service queue. */
@@ -388,15 +388,13 @@ index 00000000..544edd1c
 +static inline PS3_READ_SYNC_INLINE void ps3_gpu_read_sync(uint32_t address, uint32_t bytes) {
 +    if (__builtin_expect(!bytes || (uint64_t)address + bytes > 0x100000000ull, 0)) return;
 +    const uint32_t first = address >> 12;
-+    const uint32_t last = (address + (bytes - 1u)) >> 12;
++    const uint32_t last = (uint32_t)(((uint64_t)address + bytes - 1u) >> 12);
 +    /* Common small accesses (1-4096 B) span at most two pages; avoid the loop
 +     * and acquire barriers on the zero-dirty fast path. ps3_gpu_sync_dispatch
 +     * acquires dirty_lines[p] and sync_handler when a page flag is set. */
 +    if (__builtin_expect(bytes <= 4096u, 1)) {
-+        /* The compiler cannot merge two atomic loads: test for one page. */
-+        unsigned flags = __atomic_load_n(&ps3_gpu_dirty_pages[first], __ATOMIC_RELAXED);
-+        if (last != first) flags |= __atomic_load_n(&ps3_gpu_dirty_pages[last], __ATOMIC_RELAXED);
-+        if (__builtin_expect(flags & PS3_GPU_DIRTY_PAGE, 0)) {
++        if (__builtin_expect((__atomic_load_n(&ps3_gpu_dirty_pages[first], __ATOMIC_RELAXED) |
++                              __atomic_load_n(&ps3_gpu_dirty_pages[last], __ATOMIC_RELAXED)) & PS3_GPU_DIRTY_PAGE, 0)) {
 +            ps3_gpu_sync_dispatch(address, bytes);
 +        }
 +        return;
@@ -407,8 +405,9 @@ index 00000000..544edd1c
 +        }
 +}
 +static inline PS3_READ_SYNC_INLINE unsigned ps3_gpu_write_flags(uint32_t first, uint32_t last) {
-+    unsigned flags = __atomic_load_n(&ps3_gpu_dirty_pages[first >> 12], __ATOMIC_RELAXED);
-+    for (uint32_t p = (first >> 12) + 1; p <= (last >> 12); ++p)
++    unsigned flags = __atomic_load_n(&ps3_gpu_dirty_pages[first >> 12], __ATOMIC_RELAXED) |
++                     __atomic_load_n(&ps3_gpu_dirty_pages[last >> 12], __ATOMIC_RELAXED);
++    for (uint32_t p = (first >> 12) + 1; p < (last >> 12); ++p)
 +        flags |= __atomic_load_n(&ps3_gpu_dirty_pages[p], __ATOMIC_RELAXED);
 +    return flags;
 +}
@@ -62218,10 +62217,10 @@ index 00000000..78fc2e8d
 +} /* extern "C" */
 +#endif
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6a6d9d9a..3f7c7da8 100644
+index 6a6d9d9a..7d45cae3 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -144,22 +144,104 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
+@@ -144,22 +144,107 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
  #ifdef __cplusplus
  extern "C" {
  #endif
@@ -62261,66 +62260,69 @@ index 6a6d9d9a..3f7c7da8 100644
 -    VM_RAW_ST(uint64_t, ea, lo); VM_RAW_ST(uint64_t, ea + 8, hi); }
 +    else memcpy(_p, &_v, sizeof(T)); \
 +    vm_raw_store_end(_locked); } while (0)
-+/* lvx/stvx: ea is quadword-aligned, so the access has one page flag. Each
-+ * 8-byte half is one relaxed atomic access, as on Cell. A clean page takes the
-+ * short path; everything else is out of line and keeps the guest's halves:
-+ *  - A load on a page with GPU bytes syncs and reads each half by itself. One
-+ *    16-byte request would miss a surface that covers only half of it.
-+ *  - A store on a flagged page revokes the line and stores under the copy lock.
-+ *  - A store on a clean page samples the flag again afterwards: the render
-+ *    thread may have registered the line since the first sample, and its copy
-+ *    would overwrite the vector. It revokes the line and never stores again,
-+ *    which could undo a newer store from another guest thread. */
-+#if defined(__aarch64__)
-+#include <arm_neon.h>   /* ppu_vperm */
-+#endif
++/* lvx/stvx: two 8-byte VM_RAW_LD/ST in guest order. ea is quadword-aligned, so
++ * both halves share one page flag and need no page or alignment arithmetic.
++ * Each half still samples the flag twice right before its access, and has its
++ * own sync or invalidation: a surface can cover one half only, and the render
++ * thread can mark or register the line at any point in between. Fewer samples,
++ * or a check after the store, lost guest or GPU bytes (#273, #294-#296, #308).
++ * A flagged half leaves for a cold helper that finishes the access, so the
++ * inline path keeps nothing alive across a call. */
 +typedef struct vm_raw_q { uint64_t lo, hi; } vm_raw_q;
++static inline __attribute__((always_inline)) unsigned vm_raw_page_flags(const unsigned char* page) {
++    const unsigned first = __atomic_load_n(page, __ATOMIC_RELAXED);
++    return first | __atomic_load_n(page, __ATOMIC_RELAXED);
++}
++static inline __attribute__((noinline, cold)) uint64_t vm_raw_ld8_dirty(uint32_t ea) {
++    ps3_gpu_sync_dispatch(ea, 8);
++    return __atomic_load_n((const uint64_t*)(vm_base + ea), __ATOMIC_RELAXED);
++}
 +static inline __attribute__((noinline, cold)) vm_raw_q vm_raw_ld16_dirty(uint32_t ea) {
 +    vm_raw_q v;
-+    v.lo = VM_RAW_LD(uint64_t, ea);
++    v.lo = vm_raw_ld8_dirty(ea);
 +    v.hi = VM_RAW_LD(uint64_t, ea + 8u);
 +    return v;
 +}
-+static inline __attribute__((always_inline)) void vm_raw_put16(uint32_t ea, vm_raw_q v) {
-+    uint64_t* p = (uint64_t*)(vm_base + ea);
-+    __atomic_store_n(p, v.lo, __ATOMIC_RELAXED);
-+    __atomic_store_n(p + 1, v.hi, __ATOMIC_RELAXED);
++static inline __attribute__((noinline, cold)) void vm_raw_st8_flagged(uint32_t ea, uint64_t v, unsigned flags) {
++    const int locked = (flags & PS3_GPU_PUSH_PAGE) != 0;
++    if (locked) ps3_gpu_push_lock();
++    ps3_gpu_sync_invalidate(ea, 8);
++    __atomic_store_n((uint64_t*)(vm_base + ea), v, __ATOMIC_RELAXED);
++    vm_raw_store_end(locked);
 +}
-+static inline __attribute__((noinline, cold)) void vm_raw_st16_flagged(uint32_t ea, vm_raw_q v) {
-+    ps3_gpu_push_lock();
-+    ps3_gpu_sync_invalidate(ea, 16);
-+    vm_raw_put16(ea, v);
-+    ps3_gpu_push_unlock();
-+}
-+static inline __attribute__((noinline, cold)) void vm_raw_st16_revoke(uint32_t ea) {
-+    ps3_gpu_push_lock();
-+    ps3_gpu_sync_invalidate(ea, 16);
-+    ps3_gpu_push_unlock();
++static inline __attribute__((noinline, cold)) void vm_raw_st16_flagged(uint32_t ea, uint64_t lo, uint64_t hi, unsigned flags) {
++    vm_raw_st8_flagged(ea, lo, flags);
++    VM_RAW_ST(uint64_t, ea + 8u, hi);
 +}
 +static inline __attribute__((always_inline)) void vm_raw_ld16(void* dst, uint64_t a) {
 +    const uint32_t ea = (uint32_t)a;
++    const unsigned char* page = &ps3_gpu_dirty_pages[ea >> 12];
++    const uint64_t* p = (const uint64_t*)(vm_base + ea);
 +    vm_raw_q v;
-+    if (__builtin_expect(__atomic_load_n(&ps3_gpu_dirty_pages[ea >> 12], __ATOMIC_RELAXED) & PS3_GPU_DIRTY_PAGE, 0)) {
-+        v = vm_raw_ld16_dirty(ea);
-+    } else {
-+        const uint64_t* p = (const uint64_t*)(vm_base + ea);
++    if (__builtin_expect(vm_raw_page_flags(page) & PS3_GPU_DIRTY_PAGE, 0)) v = vm_raw_ld16_dirty(ea);
++    else {
 +        v.lo = __atomic_load_n(p, __ATOMIC_RELAXED);
-+        v.hi = __atomic_load_n(p + 1, __ATOMIC_RELAXED);
++        if (__builtin_expect(vm_raw_page_flags(page) & PS3_GPU_DIRTY_PAGE, 0)) v.hi = vm_raw_ld8_dirty(ea + 8u);
++        else v.hi = __atomic_load_n(p + 1, __ATOMIC_RELAXED);
 +    }
 +    memcpy(dst, &v, 16);
 +}
 +static inline __attribute__((always_inline)) void vm_raw_st16(uint64_t a, const void* src) {
 +    const uint32_t ea = (uint32_t)a;
-+    const unsigned char* flags = &ps3_gpu_dirty_pages[ea >> 12];
-+    vm_raw_q v;
++    const unsigned char* page = &ps3_gpu_dirty_pages[ea >> 12];
++    uint64_t* p = (uint64_t*)(vm_base + ea);
++    vm_raw_q v; unsigned flags;
 +    memcpy(&v, src, 16);
-+    if (__builtin_expect(__atomic_load_n(flags, __ATOMIC_RELAXED), 0)) { vm_raw_st16_flagged(ea, v); return; }
-+    vm_raw_put16(ea, v);
-+    __atomic_signal_fence(__ATOMIC_SEQ_CST);   /* keep the second sample after the store */
-+    if (__builtin_expect(__atomic_load_n(flags, __ATOMIC_RELAXED), 0)) vm_raw_st16_revoke(ea);
++    if (__builtin_expect((flags = vm_raw_page_flags(page)) != 0, 0)) { vm_raw_st16_flagged(ea, v.lo, v.hi, flags); return; }
++    __atomic_store_n(p, v.lo, __ATOMIC_RELAXED);
++    if (__builtin_expect((flags = vm_raw_page_flags(page)) != 0, 0)) { vm_raw_st8_flagged(ea + 8u, v.hi, flags); return; }
++    __atomic_store_n(p + 1, v.hi, __ATOMIC_RELAXED);
 +}
 +/* vperm: d[i] = (a || b)[c[i] & 31], vectors in guest byte order. A byte loop
 + * did not vectorize (one ldrb per byte); on ARM64 it is one TBL. */
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
 +static inline __attribute__((always_inline)) void ppu_vperm(void* d, const void* a, const void* b, const void* c) {
 +#if defined(__aarch64__)
 +    const uint8x16x2_t t = {{ vld1q_u8((const uint8_t*)a), vld1q_u8((const uint8_t*)b) }};
@@ -62335,7 +62337,7 @@ index 6a6d9d9a..3f7c7da8 100644
  extern int      vm_inline_ok;
  extern int      vm_inline_st_ok;
  extern uint32_t ppu_vm_size;
-@@ -196,7 +278,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
+@@ -196,7 +281,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
   * as the hardware sees put whoever writes it), so only the 32-bit store tests
   * that. */
  typedef struct ppu_mm { uint8_t* vb; int64_t ld_span, st_span; uint32_t poll, put; } ppu_mm;
@@ -62344,7 +62346,7 @@ index 6a6d9d9a..3f7c7da8 100644
  {
      const uint32_t hi = (ppu_vm_size != 0 && ppu_vm_size < 0xE0000000u) ? ppu_vm_size : 0xE0000000u;
      const int64_t span = hi > 0x10000u ? (int64_t)(hi - 0x10000u) : 0;
-@@ -211,104 +293,101 @@ static inline ppu_mm ppu_mm_take(void)
+@@ -211,104 +296,140 @@ static inline ppu_mm ppu_mm_take(void)
  /* [ea, ea + n) inside [0x10000, 0x10000 + span). Below 0x10000 the 32-bit
   * subtraction wraps past any span. Signed, so span - n is computed once per
   * function and a span of 0 still turns everything away. */
@@ -62354,29 +62356,32 @@ index 6a6d9d9a..3f7c7da8 100644
      return (int64_t)(uint32_t)(ea - 0x10000u) <= span - (int64_t)n;
  }
 -static inline int vm_mm_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
-+/* The inline paths take naturally aligned accesses only: those touch one page
-+ * and one SPU line, and are single-copy atomic, as on Cell. Unaligned ones go
-+ * out of line. */
-+static inline __attribute__((always_inline)) unsigned vm_mm_gpu_flags(uint32_t ea)
-+{
-+    return __atomic_load_n(&ps3_gpu_dirty_pages[ea >> 12], __ATOMIC_RELAXED);
-+}
-+static inline __attribute__((always_inline)) int vm_mm_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
++/* Aligned accesses stay inside one page, so both samples of the baseline's
++ * first-and-last-byte check read the same flag; both are kept, because the
++ * render thread can set it between them (#296). Unaligned accesses take
++ * vm_*_ua below, out of line. */
++static inline __attribute__((always_inline)) int vm_mm_aligned(uint32_t ea, uint32_t n) { return !(ea & (n - 1u)); }
++static inline __attribute__((always_inline)) unsigned vm_mm_gpu_flags(uint32_t ea, uint32_t last)
  {
 -    return vm_mm_in(m->ld_span, ea, n);
-+    return vm_mm_in(m->ld_span, ea, n) && !(ea & (n - 1u)) &&
-+           !__builtin_expect(vm_mm_gpu_flags(ea) & PS3_GPU_DIRTY_PAGE, 0);
++    const unsigned first = __atomic_load_n(&ps3_gpu_dirty_pages[ea >> 12], __ATOMIC_RELAXED);
++    return first | __atomic_load_n(&ps3_gpu_dirty_pages[last >> 12], __ATOMIC_RELAXED);
  }
 -static inline int vm_mm_st_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
-+static inline __attribute__((always_inline)) int vm_mm_st_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
++/* What is left to check once the address is in range; last is the last byte. */
++static inline __attribute__((always_inline)) int vm_mm_ld_clean(uint32_t ea, uint32_t last)
  {
 -    if (!__builtin_expect(vm_mm_in(m->st_span, ea, n), 1) ||
-+    if (!__builtin_expect(vm_mm_in(m->st_span, ea, n) && !(ea & (n - 1u)), 1) ||
-         __builtin_expect((g_barrier_sync_watch | g_null_sweep_hi) != 0, 0))
-         return 0;
+-        __builtin_expect((g_barrier_sync_watch | g_null_sweep_hi) != 0, 0))
+-        return 0;
 -    const unsigned char* bits = g_spu_coh_bits;
 -    if (bits) { const uint32_t line = ea >> 7; if ((bits[line >> 3] >> (line & 7)) & 1u) return 0; }
-+    if (__builtin_expect(vm_mm_gpu_flags(ea), 0)) return 0;
++    return !__builtin_expect(vm_mm_gpu_flags(ea, last) & PS3_GPU_DIRTY_PAGE, 0);
++}
++static inline __attribute__((always_inline)) int vm_mm_st_clean(uint32_t ea, uint32_t last)
++{
++    if (__builtin_expect((g_barrier_sync_watch | g_null_sweep_hi) != 0, 0)) return 0;
++    if (__builtin_expect(vm_mm_gpu_flags(ea, last), 0)) return 0;
 +    /* Relaxed atomic reads, as spu_coh_line_reserved: the SPU side publishes
 +     * the pointer and fetch_or's bits concurrently. */
 +    const unsigned char* bits = __atomic_load_n(&g_spu_coh_bits, __ATOMIC_RELAXED);
@@ -62385,6 +62390,44 @@ index 6a6d9d9a..3f7c7da8 100644
      return 1;
  }
 -static inline uint8_t vm_read8_mm(const ppu_mm* m, uint64_t a)
++/* The inline gates: in range, aligned, clean. */
++static inline __attribute__((always_inline)) int vm_mm_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
++{
++    return vm_mm_in(m->ld_span, ea, n) && vm_mm_aligned(ea, n) && vm_mm_ld_clean(ea, ea);
++}
++static inline __attribute__((always_inline)) int vm_mm_st_ok(const ppu_mm* m, uint32_t ea, uint32_t n)
++{
++    return __builtin_expect(vm_mm_in(m->st_span, ea, n) && vm_mm_aligned(ea, n), 1) && vm_mm_st_clean(ea, ea);
++}
++/* What the inline paths turn away. An aligned access was already checked and
++ * goes to the runtime. An unaligned one was not: it is checked here on both
++ * pages it can touch, then copied. The runtime call is a tail call, so the
++ * read watch still sees the lifted function as its caller. Not marked cold:
++ * that made the lifted callers larger, not smaller. */
++#define VM_MM_UA(N, T) \
++static inline __attribute__((noinline)) T vm_read##N##_ua(uint64_t a) \
++{ \
++    const ppu_mm m = ppu_mm_take(); \
++    const uint32_t ea = (uint32_t)a; \
++    if (vm_mm_aligned(ea, sizeof(T)) || !vm_mm_in(m.ld_span, ea, sizeof(T)) || \
++        !vm_mm_ld_clean(ea, ea + (uint32_t)sizeof(T) - 1u) || \
++        (N == 32 && ea == m.poll)) return vm_read##N(a); \
++    T v; memcpy(&v, m.vb + ea, sizeof(T)); \
++    return __builtin_bswap##N(v); \
++} \
++static inline __attribute__((noinline)) void vm_write##N##_ua(uint64_t a, T v) \
++{ \
++    const ppu_mm m = ppu_mm_take(); \
++    const uint32_t ea = (uint32_t)a; \
++    if (vm_mm_aligned(ea, sizeof(T)) || !vm_mm_in(m.st_span, ea, sizeof(T)) || \
++        !vm_mm_st_clean(ea, ea + (uint32_t)sizeof(T) - 1u) || \
++        (N == 32 && ea == m.put)) { vm_write##N(a, v); return; } \
++    const T be = __builtin_bswap##N(v); memcpy(m.vb + ea, &be, sizeof(T)); \
++}
++VM_MM_UA(16, uint16_t)
++VM_MM_UA(32, uint32_t)
++VM_MM_UA(64, uint64_t)
++#undef VM_MM_UA
 +static inline __attribute__((always_inline)) uint8_t vm_read8_mm(const ppu_mm* m, uint64_t a)
  {
      const uint32_t ea = (uint32_t)a;
@@ -62400,9 +62443,10 @@ index 6a6d9d9a..3f7c7da8 100644
 -        if (!(ea & 1u)) v = __atomic_load_n((const uint16_t*)(m->vb + ea), __ATOMIC_RELAXED);
 -        else memcpy(&v, m->vb + ea, 2);
 -        return __builtin_bswap16(v); }
+-    return vm_read16(a);
 +    if (__builtin_expect(vm_mm_ok(m, ea, 2), 1))
 +        return __builtin_bswap16(__atomic_load_n((const uint16_t*)(m->vb + ea), __ATOMIC_RELAXED));
-     return vm_read16(a);
++    return vm_read16_ua(a);
  }
 -static inline uint32_t vm_read32_mm(const ppu_mm* m, uint64_t a)
 +static inline __attribute__((always_inline)) uint32_t vm_read32_mm(const ppu_mm* m, uint64_t a)
@@ -62413,9 +62457,10 @@ index 6a6d9d9a..3f7c7da8 100644
 -        if (!(ea & 3u)) v = __atomic_load_n((const uint32_t*)(m->vb + ea), __ATOMIC_RELAXED);
 -        else memcpy(&v, m->vb + ea, 4);
 -        return __builtin_bswap32(v); }
+-    return vm_read32(a);
 +    if (__builtin_expect(vm_mm_ok(m, ea, 4), 1) && __builtin_expect(ea != m->poll, 1))
 +        return __builtin_bswap32(__atomic_load_n((const uint32_t*)(m->vb + ea), __ATOMIC_RELAXED));
-     return vm_read32(a);
++    return vm_read32_ua(a);
  }
 -static inline uint64_t vm_read64_mm(const ppu_mm* m, uint64_t a)
 +static inline __attribute__((always_inline)) uint64_t vm_read64_mm(const ppu_mm* m, uint64_t a)
@@ -62426,9 +62471,10 @@ index 6a6d9d9a..3f7c7da8 100644
 -        if (!(ea & 7u)) v = __atomic_load_n((const uint64_t*)(m->vb + ea), __ATOMIC_RELAXED);
 -        else memcpy(&v, m->vb + ea, 8);
 -        return __builtin_bswap64(v); }
+-    return vm_read64(a);
 +    if (__builtin_expect(vm_mm_ok(m, ea, 8), 1))
 +        return __builtin_bswap64(__atomic_load_n((const uint64_t*)(m->vb + ea), __ATOMIC_RELAXED));
-     return vm_read64(a);
++    return vm_read64_ua(a);
  }
 -static inline void vm_write8_mm(const ppu_mm* m, uint64_t a, uint8_t v)
 +static inline __attribute__((always_inline)) void vm_write8_mm(const ppu_mm* m, uint64_t a, uint8_t v)
@@ -62448,7 +62494,8 @@ index 6a6d9d9a..3f7c7da8 100644
 +    if (__builtin_expect(vm_mm_st_ok(m, ea, 2), 1)) {
 +        __atomic_store_n((uint16_t*)(m->vb + ea), __builtin_bswap16(v), __ATOMIC_RELAXED);
          return; }
-     vm_write16(a, v);
+-    vm_write16(a, v);
++    vm_write16_ua(a, v);
  }
 -static inline void vm_write32_mm(const ppu_mm* m, uint64_t a, uint32_t v)
 +static inline __attribute__((always_inline)) void vm_write32_mm(const ppu_mm* m, uint64_t a, uint32_t v)
@@ -62460,7 +62507,8 @@ index 6a6d9d9a..3f7c7da8 100644
 -        else memcpy(m->vb + ea, &be, 4);
 +        __atomic_store_n((uint32_t*)(m->vb + ea), __builtin_bswap32(v), __ATOMIC_RELAXED);
          return; }
-     vm_write32(a, v);
+-    vm_write32(a, v);
++    vm_write32_ua(a, v);
  }
 -static inline void vm_write64_mm(const ppu_mm* m, uint64_t a, uint64_t v)
 +static inline __attribute__((always_inline)) void vm_write64_mm(const ppu_mm* m, uint64_t a, uint64_t v)
@@ -62472,7 +62520,8 @@ index 6a6d9d9a..3f7c7da8 100644
 -        else memcpy(m->vb + ea, &be, 8);
 +        __atomic_store_n((uint64_t*)(m->vb + ea), __builtin_bswap64(v), __ATOMIC_RELAXED);
          return; }
-     vm_write64(a, v);
+-    vm_write64(a, v);
++    vm_write64_ua(a, v);
  }
  /* Outside a lifted function: a fresh copy per access. */
 -static inline uint8_t  vm_read8_inl (uint64_t a) { const ppu_mm m = ppu_mm_take(); return vm_read8_mm(&m, a); }
@@ -62494,7 +62543,7 @@ index 6a6d9d9a..3f7c7da8 100644
  #ifndef PPU_NO_INLINE_LOADS
  #define vm_read8(a)  vm_read8_inl(a)
  #define vm_read16(a) vm_read16_inl(a)
-@@ -2777,11 +2856,14 @@ class PPULifter:
+@@ -2777,11 +2898,14 @@ class PPULifter:
              ra, rb = _reg_idx(ops[1]), _reg_idx(ops[2])
              if mn.startswith("stvl"):
                  loop = "for (uint32_t i = 0; i < 16u - sh; i++) m[sh + i] = s[i];"
@@ -62510,7 +62559,7 @@ index 6a6d9d9a..3f7c7da8 100644
  
          if mn == "lwaux":
              rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
-@@ -2886,7 +2968,8 @@ class PPULifter:
+@@ -2886,7 +3010,8 @@ class PPULifter:
              ra = _reg_idx(ops[0])
              rb = _reg_idx(ops[1])
              return (f"{{ uint64_t ea = ({_xea(ra,rb)}) & ~0x7FULL; "
@@ -62520,7 +62569,7 @@ index 6a6d9d9a..3f7c7da8 100644
  
          if mn in ("dcbt", "dcbtst", "dcbf", "dcbst", "dcba", "icbi"):
              return f"/* {mn}: cache hint, no-op */;"
-@@ -3055,15 +3138,7 @@ class PPULifter:
+@@ -3055,15 +3180,7 @@ class PPULifter:
              va = int(ops[1][1:])
              vb = int(ops[2][1:])
              vc = int(ops[3][1:])
@@ -62537,7 +62586,7 @@ index 6a6d9d9a..3f7c7da8 100644
  
          # VMX splat (vspltw, vsplth, vspltb) — duplicate one element across vector
          if mn == "vspltw":
-@@ -4424,6 +4499,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
+@@ -4424,6 +4541,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
      return None
  
  
@@ -62623,7 +62672,7 @@ index 6a6d9d9a..3f7c7da8 100644
  def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts=None):
      """Find `mtctr rX; bctr` switch dispatchers and read their jump tables.
  
-@@ -4752,6 +4906,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4752,6 +4948,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
                  break                           # first definition of cand wins/loses
              if disp is not None:
                  _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
