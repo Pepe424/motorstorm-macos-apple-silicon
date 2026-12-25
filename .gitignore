@@ -9,7 +9,7 @@
 /tools/rpcs3/
 /tools/firmware/
 /port/recompiled/
-/port/spu/
+/port/spu*/
 
 # Keep only small authored research inputs and source experiments.
 /research/*

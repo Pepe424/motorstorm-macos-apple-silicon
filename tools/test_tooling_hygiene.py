@@ -13,7 +13,23 @@ import lift_motorstorm_jobs
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_lift_ignore():
+    paths = ['port/spu/file', 'port/spu.previous/file', 'port/spu.stage-test/file',
+             'port/spu.old/file', 'port/spu-backup/file']
+    ignored = subprocess.check_output(
+        ['git', 'check-ignore', '--no-index', '--', *paths], cwd=ROOT, text=True)
+    assert ignored.splitlines() == paths, ignored
+    tracked = subprocess.check_output(
+        ['git', 'ls-files', '-z', '--', 'port/spu*'], cwd=ROOT, text=True).split('\0')
+    tracked = [path for path in tracked if path]
+    result = subprocess.run(['git', 'check-ignore', '--no-index', '--', *tracked],
+                            cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 1 and not result.stdout, result
+    print('PASS #282 ignores 5 lift layouts and no tracked SPU paths')
+
+
 def main():
+    test_lift_ignore()
     with tempfile.TemporaryDirectory(prefix='tooling-hygiene-', dir=ROOT) as folder:
         root = Path(folder)
         tools = root / 'tools'
