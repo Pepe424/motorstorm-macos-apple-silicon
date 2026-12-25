@@ -54,7 +54,7 @@ Pick the cheapest model that fits the work:
 | Docs, simple tests, small fixes, small reviews | Claude Sonnet 5.5 (`sonnet`), or Codex Sol at `low` |
 | Lifter, memory and locking code, Metal bugs, unclear causes | Claude Opus 5.6 (`claude-opus-5-6`) at `medium`, or Codex Sol at `medium` |
 
-If a cheaper model fails a task once, mark the run `escalated` and give the task to Opus or Sol at `medium`. Do not retry it on the cheaper model. A run stopped by a usage limit or a stall is not a model failure.
+If a cheaper model fails a task once, mark the run (`--outcome escalated --cause "<failure>"`) and give the task to Opus or Sol at `medium`. Do not retry it on the cheaper model. A run stopped by a usage limit or a stall is not a model failure.
 
 Never pass `--max-wall` unless the user explicitly asks for it.
 
