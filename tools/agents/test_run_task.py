@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import io
 import json
@@ -457,10 +458,74 @@ class TestExecuteCliHang(unittest.TestCase):
         rc, out, _, _ = self._run(code, stall_timeout=4)
         self.assertEqual((rc, out), (0, "done\n"))
 
-    def test_finished_agent_keeps_its_result_when_a_leftover_holds_the_output(self):
-        code = "import subprocess; subprocess.Popen(['sleep', '15'], start_new_session=True); print('ok')"
-        rc, out, _, _ = self._run(code, stall_timeout=2)
-        self.assertEqual((rc, out), (0, "ok\n"))
+    LEFTOVER = (
+        "import subprocess, time; p = subprocess.Popen(['sleep', '30'], start_new_session=True);"
+        "print(p.pid, flush=True); time.sleep(1.5)"
+    )
+
+    def _alive(self, pid):
+        time.sleep(0.2)
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    def test_leftover_child_does_not_delay_result_and_dies_only_with_the_lock(self):
+        for locked in (True, False):
+            with self.subTest(locked=locked), mock.patch.object(run_task, "SAMPLE_S", 0.3):
+                rc, out, _, wall = self._run(self.LEFTOVER, timeout=20, kill_leftovers=locked)
+                alive = self._alive(int(out))
+                if alive:
+                    os.kill(int(out), 9)
+                self.assertEqual((rc, alive), (0, not locked))
+                self.assertLess(wall, 10)
+
+    def test_reparented_child_is_killed_on_stall(self):
+        code = (
+            "import subprocess, time; subprocess.Popen(['/bin/sh', '-c', 'sleep 30 & echo $!; sleep 1']);"
+            "time.sleep(30)"
+        )
+        with mock.patch.object(run_task, "SAMPLE_S", 0.3):
+            rc, out, _, _ = self._run(code, stall_timeout=3)
+        self.assertEqual(rc, 125)
+        self.assertFalse(self._alive(int(out)))
+
+    def test_new_output_counts_as_activity(self):
+        code = "import time\nfor i in range(20): print(i, flush=True); time.sleep(0.2)"
+        with mock.patch.object(run_task, "SAMPLE_S", 0.3):
+            rc, out, _, _ = self._run(code, stall_timeout=1.5)
+        self.assertEqual((rc, len(out.split())), (0, 20))
+
+    def test_stall_is_detected_without_ps(self):
+        with mock.patch.object(run_task._ProcessTree, "sample", return_value=None):
+            rc, _, err, wall = self._run("import time; time.sleep(30)", stall_timeout=1)
+        self.assertEqual(rc, 125)
+        self.assertLess(wall, 10)
+
+    def test_reused_pid_is_not_killed(self):
+        other = subprocess.Popen(["sleep", "30"])
+        try:
+            tree = run_task._ProcessTree(1 << 30)
+            tree.started = {other.pid: "Thu Jan  1 00:00:00 1970"}
+            tree.kill()
+            self.assertIsNone(other.poll())
+        finally:
+            other.kill()
+            other.wait()
+
+    def test_wall_limit_keeps_partial_output_with_incomplete_utf8(self):
+        code = "import sys, time; sys.stdout.buffer.write(b'ok\\xe2'); sys.stdout.flush(); time.sleep(30)"
+        rc, out, err, wall = self._run(code, timeout=1.5)
+        self.assertEqual((rc, out), (124, "ok\ufffd"))
+        self.assertIn("timed out", err)
+        self.assertLess(wall, 8)
+
+    def test_stall_timeout_argument_rejects_bad_values(self):
+        for bad in ("-15", "nan", "inf"):
+            with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
+                run_task._stall_timeout_arg(bad)
+        self.assertEqual(run_task._stall_timeout_arg("0"), 0)
 
     def test_cpu_time_formats(self):
         self.assertEqual(run_task._cpu_seconds("1:02.50"), 62.5)
