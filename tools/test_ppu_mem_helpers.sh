@@ -101,8 +101,13 @@ for name, kind, cold in (('load', 'ld', ('ld16_dirty', 'ld8_dirty')), ('store', 
     assert order == 'ssAssA' and text.count('ldrb') == 4, (order, text)
     print(f'PASS codegen vector {name}: {len(path)} instructions on a clean page, two flag samples before each 8-byte access')
 for name, samples in (('read32', 2), ('write32', 3)):   # the store also reads the SPU reservation byte
-    assert sum(l.startswith('ldrb') for l in body(f'leaf_{name}')) == samples, body(f'leaf_{name}')
-print('PASS codegen aligned scalar: two flag samples')
+    lines = body(f'leaf_{name}')
+    flags = [l for l in lines if l.startswith('ldrb')]
+    assert len(flags) == samples, lines
+    # C2: both samples read the same page byte (no last-byte address) and unaligned goes out of line.
+    assert flags[0].split(',', 1)[1] == flags[1].split(',', 1)[1], flags
+    assert sum(l.startswith('b\t') and f'vm_{name}_ua' in l for l in lines) == 1, lines
+print('PASS codegen aligned scalar: two samples of one page, unaligned out of line')
 PY
 fi
 exit $status
