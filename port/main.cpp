@@ -880,8 +880,16 @@ static DWORD WINAPI run_guest(LPVOID)
     return 0;
 }
 
+#if PS3_PASSIVE_METRICS && defined(__APPLE__) && !TARGET_OS_IPHONE
+extern "C" void motorstorm_wait_report_start(void);
+extern "C" void motorstorm_wait_report_flush(void);
+#endif
+
 extern "C" int motorstorm_main(int argc, char** argv)
 {
+#if PS3_PASSIVE_METRICS && defined(__APPLE__) && !TARGET_OS_IPHONE
+    motorstorm_wait_report_start();
+#endif
 #if TARGET_OS_IPHONE
     ps3_metrics_thread_role(PC_MAIN);
 #endif
@@ -1003,6 +1011,9 @@ extern "C" int motorstorm_main(int argc, char** argv)
     if (window_closed.load(std::memory_order_acquire)) {
         motorstorm_sync_player_options(true);
         fprintf(stderr, "[boot] window closed -- exiting\n");
+#if PS3_PASSIVE_METRICS && defined(__APPLE__) && !TARGET_OS_IPHONE
+        motorstorm_wait_report_flush();
+#endif
         fflush(stdout);
         fflush(stderr);
         _exit(0);
