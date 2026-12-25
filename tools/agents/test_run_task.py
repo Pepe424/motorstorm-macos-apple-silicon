@@ -503,6 +503,44 @@ class TestExecuteCliHang(unittest.TestCase):
         self.assertEqual(rc, 125)
         self.assertLess(wall, 10)
 
+    def test_child_that_detaches_at_once_is_killed_with_the_lock(self):
+        # Never seen under its parent, so only the mark in its environment finds it.
+        sleeper = f"{sys.executable} -c 'import time; time.sleep(30)'"
+        code = f"import subprocess; subprocess.run(['/bin/sh', '-c', {sleeper + ' & echo $!'!r}])"
+        rc, out, _, _ = self._run(code, kill_leftovers=True)
+        self.assertEqual(rc, 0)
+        self.assertFalse(self._alive(int(out)))
+
+    def test_unusable_ps_output_does_not_lose_the_run(self):
+        for text in ("", "1 2 3 4\n", "a b c d e f g h i j\n"):
+            with self.subTest(text=text), mock.patch.object(run_task.subprocess, "check_output", return_value=text):
+                rc, _, _, wall = self._run("import time; time.sleep(30)", timeout=1)
+                self.assertEqual(rc, 124)
+                self.assertLess(wall, 15)
+
+    def test_late_output_of_a_leftover_child_does_not_replace_the_result(self):
+        writer = "import time\nfor i in range(300): print('LATE', flush=True); time.sleep(0.01)"
+        code = (
+            "import subprocess, sys; print('ORIGINAL', flush=True);"
+            f"subprocess.Popen([sys.executable, '-c', {writer!r}])"
+        )
+        rc, out, _, _ = self._run(code)
+        self.assertEqual((rc, out.split("\n")[0]), (0, "ORIGINAL"))
+
+    def test_agent_that_survives_sigkill_does_not_block_the_runner(self):
+        def stuck(proc, timeout=None):
+            if timeout is None:
+                raise AssertionError("unbounded wait")
+            proc.poll()
+            raise subprocess.TimeoutExpired("agent", timeout)
+
+        with mock.patch.dict(os.environ, {"RUN_TASK_DISABLE_LLDB_GUARD": "1"}), mock.patch.object(
+            run_task._ProcessTree, "sample", return_value=None
+        ), mock.patch.object(subprocess.Popen, "wait", stuck):
+            rc, _, err, _ = self._run("import time; time.sleep(30)", timeout=0.5)
+        self.assertEqual(rc, 124)
+        self.assertIn("timed out", err)
+
     def test_reused_pid_is_not_killed(self):
         other = subprocess.Popen(["sleep", "30"])
         try:
@@ -524,8 +562,8 @@ class TestExecuteCliHang(unittest.TestCase):
     def test_stall_timeout_argument_rejects_bad_values(self):
         for bad in ("-15", "nan", "inf"):
             with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
-                run_task._stall_timeout_arg(bad)
-        self.assertEqual(run_task._stall_timeout_arg("0"), 0)
+                run_task._seconds_arg(bad)
+        self.assertEqual(run_task._seconds_arg("0"), 0)
 
     def test_cpu_time_formats(self):
         self.assertEqual(run_task._cpu_seconds("1:02.50"), 62.5)
