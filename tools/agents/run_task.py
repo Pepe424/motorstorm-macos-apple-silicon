@@ -718,15 +718,22 @@ class _ProcessTree:
         return live
 
     def kill(self) -> None:
-        # Repeat, because a child can start another one while the tree is being killed.
-        for _ in range(5):
+        # Stop everything before killing anything: a running process can start another one, and
+        # a child whose parent died first is no longer found through that parent (#328).
+        stopped: set[int] = set()
+        for attempt in range(6):
             live = self.sample()
             if live is not None and not live:
                 return
-            for pid in live or ():
+            # Without an answer from ps, only a process that we stopped still surely has its pid.
+            pids = stopped if live is None else live.keys()
+            sig = signal.SIGKILL if attempt >= 3 or pids <= stopped else signal.SIGSTOP
+            for pid in pids:
                 with contextlib.suppress(OSError):
-                    os.kill(pid, signal.SIGKILL)
-            time.sleep(0.05 if live else 0.5)
+                    os.kill(pid, sig)
+            stopped = set() if sig == signal.SIGKILL else stopped | pids
+            if sig == signal.SIGKILL:
+                time.sleep(0.05 if live else 0.5)
 
 
 def _execute_cli(
@@ -758,10 +765,15 @@ def _execute_cli(
                     rc, message = _watch_cli(proc, tree, (out, err), t0, timeout, stall_timeout)
                     finished = rc == proc.returncode
                 finally:
-                    if not finished:
-                        proc.kill()
-                    if not finished or kill_leftovers:
-                        tree.kill()
+                    try:
+                        if not finished:
+                            # Stop, not kill: its children must stay attached until they are listed.
+                            proc.send_signal(signal.SIGSTOP)
+                        if not finished or kill_leftovers:
+                            tree.kill()
+                    finally:
+                        if not finished:
+                            proc.kill()
                     if not finished:
                         # A process stuck in the kernel can outlive SIGKILL; do not wait for it.
                         with contextlib.suppress(subprocess.TimeoutExpired):

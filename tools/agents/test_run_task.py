@@ -531,6 +531,7 @@ class TestExecuteCliHang(unittest.TestCase):
         def stuck(proc, timeout=None):
             if timeout is None:
                 raise AssertionError("unbounded wait")
+            time.sleep(0.2)
             proc.poll()
             raise subprocess.TimeoutExpired("agent", timeout)
 
@@ -540,6 +541,29 @@ class TestExecuteCliHang(unittest.TestCase):
             rc, _, err, _ = self._run("import time; time.sleep(30)", timeout=0.5)
         self.assertEqual(rc, 124)
         self.assertIn("timed out", err)
+
+    LATE_CHILD = (
+        "import subprocess, time; time.sleep(1);"
+        "print(subprocess.Popen(['/bin/sleep', '30']).pid, flush=True); time.sleep(30)"
+    )
+
+    def test_child_started_after_the_last_sample_is_killed_at_the_wall_limit(self):
+        # macOS hides the environment of /bin/sleep, so only its live parent leads to it (#328).
+        rc, out, _, _ = self._run(self.LATE_CHILD, timeout=2.5)
+        self.assertEqual(rc, 124)
+        self.assertFalse(self._alive(int(out)))
+
+    def test_stopped_children_are_killed_when_ps_stops_answering(self):
+        real, calls = run_task._ProcessTree.sample, []
+
+        def sample(tree):
+            calls.append(1)
+            return real(tree) if len(calls) <= 2 else None
+
+        with mock.patch.object(run_task._ProcessTree, "sample", sample):
+            rc, out, _, _ = self._run(self.LATE_CHILD, timeout=2.5)
+        self.assertEqual(rc, 124)
+        self.assertFalse(self._alive(int(out)))
 
     def test_reused_pid_is_not_killed(self):
         other = subprocess.Popen(["sleep", "30"])
