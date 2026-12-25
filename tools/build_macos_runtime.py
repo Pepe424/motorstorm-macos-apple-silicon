@@ -93,7 +93,8 @@ def prepare(commit):
     # would carry iOS-only hooks/registration into the otherwise frozen build.
     (staging / 'game').symlink_to(ROOT / 'game', target_is_directory=True)
     run('sh', 'tools/analyze_game.sh', cwd=staging)
-    run(sys.executable, 'tools/lift_motorstorm_audio.py', cwd=staging)
+    run(sys.executable, 'tools/lift_motorstorm_audio.py', cwd=staging,
+        env=dict(os.environ, PS3RECOMP_DIR=str(sdk)))
     manifest = {'commit': commit, 'runtime_commit': sdk_commit, 'files': source_hashes(staging)}
     (staging / 'macos-source.json').write_text(json.dumps(manifest, indent=2) + '\n')
     staging.rename(SOURCE)
