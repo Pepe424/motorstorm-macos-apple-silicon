@@ -22,6 +22,50 @@ dumps where rendering changes.
 
 *(Remaining user play-tests: `M2, M6, M9, M10, M11, M13, M17, M18, M19` + Stage 1 fixes checklist.)*
 
+## Native Decompilation & Bottleneck Plan (Step-by-Step toward QHD 120 / 4K 60+)
+
+Target budget: `<= 8.33 ms/f` (`120 FPS` at QHD) and locked `60+ FPS` at `4K`.
+Current `2026-12-25` baseline (`main` @ `1af0355`, Clang PGO): `97.67` guest FPS (`cpu` 720p) and `76.5` FPS (`4K`, `95.6–97.5%` GPU busy).
+Already translated to native C / NEON: `port/native_geometry.h` & `port/wws_native_chain.h` (`ms_wws_classify_batch`, `ms_spu_wide_fix_*`, `ms_e12e10_a87c_fast_skip`), `port/ppu_native_copy.h` (`func_00D18624` memcpy), `port/ppu_counting_wait.h`, `port/ppu_vmx_neon.h`, `port/spu_semaphore_wait.h`.
+
+Translate lifted guest code and bottlenecks to native in this exact dependency order:
+
+1. **Step 1 — Attribute waits & critical path first (`#187` -> M1 trace) [When: NOW, before any new native rewrite]**
+   - **What:** Merge `#187` opt-in `MOTORSTORM_PASSIVE_METRICS` (`PW_JOB_PAUSE`, `PW_SYNC_MUTEX` + `PS3_WAIT_LOG=1`) and run `MOTORSTORM_JOB_CHAIN=1` + `sample` on `1af0355` (post-`#52` C1+C2).
+   - **Why:** Earlier profiles (`opt-spu-source-audit`) show the main PPU thread spends ~`37.5–40%` waiting (`~2.30 ms/f` WWS spin `func_00CF7358`, `~2.39 ms/f` Havok `sys_cond_wait` at `lr 0x00A8B330`) vs `~7.52 ms/f` compute. Rewriting off-critical-path PPU math gives zero FPS gain.
+   - **Done when:** Updated ms/frame split across WWS jobs, Havok waits, and main PPU compute is measured on `1af0355`.
+
+2. **Step 2 — Cut cross-thread waits & synchronization stalls (`#52`, `#51` wait policy, `#54`) [When: Immediately after Step 1 proves where wait ms/f sits]**
+   - **What:** Eliminate avoidable lock/cond round-trips across Havok (`vendor/ps3recomp/libs/sync/cellSync.c`, `func_00B9FCD0` -> `func_00A8B898`) and WWS critical-path barriers (`port/job_wait.cpp`, `#158` launcher convergence, `#54` QoS placement, `#55` help-while-waiting only if runnable backlog coexists with parked workers).
+   - **Native translation rule:** Replace guest spin/sync loops with host-native wait primitives (`cellSync` / barrier fast paths) only where `PW_*` + ftrace prove critical-path savings.
+   - **Done when:** Interleaved `cpu` A/B beats current baseline reliably (`native.log` clean, physics parity preserved).
+
+3. **Step 3 — Native C + NEON rewrite of hot critical-path SPU job modules (`#51`) [When: After Step 1 names the lagging jobmods (`e12230`, `e1CD90`, `e12E10`)]**
+   - **What to translate:** Replace hot lifted SPU kernels — priority order from `opt-spu-source-audit`: `e12230` (`be896a6374ba`, `3.67 ms/f`), `e1CD90` (`cf284ea1fded`, `2.09 ms/f`), `e12E10` (`e5d3c4d056fe`, `1.26 ms/f` + `~1.0 ms/f` fast-skip) — using hash-guarded native C + ARM64 NEON (`arm_neon.h`, native LS pointers, zero `mfc_do_transfer` / endian swap / `spu_drain_call` glue, matching `port/native_geometry.h` & `port/wws_native_chain.h`).
+   - **Why:** SPURS workers burn `18.1 ms/f` total (`~4.0 ms/f` in SPU dispatch glue + MFC/DMA), causing WWS chain latency (`2.30 ms/f` main-thread wait).
+   - **Done when:** Differential test against the lifted SPU body matches bit-for-bit, `test_runtime.sh` passes, and `cpu` A/B proves real FPS gain.
+
+4. **Step 4 — Strip lifted PPU glue & dead register stores (`#59` per-ctx trampoline -> `#60` ABI liveness) [When: After Steps 2–3 reduce waits so main-PPU compute is exposed]**
+   - **What (`#59` first):** Move `g_trampoline_fn` out of Darwin TLS into `ppu_context->tramp` (`vendor/ps3recomp/tools/ppu_lifter.py`, `runtime/ppu/ppu_context.h`, `ppu_loader.cpp`, `tools/specialize_ppu_locals.py`) to remove `199,707` `_tlv_get_addr` direct-call thunks (`~2%` main PPU, est. `0.1–0.25 ms/f`).
+   - **What (`#60` second):** Enable `ppu_nv_dirty.py` ABI liveness (`live=True`) with a `PPU_CSCHECK=1` deny-list to strip dead caller-saved `ctx->cr` / `ctx->xer` / `ctx->gpr` writes across transfers.
+   - **Done when:** `sample` shows `_tlv_get_addr < 0.3%`, `PPU_CSCHECK=1` + `multi_race.py` are clean, and `cpu` A/B improves.
+
+5. **Step 5 — Native C + NEON rewrite of hot PPU vector routines (`#58` + `#52` Havok leaf) [When: Only AFTER Steps 1–4 if fresh `sample` shows a function >= `1.5%` self-time on the critical path]**
+   - **What to translate (verified candidates):**
+     - `func_00079CBC` (`unit 002`, `1.32–1.7%` main PPU, VMX + FP math, 620 lines).
+     - `func_00A2ECAC` (`unit 075`, `1.12–1.6%` main PPU, VMX math, 145 `vmx_*` + 32 `ppu_vperm`, 1,075 lines).
+     - `func_00D4CCC4` (`1.45%`) / `func_00A3AD78` (`1.10%`) if >= `1.5%` in updated profile.
+     - `func_00AF1368` (`unit 079`, `1.23 ms/f` Havok helper self-time) ONLY if Havok compute (not wait handoff) caps main-thread frame time.
+   - **Method (`patch_native_copy.py` template):** Hash-guarded lifted-body swap to native C + NEON (`vm_raw_*` dirty-page / push-lock respected for any GPU-owned destination), byte-identical differential checks including NaN/denormal/`VSCR[NJ]`.
+
+6. **Step 6 — Native Metal / 4K GPU Budget (`#215` -> `#39` -> `#41` -> `#84`) [When: Independent GPU track anytime for `4K 60+` / `QHD 120` GPU headroom]**
+   - **Why separate:** At `4K`, GPU is `95.6–97.5%` busy (`76.5` FPS); CPU rewrites add ~`0` FPS at 4K until GPU passes shrink.
+   - **Order:**
+     1. `#215` / `#68`: cut native `4K` particle raster/bilateral cost (`~6.9 FPS / -10.5%`).
+     2. `#39`: memoryless MSAA (`MTLStorageModeMemoryless`) on TBDR render targets that only need resolved output.
+     3. `#41`: translate RSX half-precision fragment ops to native Metal `half` / `FP16` ALU.
+     4. `#84`: remaining full-resolution 4K passes & bandwidth (`B8` dusty drop).
+
 ## Manual tests pending (user)
 
 Launch: `cd ~/Developer/motorstorm-worktrees/macos && ./tools/play-1080p60.command`.
