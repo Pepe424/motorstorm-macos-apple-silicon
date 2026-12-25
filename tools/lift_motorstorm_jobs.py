@@ -6,6 +6,7 @@ headers within the hash-verified retail executable; unsupported instruction
 counts must be reviewed before promoting this experiment to the default.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -63,7 +64,7 @@ def read_game():
     return data
 
 
-def lift_jobs(sdk, spu, data):
+def lift_jobs(sdk, spu, data, lock_fd):
     out = spu / 'jobmods'
     out.mkdir(parents=True, exist_ok=True)
     position = 0
@@ -87,7 +88,7 @@ def lift_jobs(sdk, spu, data):
     registration = spu / 'jobmods_register.c'
     subprocess.run([sys.executable, str(sdk / 'tools/lift_jobmods.py'),
                     '--jobmods', str(out), '--out', str(spu),
-                    '--register', str(registration)], check=True)
+                    '--register', str(registration)], check=True, pass_fds=(lock_fd,))
     # lift_jobmods.py can exit zero after skipping individual failures.
     manifest = json.loads((spu / 'jobmods_manifest.json').read_text())
     if {module['name'] for module in manifest} != names:
@@ -97,15 +98,15 @@ def lift_jobs(sdk, spu, data):
     registration.write_text(gate_registration(registration.read_text()))
 
 
-def lift_spu(sdk, spu, data):
+def lift_spu(sdk, spu, data, lock_fd):
     subprocess.run([sys.executable, str(sdk / 'tools/build_spu_workloads.py'),
                     '--input', str(ROOT / EBOOT),
                     '--lifted', str(spu), '--out', str(spu / 'spu_workloads.c'),
-                    '--constructor', '--title', 'MotorStorm'], check=True)
+                    '--constructor', '--title', 'MotorStorm'], check=True, pass_fds=(lock_fd,))
     env = dict(os.environ, PS3RECOMP_DIR=str(sdk))
-    subprocess.run([sys.executable, str(ROOT / 'tools/lift_policy.py')], env=env, check=True)
-    lift_jobs(sdk, spu, data)
-    subprocess.run([sys.executable, str(ROOT / 'tools/lift_motorstorm_audio.py')], env=env, check=True)
+    subprocess.run([sys.executable, str(ROOT / 'tools/lift_policy.py')], env=env, check=True, pass_fds=(lock_fd,))
+    lift_jobs(sdk, spu, data, lock_fd)
+    subprocess.run([sys.executable, str(ROOT / 'tools/lift_motorstorm_audio.py')], env=env, check=True, pass_fds=(lock_fd,))
 
 
 def main():
@@ -129,18 +130,27 @@ def main():
                          f'{MOVE_SPU_ASIDE}\n'
                          f'Re-lift: {prefix}python3 tools/lift_motorstorm_jobs.py')
 
-    if spu.is_symlink():
-        raise SystemExit(f'error: {spu} is a symlink. {MOVE_SPU_ASIDE}')
-    data = read_game()
-    fingerprint = None if args.jobs_only else source_fingerprint(sdk)
-    stamp.unlink(missing_ok=True)
-    if args.jobs_only:
-        lift_jobs(sdk, spu, data)
-        return
-    lift_spu(sdk, spu, data)
-    if fingerprint != source_fingerprint(sdk):
-        raise SystemExit('SPU lifter sources changed during generation. Run the lift again.')
-    stamp.write_bytes(fingerprint)
+    # Keep one inode across lifts. Active child tools retain the lock if this process dies.
+    lock_path = spu.parent / '.spu-lift.lock'
+    with lock_path.open('a') as lock:
+        lock_fd = lock.fileno()
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f'error: SPU lift already running in {ROOT}') from None
+
+        if spu.is_symlink():
+            raise SystemExit(f'error: {spu} is a symlink. {MOVE_SPU_ASIDE}')
+        data = read_game()
+        fingerprint = None if args.jobs_only else source_fingerprint(sdk)
+        stamp.unlink(missing_ok=True)
+        if args.jobs_only:
+            lift_jobs(sdk, spu, data, lock_fd)
+            return
+        lift_spu(sdk, spu, data, lock_fd)
+        if fingerprint != source_fingerprint(sdk):
+            raise SystemExit('SPU lifter sources changed during generation. Run the lift again.')
+        stamp.write_bytes(fingerprint)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Preserve tracked edits and new runtime sources against the pinned SDK HEAD."""
+import argparse
 from pathlib import Path
 import subprocess
+
+argparse.ArgumentParser(description=__doc__).parse_args()
 
 root = Path(__file__).resolve().parents[1]
 sdk = root / 'vendor/ps3recomp'
