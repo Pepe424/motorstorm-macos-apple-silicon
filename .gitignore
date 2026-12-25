@@ -10,6 +10,7 @@
 /tools/firmware/
 /port/recompiled/
 /port/spu*/
+/port/.spu-lift.lock
 
 # Keep only small authored research inputs and source experiments.
 /research/*

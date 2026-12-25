@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise tooling without a game binary or retail lift."""
 import os
+import select
 from pathlib import Path
 import shutil
 import subprocess
@@ -55,9 +56,54 @@ def test_export_cli():
     print('PASS #290 help and unknown arguments leave the patch untouched')
 
 
+def test_lift_lock():
+    with tempfile.TemporaryDirectory(prefix='lift-lock-', dir=ROOT) as folder:
+        root = Path(folder)
+        (root / 'port/spu').mkdir(parents=True)
+        script = """
+import sys
+import time
+from pathlib import Path
+import lift_motorstorm_jobs as lift
+
+lift.ROOT = Path(sys.argv.pop(1))
+lift.read_game = lambda: b'test'
+lift.source_fingerprint = lambda sdk: b'test fingerprint'
+
+def generate(*args):
+    print('generating', flush=True)
+    time.sleep(60)
+
+if sys.argv.pop(1) == 'hold':
+    lift.lift_spu = generate
+else:
+    lift.lift_jobs = lift.lift_spu = lambda *args: None
+
+lift.main()
+"""
+        command = [sys.executable, '-c', script, folder]
+        with subprocess.Popen([*command, 'hold'], cwd=ROOT / 'tools',
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as holder:
+            try:
+                ready, _, _ = select.select([holder.stdout], [], [], 5)
+                assert ready and holder.stdout.readline() == 'generating\n'
+                for mode in ((), ('--jobs-only',)):
+                    result = subprocess.run([*command, 'try', *mode], cwd=ROOT / 'tools',
+                                            capture_output=True, text=True, timeout=5)
+                    assert result.returncode == 1 and 'SPU lift already running' in result.stderr, result
+            finally:
+                holder.kill()
+                holder.wait(timeout=5)
+        result = subprocess.run([*command, 'try', '--jobs-only'], cwd=ROOT / 'tools',
+                                capture_output=True, text=True, timeout=5)
+        assert result.returncode == 0, result
+    print('PASS #277 concurrent lifts fail promptly and SIGKILL releases the lock')
+
+
 def main():
     test_lift_ignore()
     test_export_cli()
+    test_lift_lock()
     with tempfile.TemporaryDirectory(prefix='tooling-hygiene-', dir=ROOT) as folder:
         root = Path(folder)
         tools = root / 'tools'
@@ -209,7 +255,7 @@ def main():
             lifter.write_text('# updated lifter\n')
             assert_stamp_rejected(build(), 'source fingerprint mismatch')
 
-            def finish_lift(sdk, output, data):
+            def finish_lift(sdk, output, data, lock_fd):
                 assert sdk == custom and output == spu and data == b'test' and not stamp.exists()
 
             def run_lift(lift, *mode):
@@ -224,8 +270,8 @@ def main():
                 run_lift(finish_lift)
                 assert build(custom).returncode == 42
 
-                def abort_lift(sdk, output, data):
-                    finish_lift(sdk, output, data)
+                def abort_lift(sdk, output, data, lock_fd):
+                    finish_lift(sdk, output, data, lock_fd)
                     raise error
 
                 try:
