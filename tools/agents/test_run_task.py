@@ -571,6 +571,7 @@ class TestExecuteCliHang(unittest.TestCase):
             "gone before the stop (#334)": ([both, None], {2}, {1}),
             "child found after a failed listing (#335)": ([one, None, both, both, {}], set(), {1, 2}),
             "listing without stopped processes (#336)": ([both, {}], set(), {1, 2}),
+            "child missing from one listing (#343)": ([one, one, both, both, both, {}], set(), {1, 2}),
             "nothing left": ([{}], set(), set()),
         }
         for name, (listings, gone, killed) in cases.items():
@@ -589,6 +590,14 @@ class TestExecuteCliHang(unittest.TestCase):
                 stops = [(run_task.signal.SIGSTOP, pid) for pid in sorted(killed)]
                 kills = [(run_task.signal.SIGKILL, pid) for pid in sorted(killed)]
                 self.assertEqual(sent, stops + kills)
+
+    def test_cleanup_waits_for_exit_when_ps_fails_after_the_kill(self):
+        one = {1: 0.0}
+        with mock.patch.object(run_task.time, "sleep"), mock.patch.object(run_task.os, "kill"), mock.patch.object(
+            run_task._ProcessTree, "sample", side_effect=[one, one, one, None, one, {}]
+        ) as sample:
+            run_task._ProcessTree(1).kill()
+        self.assertEqual(sample.call_count, 6)
 
     def test_reused_pid_is_not_killed(self):
         other = subprocess.Popen(["sleep", "30"])

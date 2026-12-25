@@ -721,14 +721,17 @@ class _ProcessTree:
         # Stop everything before killing anything: a running process can start another one, and
         # a child whose parent died first is no longer found through that parent (#328).
         stopped: set[int] = set()
-        for _ in range(6):
+        quiet = 0
+        for _ in range(8):
             live = self.sample()
             # A stopped process cannot leave, so a listing without it is incomplete (#335, #336).
             if live is None or not stopped <= live.keys():
                 time.sleep(0.5)
                 continue
             new = live.keys() - stopped
-            if not new:
+            # Two listings without a new process, because one can miss a row (#343).
+            quiet = 0 if new else quiet + 1
+            if quiet == 2:
                 break
             for pid in new:
                 # Record only a delivered stop: then the pid cannot be reused before the kill (#334).
@@ -740,7 +743,8 @@ class _ProcessTree:
                 os.kill(pid, signal.SIGKILL)
         # Give them time to exit, because the caller releases the hardware lock next.
         for _ in range(5 if stopped else 0):
-            if not self.sample():
+            live = self.sample()
+            if live is not None and not live:
                 return
             time.sleep(0.2)
 
