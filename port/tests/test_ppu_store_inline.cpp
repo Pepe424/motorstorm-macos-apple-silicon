@@ -9,7 +9,10 @@ uint8_t* vm_base;
 int vm_inline_ok = 1;
 extern "C" int vm_store_inline_ok = 1;
 uint32_t ppu_vm_size;
-uint32_t ppu_hle_inject_base;
+uint32_t ppu_hle_inject_base = 0x20000000u;
+extern "C" int vm_inline_st_ok = 1;
+extern "C" uint32_t g_barrier_sync_watch = 0, g_null_sweep_hi = 0;
+extern "C" const unsigned char* g_spu_coh_bits = nullptr;
 extern "C" unsigned char g_spu_coh_bitmap[1u << 22];
 unsigned char g_spu_coh_bitmap[1u << 22];
 extern "C" unsigned char ps3_gpu_dirty_pages[1u << 20];
@@ -18,12 +21,23 @@ unsigned char ps3_gpu_dirty_pages[1u << 20];
 static unsigned slow_calls;
 static unsigned inv_calls;
 static uint32_t last_inv_ea, last_inv_bytes;
+static unsigned lock_calls;
+static bool locked, inv_locked;
+static uint8_t payload[16];   // what the store under test must have written before it unlocks
+
+extern "C" void ps3_gpu_push_lock(void) { assert(!locked); locked = true; ++lock_calls; }
+extern "C" void ps3_gpu_push_unlock(void) {
+    assert(locked && inv_locked);
+    assert(!memcmp(vm_base + last_inv_ea, payload + (last_inv_ea & 15), last_inv_bytes));
+    locked = false;
+}
 
 extern "C" void ps3_gpu_sync_invalidate(uint32_t ea, uint32_t bytes)
 {
     ++inv_calls;
     last_inv_ea = ea;
     last_inv_bytes = bytes;
+    inv_locked = locked;
 }
 
 static void slow_store(uint64_t a, uint64_t v, unsigned n)
@@ -43,10 +57,10 @@ void vm_write16(uint64_t a, uint16_t v) { slow_store(a, v, 2); }
 void vm_write32(uint64_t a, uint32_t v) { slow_store(a, v, 4); }
 void vm_write64(uint64_t a, uint64_t v) { slow_store(a, v, 8); }
 }
-#define vm_write8(a, v)  vm_write8_inl((a), (v))
-#define vm_write16(a, v) vm_write16_inl((a), (v))
-#define vm_write32(a, v) vm_write32_inl((a), (v))
-#define vm_write64(a, v) vm_write64_inl((a), (v))
+#define vm_write8(a, v)  ms_vm_write8_inl((a), (v))
+#define vm_write16(a, v) ms_vm_write16_inl((a), (v))
+#define vm_write32(a, v) ms_vm_write32_inl((a), (v))
+#define vm_write64(a, v) ms_vm_write64_inl((a), (v))
 
 static void store(unsigned n, uint64_t a, uint64_t v)
 {
@@ -127,26 +141,37 @@ static void check_all(bool off, uint32_t vm_size)
         ps3_gpu_dirty_pages[0x40002000u >> 12] = 0;
     }
 
+    // The gcm put word is special to 32-bit stores only.
+    for (unsigned n : widths) check(n, 0x20002000u, off || n == 4);
+    check(4, 0x20002004u, off);
+
     // vm_raw_st16 invalidation check
     {
         uint8_t vec[16];
         for (uint8_t i = 0; i < 16; ++i) vec[i] = (uint8_t)(0x30u + i);
-        inv_calls = 0;
+        memcpy(payload, vec, 16);
+        inv_calls = lock_calls = 0;
         vm_raw_st16(0x40004000u, vec);
-        assert(inv_calls == 0);
+        assert(inv_calls == 0 && lock_calls == 0);
         assert(memcmp(vm_base + 0x40004000u, vec, 16) == 0);
 
         ps3_gpu_dirty_pages[0x40004000u >> 12] = 1;
         vm_raw_st16(0x40004010u, vec);
-        assert(inv_calls == 1 && last_inv_ea == 0x40004010u && last_inv_bytes == 16u);
+        assert(inv_calls == 2 && last_inv_ea == 0x40004018u && last_inv_bytes == 8u && !locked);
         assert(memcmp(vm_base + 0x40004010u, vec, 16) == 0);
         ps3_gpu_dirty_pages[0x40004000u >> 12] = 0;
 
-        // Spanning into a dirty second page at 0x40003FF8 -> 0x40004007
-        ps3_gpu_dirty_pages[0x40004000u >> 12] = 1;
-        vm_raw_st16(0x40003FF8u, vec);
-        assert(inv_calls == 2 && last_inv_ea == 0x40003FF8u && last_inv_bytes == 16u);
-        assert(memcmp(vm_base + 0x40003FF8u, vec, 16) == 0);
+        // A push page: revoke and store each half under the copy lock, for both raw forms.
+        ps3_gpu_dirty_pages[0x40004000u >> 12] = PS3_GPU_PUSH_PAGE;
+        lock_calls = 0;
+        inv_locked = false;
+        vm_raw_st16(0x40004020u, vec);
+        assert(inv_calls == 4 && last_inv_ea == 0x40004028u && last_inv_bytes == 8u && inv_locked && lock_calls == 2 && !locked);
+        const uint32_t word = 0x11223344u;
+        memcpy(payload, &word, 4);
+        inv_locked = false;
+        VM_RAW_ST(uint32_t, 0x40004030u, word);
+        assert(inv_calls == 5 && last_inv_ea == 0x40004030u && last_inv_bytes == 4u && inv_locked && lock_calls == 3 && !locked);
         ps3_gpu_dirty_pages[0x40004000u >> 12] = 0;
     }
 }

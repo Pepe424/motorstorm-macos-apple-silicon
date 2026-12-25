@@ -4,8 +4,9 @@
  * memory skips the out-of-line call; every store the runtime's vm_write*
  * treats specially still calls it unchanged: store watches, the null page and
  * null sweeps, the end of the mapping, raw-SPU problem state (0xE0000000 and
- * above) and lines an SPU has reserved, which need the coherent store and
- * reservation loss. */
+ * above), lines an SPU has reserved, which need the coherent store and
+ * reservation loss, and 32-bit stores to the gcm put word, which can wake the
+ * FIFO walker. Vector and byte-reversed accesses use ppu_recomp.h's helpers. */
 #include "ppu_recomp.h"
 #include <stdlib.h>
 
@@ -76,67 +77,50 @@ typedef uint16_t __attribute__((aligned(1), may_alias)) ms_store_u16;
 typedef uint32_t __attribute__((aligned(1), may_alias)) ms_store_u32;
 typedef uint64_t __attribute__((aligned(1), may_alias)) ms_store_u64;
 
-static inline __attribute__((always_inline)) void vm_write8_inl(uint64_t a, uint8_t v)
+static inline __attribute__((always_inline)) void ms_vm_write8_inl(uint64_t a, uint8_t v)
 {
     const uint32_t ea = (uint32_t)a;
     if (__builtin_expect(ms_store_fast(ea, 1), 1)) { *(volatile uint8_t*)(MS_VM_BASE + ea) = v; return; }
-    vm_write8(a, v);
+    (vm_write8)(a, v);
 }
-static inline __attribute__((always_inline)) void vm_write16_inl(uint64_t a, uint16_t v)
+static inline __attribute__((always_inline)) void ms_vm_write16_inl(uint64_t a, uint16_t v)
 {
     const uint32_t ea = (uint32_t)a;
     if (__builtin_expect(ms_store_fast(ea, 2), 1)) {
         *(volatile ms_store_u16*)(MS_VM_BASE + ea) = __builtin_bswap16(v);
         return;
     }
-    vm_write16(a, v);
+    (vm_write16)(a, v);
 }
-static inline __attribute__((always_inline)) void vm_write32_inl(uint64_t a, uint32_t v)
+static inline __attribute__((always_inline)) void ms_vm_write32_inl(uint64_t a, uint32_t v)
 {
     const uint32_t ea = (uint32_t)a;
-    if (__builtin_expect(ms_store_fast(ea, 4), 1)) {
+    if (__builtin_expect(ms_store_fast(ea, 4), 1) && ea != MS_HLE_INJECT + 0x2000u) {
         *(volatile ms_store_u32*)(MS_VM_BASE + ea) = __builtin_bswap32(v);
         return;
     }
-    vm_write32(a, v);
+    (vm_write32)(a, v);
 }
-static inline __attribute__((always_inline)) void vm_write64_inl(uint64_t a, uint64_t v)
+static inline __attribute__((always_inline)) void ms_vm_write64_inl(uint64_t a, uint64_t v)
 {
     const uint32_t ea = (uint32_t)a;
     if (__builtin_expect(ms_store_fast(ea, 8), 1)) {
         *(volatile ms_store_u64*)(MS_VM_BASE + ea) = __builtin_bswap64(v);
         return;
     }
-    vm_write64(a, v);
+    (vm_write64)(a, v);
 }
 
-#define vm_write8(a, v)  vm_write8_inl((a), (v))
-#define vm_write16(a, v) vm_write16_inl((a), (v))
-#define vm_write32(a, v) vm_write32_inl((a), (v))
-#define vm_write64(a, v) vm_write64_inl((a), (v))
+#undef vm_write8
+#undef vm_write16
+#undef vm_write32
+#undef vm_write64
+#define vm_write8(a, v)  ms_vm_write8_inl((a), (v))
+#define vm_write16(a, v) ms_vm_write16_inl((a), (v))
+#define vm_write32(a, v) ms_vm_write32_inl((a), (v))
+#define vm_write64(a, v) ms_vm_write64_inl((a), (v))
 
-static inline __attribute__((always_inline)) void vm_raw_st16_inl(uint64_t a, const void* src)
-{
-    const uint32_t ea = (uint32_t)a;
-    const uint32_t last = (ea <= 0xFFFFFFFFu - 15u) ? (ea + 15u) : 0xFFFFFFFFu;
-    if (__builtin_expect(ps3_gpu_dirty_pages[ea >> 12] | ps3_gpu_dirty_pages[last >> 12], 0))
-        ps3_gpu_sync_invalidate(ea, 16u);
-    vm_raw_st16(a, src);
-}
-#define vm_raw_st16(a, src) vm_raw_st16_inl((a), (src))
-
-#undef VM_RAW_ST
-#define VM_RAW_ST(T, ea, val) do { \
-    const uint32_t _ea = (uint32_t)(ea); \
-    const uint32_t _last = (_ea <= 0xFFFFFFFFu - (uint32_t)(sizeof(T) - 1u)) ? (_ea + (uint32_t)(sizeof(T) - 1u)) : 0xFFFFFFFFu; \
-    if (__builtin_expect(ps3_gpu_dirty_pages[_ea >> 12] | ps3_gpu_dirty_pages[_last >> 12], 0)) \
-        ps3_gpu_sync_invalidate(_ea, (uint32_t)sizeof(T)); \
-    uint8_t* _p = vm_base + _ea; T _v = (val); \
-    if (!((uintptr_t)_p & (sizeof(T) - 1))) __atomic_store_n((T*)_p, _v, __ATOMIC_RELAXED); \
-    else memcpy(_p, &_v, sizeof(T)); \
-} while (0)
-
-/* Force-inline guest loads and raw 128-bit loads without editing the generated
+/* Force-inline guest loads without editing the generated
  * ppu_recomp.h: under PGO, Clang otherwise leaves plain `static inline` load
  * helpers out-of-line and outlines their bounds/sync snippets. */
 #ifndef PPU_NO_INLINE_LOADS
@@ -193,19 +177,3 @@ static inline __attribute__((always_inline)) uint64_t ms_vm_read64_inl(uint64_t 
 #define vm_read32(a) ms_vm_read32_inl((a))
 #define vm_read64(a) ms_vm_read64_inl((a))
 #endif
-
-static inline __attribute__((always_inline)) void ms_vm_raw_ld16_inl(void* dst, uint64_t a)
-{
-    const uint32_t ea = (uint32_t)a;
-    ps3_gpu_read_sync(ea, 16u);
-    const uint8_t* p = MS_VM_BASE + ea;
-    if (__builtin_expect(!((uintptr_t)p & 7u), 1)) {
-        uint64_t lo = __atomic_load_n((const uint64_t*)p, __ATOMIC_RELAXED);
-        uint64_t hi = __atomic_load_n((const uint64_t*)(p + 8), __ATOMIC_RELAXED);
-        memcpy(dst, &lo, 8);
-        memcpy((uint8_t*)dst + 8, &hi, 8);
-    } else {
-        memcpy(dst, p, 16);
-    }
-}
-#define vm_raw_ld16(dst, ea) ms_vm_raw_ld16_inl((dst), (ea))
