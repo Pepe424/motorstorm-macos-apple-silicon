@@ -42,9 +42,19 @@ Every orchestrator turn re-sends its whole conversation, so its cost grows with 
 | Model or harness | Default |
 | --- | --- |
 | Codex Sol (`gpt-6.2-sol`) | `low` for small, bounded tasks. `medium` for medium or complex tasks. Never `high`. |
-| Claude (`opus`) | `medium` for performance, regressions, design, and review. |
+| Claude (`haiku`, `sonnet`, `opus`) | `medium`. Pick the model by difficulty from the table below. |
 | Antigravity (`agy`) | `medium`. |
 | Gemini | Long-context reading of generated C, Ghidra exports, and traces. |
+
+Pick the cheapest model that fits the work:
+
+| Work | Model |
+| --- | --- |
+| Builds, benchmark runs, log summaries | Claude Haiku 5.5 (`haiku`) |
+| Docs, simple tests, small fixes, small reviews | Claude Sonnet 5.5 (`sonnet`), or Codex Sol at `low` |
+| Lifter, memory and locking code, Metal bugs, unclear causes | Claude Opus 5.6 (`claude-opus-5-6`) at `medium`, or Codex Sol at `medium` |
+
+If a cheaper model fails a task once, mark the run `escalated` and give the task to Opus or Sol at `medium`. Do not retry it on the cheaper model. A run stopped by a usage limit or a stall is not a model failure.
 
 Never pass `--max-wall` unless the user explicitly asks for it.
 
