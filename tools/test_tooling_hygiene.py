@@ -28,8 +28,36 @@ def test_lift_ignore():
     print('PASS #282 ignores 5 lift layouts and no tracked SPU paths')
 
 
+def test_export_cli():
+    with tempfile.TemporaryDirectory(prefix='export-cli-', dir=ROOT) as folder:
+        root = Path(folder)
+        for directory in ('tools', 'patches', 'research', 'vendor/ps3recomp'):
+            (root / directory).mkdir(parents=True)
+        script = root / 'tools/export_runtime_patch.py'
+        shutil.copyfile(ROOT / 'tools' / script.name, script)
+        (root / 'research/ps3recomp-commit.txt').write_text('test base')
+        git_stub = root / 'git'
+        git_stub.write_text('#!/bin/sh\nif [ "$1" = diff ]; then echo test-patch; fi\n')
+        git_stub.chmod(0o755)
+        env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}')
+        target = root / 'patches/ps3recomp-local.patch'
+        for argument, status in (('--help', 0), ('--unknown', 2)):
+            target.write_bytes(b'original')
+            original = target.stat()
+            result = subprocess.run([sys.executable, str(script), argument], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            assert target.read_bytes() == b'original', result
+            assert target.stat().st_ino == original.st_ino, result
+            assert not target.with_suffix('.patch.tmp').exists()
+            assert result.returncode == status, result
+            output = result.stdout if status == 0 else result.stderr
+            assert 'usage:' in output, result
+    print('PASS #290 help and unknown arguments leave the patch untouched')
+
+
 def main():
     test_lift_ignore()
+    test_export_cli()
     with tempfile.TemporaryDirectory(prefix='tooling-hygiene-', dir=ROOT) as folder:
         root = Path(folder)
         tools = root / 'tools'
