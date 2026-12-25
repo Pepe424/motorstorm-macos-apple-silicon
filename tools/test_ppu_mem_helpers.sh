@@ -47,6 +47,8 @@ CPP
     clang++ $common -O3 -mno-outline -S "$test_dir/leaf.cpp" -o "$test_dir/leaf.s"
     run python3 - "$test_dir/leaf.s" <<'PY'
 import re, sys
+def need(ok, *why):   # python3 -O strips assert, so every check goes through here
+    if not ok: raise SystemExit('FAIL: ' + repr(why))
 asm = open(sys.argv[1]).read()
 def body(name):
     text = asm[asm.index(f'\n_{name}:'):]
@@ -67,10 +69,10 @@ def clean_path(lines):
         elif regs[0] in known and not op.startswith(('tb', 'cb', 'st')): known.discard(regs[0])
         taken = None
         if op in ('cbz', 'tbz', 'cbnz', 'tbnz'):
-            assert args.split(',')[0] in known, ('branch on something else', l)
+            need(args.split(',')[0] in known, 'branch on something else', l)
             taken = op in ('cbz', 'tbz')
         elif op == 'b': taken = True
-        else: assert not op.startswith('b.') and op != 'cbnz', l
+        else: need(not op.startswith('b.') and op != 'cbnz', l)
         if taken: i = labels[re.split(r',\s*', args)[-1]]
 def guest(path, kind):
     """Bytes of each access through [vm_base + ea]: not the context (x0) and not a flag or a global."""
@@ -90,23 +92,35 @@ for name, kind, cold in (('load', 'ld', ('ld16_dirty', 'ld8_dirty')), ('store', 
     lines = body(f'leaf_{name}')
     path = clean_path(lines)
     text = '\n'.join(lines)
-    assert guest(path, kind) == [8, 8], (guest(path, kind), text)
-    assert guest(path, 'st' if kind == 'ld' else 'ld') == [], text
-    assert not any(l.startswith('bl') for l in path), text
+    need(guest(path, kind) == [8, 8], guest(path, kind), text)
+    need(guest(path, 'st' if kind == 'ld' else 'ld') == [], text)
+    need(not any(l.startswith('bl') for l in path), text)
     for helper in cold:
-        assert len(re.findall(rf'\tb?l?\t?_\w*vm_raw_{helper}', text)) == 1, (helper, text)
+        need(len(re.findall(rf'\tb?l?\t?_\w*vm_raw_{helper}', text)) == 1, helper, text)
     # Two samples right before each half, none dropped or moved over an access.
     order = ''.join('s' if l.startswith('ldrb') else 'A' * (len(guest(path[:i + 1], kind)) - len(guest(path[:i], kind)))
                     for i, l in enumerate(path))
-    assert order == 'ssAssA' and text.count('ldrb') == 4, (order, text)
+    need(order == 'ssAssA' and text.count('ldrb') == 4, order, text)
     print(f'PASS codegen vector {name}: {len(path)} instructions on a clean page, two flag samples before each 8-byte access')
+def regnum(r): return re.sub(r'^[xw]', '', r)
 for name, samples in (('read32', 2), ('write32', 3)):   # the store also reads the SPU reservation byte
     lines = body(f'leaf_{name}')
-    flags = [l for l in lines if l.startswith('ldrb')]
-    assert len(flags) == samples, lines
-    # C2: both samples read the same page byte (no last-byte address) and unaligned goes out of line.
-    assert flags[0].split(',', 1)[1] == flags[1].split(',', 1)[1], flags
-    assert sum(l.startswith('b\t') and f'vm_{name}_ua' in l for l in lines) == 1, lines
+    labels = {l[:-1]: i for i, l in enumerate(lines) if l.endswith(':')}
+    code = [l for l in lines if l and not l.startswith('.') and not l.endswith(':')]
+    # C2 guard: the first branch is the alignment test on the guest address (w1), and it leaves through
+    # the exact out-of-line tail call.
+    need(code[0] == 'tst\tw1, #0x3' and code[1].startswith('b.ne\t'), name, code[:2])
+    tail = [l for l in lines[labels[code[1].split('\t')[1]]:] if l.startswith('b\t')][0]
+    need(re.fullmatch(rf'b\t_\w*vm_{name}_ua\w*', tail), name, tail)
+    # C2 flags: two samples of the same page byte, address registers untouched in between.
+    flags = [i for i, l in enumerate(code) if l.startswith('ldrb')]
+    need(len(flags) == samples and flags[0] > 1, name, code)
+    a, b = (re.fullmatch(r'ldrb\t(\w+), \[(x\d+), (\w+)(?:, uxtw)?\]', code[i]) for i in flags[:2])
+    need(a and b and a[2] == b[2] and regnum(a[3]) == regnum(b[3]), name, code[flags[0]], code[flags[1]])
+    addr = {regnum(a[2]), regnum(a[3])}
+    for l in code[flags[0]:flags[1]]:
+        op, _, args = l.partition('\t')
+        need(op.startswith(('str', 'cmp', 'tst', 'b', 'cb', 'tb')) or regnum(args.split(',')[0]) not in addr, name, l)
 print('PASS codegen aligned scalar: two samples of one page, unaligned out of line')
 PY
 fi

@@ -238,13 +238,9 @@ static void equivalence() {
 // the second half, so the shared page's flags change throughout.
 static constexpr uint32_t TARGET = 0x40020000u, HALF = 2048;
 static void value(uint64_t* v, uint32_t k) { v[0] = (uint64_t)k << 32 | (uint32_t)~k; v[1] = (uint64_t)(uint32_t)~k << 32 | k; }
-static void put(uint32_t ea, uint32_t k, int broken) {
+static void put(uint32_t ea, uint32_t k, bool bytes) {
     uint64_t v[2]; value(v, k);
-    if (!broken) vm_raw_st16(ea, v);
-    else if (broken == 1) memcpy(vm_base + ea, v, 16);                       // no page check
-    else if (broken == 3) {                                                  // the high half goes before it
-        memcpy(vm_base + ea + 8, v + 1, 8); VM_RAW_ST(uint64_t, ea, v[0]);
-    }
+    if (!bytes) vm_raw_st16(ea, v);
     else for (int i = 0; i < 16; ++i) __atomic_store_n(vm_base + ea + i, ((const uint8_t*)v)[i], __ATOMIC_RELAXED);
 }
 // The runtime's push lock is an unfair spinlock: back-to-back holders starve the guest.
@@ -257,7 +253,7 @@ static void flip_flags(std::atomic<bool>* stop) {
         __atomic_fetch_and(&ps3_gpu_dirty_pages[TARGET >> 12], (unsigned char)~PS3_GPU_DIRTY_PAGE, __ATOMIC_RELEASE);
         ps3_gpu_push_track(TARGET + HALF, HALF, 0); gap(); }
 }
-static uint64_t copy_race(unsigned rounds, int broken) {
+static uint64_t copy_race(unsigned rounds) {
     uint64_t lost = 0;
     // GPU bytes satisfy the same hi == ~lo rule as the guest's.
     std::vector<uint32_t> gpu(HALF / 4);
@@ -269,7 +265,7 @@ static uint64_t copy_race(unsigned rounds, int broken) {
     std::thread neighbour(flip_flags, &stop);
     std::thread guest([&] { for (unsigned r = 1; r <= rounds; ++r) {
         while (open.load(std::memory_order_acquire) != r) {}
-        for (uint32_t ea = 0; ea < HALF; ea += 16) put(TARGET + ea, r * 256 + ea / 16, broken);
+        for (uint32_t ea = 0; ea < HALF; ea += 16) put(TARGET + ea, r * 256 + ea / 16, false);
         stored.store(r, std::memory_order_release); } });
     for (unsigned r = 1; r <= rounds; ++r) {
         CHECK(ps3_gpu_push_track(TARGET, HALF, 1), "registration");
@@ -288,7 +284,7 @@ static uint64_t copy_race(unsigned rounds, int broken) {
     CHECK(!push_lock, "push lock left held");
     return lost;
 }
-static uint64_t tear_race(unsigned rounds, int broken, uint64_t* loads) {
+static uint64_t tear_race(unsigned rounds, bool bytes, uint64_t* loads) {
     uint64_t torn = 0;
     ps3_gpu_dirty_pages[TARGET >> 12] = 0;
     for (uint32_t ea = 0; ea < HALF; ea += 16) value((uint64_t*)(vm_base + TARGET + ea), 0);
@@ -298,7 +294,7 @@ static uint64_t tear_race(unsigned rounds, int broken, uint64_t* loads) {
         uint64_t v[2]; vm_raw_ld16(v, TARGET + ea); ++*loads;
         for (uint64_t h : v) torn += (uint32_t)(h >> 32) != (uint32_t)~h; } });
     for (unsigned r = 1; r <= rounds; ++r)
-        for (uint32_t ea = 0; ea < HALF; ea += 16) put(TARGET + ea, r * 256 + ea / 16, broken);
+        for (uint32_t ea = 0; ea < HALF; ea += 16) put(TARGET + ea, r * 256 + ea / 16, bytes);
     stop = true; reader.join(); neighbour.join();
     CHECK(!push_lock, "push lock left held");
     return torn;
@@ -306,16 +302,15 @@ static uint64_t tear_race(unsigned rounds, int broken, uint64_t* loads) {
 static void concurrency() {
     const unsigned rounds = 50000;
     uint64_t loads = 0, ignored = 0;
-    const uint64_t lost = copy_race(rounds, 0), torn = tear_race(rounds, 0, &loads);
+    const uint64_t lost = copy_race(rounds), torn = tear_race(rounds, false, &loads);
     CHECK(!lost && !torn && loads, "%llu lost stores, %llu torn doublewords", (unsigned long long)lost, (unsigned long long)torn);
     printf("PASS concurrency: %u stores under copies, 0 lost; %u stores against %llu loads, 0 torn\n",
            rounds * (HALF / 16), rounds * (HALF / 16), (unsigned long long)loads);
-    // The tests must see each failure when it is really there.
-    const uint64_t unchecked = copy_race(200, 1), half = copy_race(2000, 3), bytes = tear_race(2000, 2, &ignored);
-    CHECK(unchecked && half && bytes, "controls not detected: lost %llu, high half %llu, torn %llu",
-          (unsigned long long)unchecked, (unsigned long long)half, (unsigned long long)bytes);
-    printf("PASS controls: unchecked store loses %llu, early high half loses %llu, byte store tears %llu\n",
-           (unsigned long long)unchecked, (unsigned long long)half, (unsigned long long)bytes);
+    // The tear test must see a tear when there is one. Byte stores are atomic, so this control is defined;
+    // the lost-store controls need a plain memcpy to race the tracker's, so they run in order, under TRACE.
+    const uint64_t bytes = tear_race(2000, true, &ignored);
+    CHECK(bytes, "byte-store control not detected");
+    printf("PASS control: byte store tears %llu\n", (unsigned long long)bytes);
 }
 
 #ifdef TRACE
@@ -497,6 +492,24 @@ static bool counterexample(const char* name, const Access& a, unsigned state, co
     if (ok) printf("PASS %s\n", name);
     return ok;
 }
+// The lost-store controls of the concurrency test, in order instead of by thread schedule: the render
+// thread registers and copies at the one point where a store without the page check loses to it.
+static bool stored_whole(int how) {   // 0: checked store, 1: no page check, 2: high half before the checked low half
+    reset();
+    if (how == 2) memcpy(vm_base + LINE + 8, guest_bytes + 8, 8);
+    CHECK(ps3_gpu_push_track(LINE, 64, 1), "registration");
+    if (how == 0) vm_raw_st16(LINE, guest_bytes);
+    if (how == 1) memcpy(vm_base + LINE, guest_bytes, 16);
+    render_copy(LINE);
+    if (how == 2) VM_RAW_ST(uint64_t, LINE, guest_value<uint64_t>());
+    return !memcmp(vm_base + LINE, guest_bytes, 16);
+}
+static bool controls() {
+    memcpy(guest_bytes, "\x12\x34\x56\x78\x9A\xBC\xDE\xF1\x21\x43\x65\x87\xA9\xCB\xED\x1F", 16);
+    const bool ok = stored_whole(0) && !stored_whole(1) && !stored_whole(2);
+    printf("%s controls: a checked store survives the copy; a store without the page check, or with the high half first, loses to it\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
 static bool observations() {
     memcpy(guest_bytes, "\x12\x34\x56\x78\x9A\xBC\xDE\xF1\x21\x43\x65\x87\xA9\xCB\xED\x1F", 16);
     ps3_gpu_sync_set_handler(handler);
@@ -519,7 +532,7 @@ int main(int argc, char** argv) {
     CHECK(vm_base != MAP_FAILED, "mmap");
     const std::string only = argc > 1 ? argv[1] : "";
 #ifdef TRACE
-    return !observations();
+    { const bool ok = controls(); return !(observations() && ok); }
 #else
     if (only.empty() || only == "surface") partial_surface();
     if (only.empty() || only == "equivalence") equivalence();
