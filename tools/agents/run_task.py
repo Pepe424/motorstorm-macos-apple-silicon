@@ -721,19 +721,28 @@ class _ProcessTree:
         # Stop everything before killing anything: a running process can start another one, and
         # a child whose parent died first is no longer found through that parent (#328).
         stopped: set[int] = set()
-        for attempt in range(6):
+        for _ in range(6):
             live = self.sample()
-            if live is not None and not live:
-                return
-            # Without an answer from ps, only a process that we stopped still surely has its pid.
-            pids = stopped if live is None else live.keys()
-            sig = signal.SIGKILL if attempt >= 3 or pids <= stopped else signal.SIGSTOP
-            for pid in pids:
+            # A stopped process cannot leave, so a listing without it is incomplete (#335, #336).
+            if live is None or not stopped <= live.keys():
+                time.sleep(0.5)
+                continue
+            new = live.keys() - stopped
+            if not new:
+                break
+            for pid in new:
+                # Record only a delivered stop: then the pid cannot be reused before the kill (#334).
                 with contextlib.suppress(OSError):
-                    os.kill(pid, sig)
-            stopped = set() if sig == signal.SIGKILL else stopped | pids
-            if sig == signal.SIGKILL:
-                time.sleep(0.05 if live else 0.5)
+                    os.kill(pid, signal.SIGSTOP)
+                    stopped.add(pid)
+        for pid in stopped:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        # Give them time to exit, because the caller releases the hardware lock next.
+        for _ in range(5 if stopped else 0):
+            if not self.sample():
+                return
+            time.sleep(0.2)
 
 
 def _execute_cli(

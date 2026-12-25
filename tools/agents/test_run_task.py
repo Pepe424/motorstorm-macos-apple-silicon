@@ -565,6 +565,31 @@ class TestExecuteCliHang(unittest.TestCase):
         self.assertEqual(rc, 124)
         self.assertFalse(self._alive(int(out)))
 
+    def test_cleanup_kills_exactly_what_it_stopped_when_ps_is_unreliable(self):
+        one, both = {1: 0.0}, {1: 0.0, 2: 0.0}
+        cases = {  # listings, pids already gone, pids killed
+            "gone before the stop (#334)": ([both, None], {2}, {1}),
+            "child found after a failed listing (#335)": ([one, None, both, both, {}], set(), {1, 2}),
+            "listing without stopped processes (#336)": ([both, {}], set(), {1, 2}),
+            "nothing left": ([{}], set(), set()),
+        }
+        for name, (listings, gone, killed) in cases.items():
+            sent = []
+
+            def kill(pid, sig):
+                if pid in gone and sig == run_task.signal.SIGSTOP:  # later the pid may be reused
+                    raise ProcessLookupError
+                sent.append((sig, pid))
+
+            answers = iter(listings)
+            with self.subTest(name), mock.patch.object(run_task.time, "sleep"), mock.patch.object(
+                run_task._ProcessTree, "sample", side_effect=lambda: next(answers, listings[-1])
+            ), mock.patch.object(run_task.os, "kill", kill):
+                run_task._ProcessTree(1).kill()
+                stops = [(run_task.signal.SIGSTOP, pid) for pid in sorted(killed)]
+                kills = [(run_task.signal.SIGKILL, pid) for pid in sorted(killed)]
+                self.assertEqual(sent, stops + kills)
+
     def test_reused_pid_is_not_killed(self):
         other = subprocess.Popen(["sleep", "30"])
         try:
