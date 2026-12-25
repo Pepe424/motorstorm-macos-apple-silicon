@@ -35,6 +35,7 @@ run test_sysutil_username python3 ./test_sysutil_username.py
 for t in test_gcm_spu_put_kick test_spu_context_registries test_spu_interpreter_handoff test_ppu_entry_arguments test_trophy_registration test_lwmutex_semantics test_font_hle_nids; do
     run "$t" python3 "../vendor/ps3recomp/tools/$t.py"
 done
+run test_spu_inventory_ownership python3 ../vendor/ps3recomp/tools/test_spu_program_pipeline.py Pipeline.test_refuses_non_object_inventory
 for t in test_gcm_ea2io_range test_gcm_flip_status test_gcm_vblank_queue test_gcm_get_on_release \
     test_gcm_legacy_state_filter test_gcm_nop_runs test_gcm_park_reuse test_gcm_resync_labels \
     test_gcm_walker_prof test_gcm_io_alloc test_gcm_io_mappings test_gcm_flip_stream \
