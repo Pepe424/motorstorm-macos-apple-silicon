@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import os
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
@@ -416,6 +418,53 @@ class TestCLICommandsAndParsing(unittest.TestCase):
 
         c_agy = run_task.compact_cmd("agy", "conv-1")
         self.assertEqual(c_agy, ["agy", "--output-format", "json", "--conversation", "conv-1", "-p=/compact"])
+
+
+class TestExecuteCliHang(unittest.TestCase):
+    """Regression tests for #292: a run that never starts must not block forever."""
+
+    def _run(self, code, **kwargs):
+        return run_task._execute_cli([sys.executable, "-c", code], Path.cwd(), **kwargs)
+
+    def test_agent_stdin_is_closed_when_launcher_stdin_stays_open(self):
+        read_end, write_end = os.pipe()
+        saved = os.dup(0)
+        try:
+            os.dup2(read_end, 0)
+            rc, out, _, _ = self._run("import sys; sys.stdin.read(); print('started')", timeout=20)
+        finally:
+            os.dup2(saved, 0)
+            for fd in (saved, read_end, write_end):
+                os.close(fd)
+        self.assertEqual((rc, out), (0, "started\n"))
+
+    def test_idle_agent_and_its_children_are_killed(self):
+        code = (
+            "import subprocess, time; p = subprocess.Popen(['sleep', '60']);"
+            "print(p.pid, flush=True); time.sleep(60)"
+        )
+        rc, out, err, wall = self._run(code, stall_timeout=2)
+        self.assertEqual(rc, 125)
+        self.assertIn("STALLED", err)
+        self.assertLess(wall, 20)
+        time.sleep(0.2)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(out), 0)
+
+    def test_busy_child_keeps_a_quiet_agent_alive(self):
+        burn = "import time; e = time.time() + 8\nwhile time.time() < e: pass"
+        code = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {burn!r}]); print('done')"
+        rc, out, _, _ = self._run(code, stall_timeout=4)
+        self.assertEqual((rc, out), (0, "done\n"))
+
+    def test_finished_agent_keeps_its_result_when_a_leftover_holds_the_output(self):
+        code = "import subprocess; subprocess.Popen(['sleep', '15'], start_new_session=True); print('ok')"
+        rc, out, _, _ = self._run(code, stall_timeout=2)
+        self.assertEqual((rc, out), (0, "ok\n"))
+
+    def test_cpu_time_formats(self):
+        self.assertEqual(run_task._cpu_seconds("1:02.50"), 62.5)
+        self.assertEqual(run_task._cpu_seconds("1-02:03:04"), 93784)
 
 
 class TestRunnerMain(unittest.TestCase):
@@ -943,7 +992,8 @@ class TestRunnerMain(unittest.TestCase):
     def test_signal_exit_normalized_and_timeout_exits_124(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, tasks_dir, workflow, log, lock_file, bin_dir, _ = self._setup_env(tmp)
-            with mock.patch("run_task.subprocess.run", return_value=subprocess.CompletedProcess(["claude"], -9, stdout="", stderr="")):
+            with mock.patch.object(run_task, "_headless_lldb_guard", side_effect=lambda: contextlib.nullcontext(dict(os.environ))), \
+                    mock.patch.object(run_task, "build_cmd", return_value=["/bin/sh", "-c", "kill -9 $$"]):
                 rc, _, _ = self._run_main(
                     [
                         "--task", "t-001",

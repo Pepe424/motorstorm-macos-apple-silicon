@@ -40,6 +40,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -642,30 +643,113 @@ def _headless_lldb_guard(base_env: dict[str, str] | None = None) -> Iterator[dic
         yield env
 
 
+STALL_TIMEOUT_S = 900.0
+STALL_MIN_CPU_S = 0.5
+
+
+def _cpu_seconds(value: str) -> float:
+    days, _, clock = value.rpartition("-")
+    total = 0.0
+    for part in clock.split(":"):
+        total = total * 60 + float(part)
+    return total + 86400 * int(days or 0)
+
+
+def _process_tree(root: int) -> dict[int, float] | None:
+    """CPU seconds by pid for root and its descendants; None if ps gave no answer."""
+    try:
+        out = subprocess.check_output(
+            ["ps", "-axo", "pid=,ppid=,time="], text=True, stdin=subprocess.DEVNULL, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    cpu: dict[int, float] = {}
+    children: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        pid, ppid, used = line.split()
+        cpu[int(pid)] = _cpu_seconds(used)
+        children.setdefault(int(ppid), []).append(int(pid))
+    tree: dict[int, float] = {}
+    todo = [root]
+    while todo:
+        pid = todo.pop()
+        if pid in cpu and pid not in tree:
+            tree[pid] = cpu[pid]
+            todo.extend(children.get(pid, []))
+    return tree
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    for pid in _process_tree(proc.pid) or {}:
+        if pid != proc.pid:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+    proc.kill()
+
+
 def _execute_cli(
     cmd: list[str],
     cwd: Path,
     timeout: float | None = None,
+    stall_timeout: float = STALL_TIMEOUT_S,
 ) -> tuple[int, str, str, float]:
+    """Run the agent. Exit 124 = --max-wall reached, 125 = stalled and killed."""
     t0 = time.monotonic()
     try:
         with _headless_lldb_guard() as exec_env:
-            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, env=exec_env)
-        return (
-            _normalize_exit(proc.returncode),
-            _decode_stream(proc.stdout),
-            _decode_stream(proc.stderr),
-            time.monotonic() - t0,
-        )
-    except subprocess.TimeoutExpired as exc:
-        return (
-            124,
-            _decode_stream(exc.stdout),
-            _decode_stream(exc.stderr) or f"Command timed out after {timeout}s\n",
-            time.monotonic() - t0,
-        )
+            # stdin must be closed: `codex exec` waits for its end before the first turn (#292).
+            proc = subprocess.Popen(
+                cmd, cwd=str(cwd), env=exec_env, text=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            try:
+                return _watch_cli(proc, t0, timeout, stall_timeout)
+            except BaseException:
+                _kill_tree(proc)
+                raise
     except OSError as exc:
         return (127, "", f"{exc}\n", time.monotonic() - t0)
+
+
+def _watch_cli(
+    proc: subprocess.Popen, t0: float, timeout: float | None, stall_timeout: float
+) -> tuple[int, str, str, float]:
+    seen = _process_tree(proc.pid)
+    active_at = t0
+    while True:
+        wait = min(30.0, stall_timeout / 4) if stall_timeout > 0 else 30.0
+        if timeout is not None:
+            wait = min(wait, max(0.0, t0 + timeout - time.monotonic()))
+        try:
+            out, err = proc.communicate(timeout=wait)
+            return (_normalize_exit(proc.returncode), out, err, time.monotonic() - t0)
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.monotonic()
+        tree = _process_tree(proc.pid)
+        # Without a ps answer there is no evidence of a stall, so count it as activity.
+        if (
+            tree is None
+            or seen is None
+            or tree.keys() != seen.keys()
+            or sum(tree.values()) - sum(seen.values()) >= STALL_MIN_CPU_S
+        ):
+            seen, active_at = tree, now
+        if timeout is not None and now - t0 >= timeout:
+            rc, message = 124, f"Command timed out after {timeout}s\n"
+        elif stall_timeout > 0 and now - active_at >= stall_timeout:
+            rc, message = 125, f"STALLED: no CPU use or process change for {stall_timeout:g}s; killed\n"
+        else:
+            continue
+        if proc.poll() is not None:
+            # The agent itself finished; only a leftover process still holds its output open.
+            rc, message = _normalize_exit(proc.returncode), ""
+        _kill_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired as exc:
+            out, err = _decode_stream(exc.stdout), _decode_stream(exc.stderr)
+        return (rc, out, err + message, time.monotonic() - t0)
 
 
 def _record_cli_run(
@@ -729,6 +813,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--needs-lock", action="store_true", help="Acquire global agent lock")
     parser.add_argument("--lock-timeout", type=float, default=3600.0, help="Lock wait timeout in s")
     parser.add_argument("--max-wall", type=float, default=None, help="CLI timeout in seconds")
+    parser.add_argument(
+        "--stall-timeout", type=float, default=STALL_TIMEOUT_S,
+        help="Kill the agent (exit 125) after this many seconds without activity; 0 disables",
+    )
     parser.add_argument("--workflow", help="Path to WORKFLOW.md")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--mark", help="Mark an existing run_id with an outcome")
@@ -877,7 +965,7 @@ def main(argv: list[str] | None = None) -> int:
                     actual_resume_id = None
                     effective_mode = "reuse-fallback"
                 else:
-                    c_rc, c_out, c_err, c_wall = _execute_cli(comp, worktree, timeout=args.max_wall)
+                    c_rc, c_out, c_err, c_wall = _execute_cli(comp, worktree, timeout=args.max_wall, stall_timeout=args.stall_timeout)
                     c_rec, c_limit = _record_cli_run(
                         log_path=log_path,
                         task_dir=task_dir,
@@ -924,7 +1012,7 @@ def main(argv: list[str] | None = None) -> int:
                 add_dirs=[str(d) for d in add_dirs],
                 allow_tools=args.allow_tools,
             )
-            rc, stdout, stderr, wall_s = _execute_cli(cmd, worktree, timeout=args.max_wall)
+            rc, stdout, stderr, wall_s = _execute_cli(cmd, worktree, timeout=args.max_wall, stall_timeout=args.stall_timeout)
     except TimeoutError:
         return 75
 

@@ -48,6 +48,8 @@ Every orchestrator turn re-sends its whole conversation, so its cost grows with 
 
 Never pass `--max-wall` unless the user explicitly asks for it.
 
+The runner closes the agent's stdin and kills a run that shows no CPU use and no process change for 15 minutes (`--stall-timeout`, exit 125). Exit 125 is a failed run: find the cause, then relaunch. After every launch, confirm once within two minutes that the agent has a network connection or a growing session log.
+
 ## Running a task
 
 Task files, result notes, logs, and the global lock live outside the repository under `~/Developer/motorstorm-work/`:
