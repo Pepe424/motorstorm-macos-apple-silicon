@@ -280,6 +280,7 @@ endif()
 # gameplay measurement. Keep its clocks and atomics out of default iOS builds.
 option(MOTORSTORM_RSX_PHASE_ACCOUNT "Detailed iOS per-draw phase diagnostics" OFF)
 option(MOTORSTORM_IOS_DIAGNOSTICS "Offline iOS performance recording and FPS tracking" OFF)
+option(MOTORSTORM_PASSIVE_METRICS "Opt-in macOS PW_* wait counters, reported with PS3_WAIT_LOG=1 (#187)" OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND MOTORSTORM_RSX_PHASE_ACCOUNT)
     set_property(SOURCE "${PS3RECOMP_DIR}/libs/video/rsx_draw_engine.c"
         TARGET_DIRECTORY ps3recomp_runtime
@@ -601,6 +602,7 @@ add_library(${PROJECT_NAME} STATIC
     job_wait.cpp
     keyboard_context.cpp
     stubs.cpp
+    wait_report.cpp
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
     ${RECOMP_SOURCES}
@@ -860,9 +862,14 @@ endif()
 # The app and runtime must agree: a normal iOS app has no offline recorder and
 # no passive metric/thread/wait counters. The immutable macOS snapshot is separate.
 if(APPLE)
+    if(MOTORSTORM_IOS_DIAGNOSTICS OR MOTORSTORM_PASSIVE_METRICS)
+        set(_passive_metrics 1)
+    else()
+        set(_passive_metrics 0)
+    endif()
     foreach(metric_target IN ITEMS ${PROJECT_NAME} ps3recomp_runtime)
         target_compile_definitions(${metric_target} PRIVATE
-            PS3_PASSIVE_METRICS=$<BOOL:${MOTORSTORM_IOS_DIAGNOSTICS}>)
+            PS3_PASSIVE_METRICS=${_passive_metrics})
     endforeach()
 endif()
 

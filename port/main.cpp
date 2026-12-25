@@ -880,8 +880,15 @@ static DWORD WINAPI run_guest(LPVOID)
     return 0;
 }
 
+#if PS3_PASSIVE_METRICS && !TARGET_OS_IPHONE
+extern "C" void motorstorm_wait_report_start(void);
+#endif
+
 extern "C" int motorstorm_main(int argc, char** argv)
 {
+#if PS3_PASSIVE_METRICS && !TARGET_OS_IPHONE
+    motorstorm_wait_report_start();
+#endif
 #if TARGET_OS_IPHONE
     ps3_metrics_thread_role(PC_MAIN);
 #endif
