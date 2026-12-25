@@ -37,9 +37,11 @@ import argparse
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -642,30 +644,196 @@ def _headless_lldb_guard(base_env: dict[str, str] | None = None) -> Iterator[dic
         yield env
 
 
+STALL_TIMEOUT_S = 900.0
+# The hung runs in #292 used under 0.04 s per 15 minutes; working agents use seconds per minute.
+STALL_MIN_CPU_S = 0.1
+SAMPLE_S = 10.0
+RUN_MARK = "RUN_TASK_MARK"
+
+
+def _seconds_arg(value: str) -> float:
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("must be a finite number of seconds, 0 or more")
+    return seconds
+
+
+def _cpu_seconds(value: str) -> float:
+    days, _, clock = value.rpartition("-")
+    total = 0.0
+    for part in clock.split(":"):
+        total = total * 60 + float(part)
+    return total + 86400 * int(days or 0)
+
+
+class _ProcessTree:
+    """The agent and its descendants, including ones that detached.
+
+    A detached process is found if it was seen under its parent, or by the run's mark in its
+    environment. macOS hides the environment of its own binaries (/bin/sleep), so one of those
+    that detaches between two samples is missed.
+    """
+
+    def __init__(self, root: int, mark: str = "") -> None:
+        self.root = root
+        self.mark = mark
+        self.started: dict[int, str] = {}  # pid -> start time, so a reused pid is not ours
+
+    def sample(self) -> dict[int, float] | None:
+        """CPU seconds by live pid, or None if ps gave no answer."""
+        try:
+            out = subprocess.check_output(
+                ["ps", "-Eww", "-axo", "pid=,ppid=,time=,stat=,lstart=,command="],
+                encoding="utf-8", errors="replace", timeout=5, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, "LC_ALL": "C"},
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        rows: dict[int, tuple[float, str]] = {}
+        children: dict[int, list[int]] = {}
+        marked: list[int] = []
+        for line in out.split("\n"):
+            try:
+                pid, ppid, used, stat, *start, command = line.split(None, 9)
+                row = (_cpu_seconds(used), " ".join(start))
+                pid, ppid = int(pid), int(ppid)
+            except ValueError:
+                continue
+            if stat.startswith("Z"):
+                continue
+            rows[pid] = row
+            children.setdefault(ppid, []).append(pid)
+            if self.mark and f"{RUN_MARK}={self.mark}" in command:
+                marked.append(pid)
+        if not rows:
+            return None
+        if not self.started and self.root in rows:
+            self.started[self.root] = rows[self.root][1]
+        live: dict[int, float] = {}
+        todo = marked + [pid for pid, start in self.started.items() if pid in rows and rows[pid][1] == start]
+        while todo:
+            pid = todo.pop()
+            if pid not in live:
+                live[pid], self.started[pid] = rows[pid]
+                todo.extend(children.get(pid, []))
+        return live
+
+    def kill(self) -> None:
+        # Stop everything before killing anything: a running process can start another one, and
+        # a child whose parent died first is no longer found through that parent (#328).
+        stopped: set[int] = set()
+        quiet = 0
+        for _ in range(8):
+            live = self.sample()
+            # A stopped process cannot leave, so a listing without it is incomplete (#335, #336).
+            if live is None or not stopped <= live.keys():
+                time.sleep(0.5)
+                continue
+            new = live.keys() - stopped
+            # Two listings without a new process, because one can miss a row (#343).
+            quiet = 0 if new else quiet + 1
+            if quiet == 2:
+                break
+            for pid in new:
+                # Record only a delivered stop: then the pid cannot be reused before the kill (#334).
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGSTOP)
+                    stopped.add(pid)
+        for pid in stopped:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        # Give them time to exit, because the caller releases the hardware lock next.
+        for _ in range(5 if stopped else 0):
+            live = self.sample()
+            if live is not None and not live:
+                return
+            time.sleep(0.2)
+
+
 def _execute_cli(
     cmd: list[str],
     cwd: Path,
     timeout: float | None = None,
+    stall_timeout: float = STALL_TIMEOUT_S,
+    kill_leftovers: bool = False,
 ) -> tuple[int, str, str, float]:
+    """Run the agent. Exit 124 = --max-wall reached, 125 = stalled; both kill its process tree.
+
+    kill_leftovers also ends children that outlive a finished agent, so that none
+    still uses the hardware after the lock is released.
+    """
     t0 = time.monotonic()
-    try:
-        with _headless_lldb_guard() as exec_env:
-            proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, env=exec_env)
-        return (
-            _normalize_exit(proc.returncode),
-            _decode_stream(proc.stdout),
-            _decode_stream(proc.stderr),
-            time.monotonic() - t0,
-        )
-    except subprocess.TimeoutExpired as exc:
-        return (
-            124,
-            _decode_stream(exc.stdout),
-            _decode_stream(exc.stderr) or f"Command timed out after {timeout}s\n",
-            time.monotonic() - t0,
-        )
-    except OSError as exc:
-        return (127, "", f"{exc}\n", time.monotonic() - t0)
+    # Files, not pipes: a leftover child that holds a pipe open would block the runner.
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            with _headless_lldb_guard() as exec_env:
+                mark = secrets.token_hex(16)
+                exec_env = {**(os.environ if exec_env is None else exec_env), RUN_MARK: mark}
+                # stdin must be closed: `codex exec` waits for its end before the first turn (#292).
+                proc = subprocess.Popen(
+                    cmd, cwd=str(cwd), env=exec_env, stdin=subprocess.DEVNULL, stdout=out, stderr=err
+                )
+                tree = _ProcessTree(proc.pid, mark)
+                finished = False
+                try:
+                    rc, message = _watch_cli(proc, tree, (out, err), t0, timeout, stall_timeout)
+                    finished = rc == proc.returncode
+                finally:
+                    try:
+                        if not finished:
+                            # Stop, not kill: its children must stay attached until they are listed.
+                            proc.send_signal(signal.SIGSTOP)
+                        if not finished or kill_leftovers:
+                            tree.kill()
+                    finally:
+                        if not finished:
+                            proc.kill()
+                    if not finished:
+                        # A process stuck in the kernel can outlive SIGKILL; do not wait for it.
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            proc.wait(timeout=10)
+        except OSError as exc:
+            return (127, "", f"{exc}\n", time.monotonic() - t0)
+        texts = []
+        for stream in (out, err):
+            # pread, because a leftover child shares this file's position and can still write.
+            fd = stream.fileno()
+            texts.append(_decode_stream(os.pread(fd, os.fstat(fd).st_size, 0)))
+    return (_normalize_exit(rc), texts[0], texts[1] + message, time.monotonic() - t0)
+
+
+def _watch_cli(
+    proc: subprocess.Popen,
+    tree: _ProcessTree,
+    streams: tuple[Any, Any],
+    t0: float,
+    timeout: float | None,
+    stall_timeout: float,
+) -> tuple[int, str]:
+    active_at = t0
+    seen: dict[int, float] = {}
+    written = 0
+    while True:
+        live = tree.sample()
+        size = sum(os.fstat(stream.fileno()).st_size for stream in streams)
+        now = time.monotonic()
+        # If ps gives no answer, only new output counts as activity.
+        if size != written or (
+            live is not None
+            and (live.keys() != seen.keys() or sum(live.values()) - sum(seen.values()) >= STALL_MIN_CPU_S)
+        ):
+            active_at, written = now, size
+            seen = seen if live is None else live
+        ends = [now + SAMPLE_S]
+        if stall_timeout > 0:
+            ends.append(active_at + stall_timeout)
+        if timeout is not None:
+            ends.append(t0 + timeout)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            return proc.wait(timeout=max(0.05, min(ends) - now)), ""
+        if timeout is not None and time.monotonic() >= t0 + timeout:
+            return 124, f"Command timed out after {timeout}s\n"
+        if stall_timeout > 0 and now >= active_at + stall_timeout:
+            return 125, f"STALLED: no output, CPU use or process change for {stall_timeout:g}s; killed\n"
 
 
 def _record_cli_run(
@@ -728,7 +896,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-tools", action="append", help="Claude tool permission spec (repeatable)")
     parser.add_argument("--needs-lock", action="store_true", help="Acquire global agent lock")
     parser.add_argument("--lock-timeout", type=float, default=3600.0, help="Lock wait timeout in s")
-    parser.add_argument("--max-wall", type=float, default=None, help="CLI timeout in seconds")
+    parser.add_argument("--max-wall", type=_seconds_arg, default=None, help="CLI timeout in seconds")
+    parser.add_argument(
+        "--stall-timeout", type=_seconds_arg, default=STALL_TIMEOUT_S,
+        help="Kill the agent (exit 125) after this many seconds without activity; 0 disables",
+    )
     parser.add_argument("--workflow", help="Path to WORKFLOW.md")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--mark", help="Mark an existing run_id with an outcome")
@@ -877,7 +1049,7 @@ def main(argv: list[str] | None = None) -> int:
                     actual_resume_id = None
                     effective_mode = "reuse-fallback"
                 else:
-                    c_rc, c_out, c_err, c_wall = _execute_cli(comp, worktree, timeout=args.max_wall)
+                    c_rc, c_out, c_err, c_wall = _execute_cli(comp, worktree, timeout=args.max_wall, stall_timeout=args.stall_timeout, kill_leftovers=args.needs_lock)
                     c_rec, c_limit = _record_cli_run(
                         log_path=log_path,
                         task_dir=task_dir,
@@ -924,7 +1096,7 @@ def main(argv: list[str] | None = None) -> int:
                 add_dirs=[str(d) for d in add_dirs],
                 allow_tools=args.allow_tools,
             )
-            rc, stdout, stderr, wall_s = _execute_cli(cmd, worktree, timeout=args.max_wall)
+            rc, stdout, stderr, wall_s = _execute_cli(cmd, worktree, timeout=args.max_wall, stall_timeout=args.stall_timeout, kill_leftovers=args.needs_lock)
     except TimeoutError:
         return 75
 

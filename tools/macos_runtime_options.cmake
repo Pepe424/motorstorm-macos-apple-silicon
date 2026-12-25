@@ -22,7 +22,7 @@ function(motorstorm_macos_runtime_options)
                 "${PS3RECOMP_DIR}/tools" "${RECOMP_DIR}/ppu_recomp.h"
             RESULT_VARIABLE _recomp_preamble_rc)
         if(NOT _recomp_preamble_rc EQUAL 0)
-            message(FATAL_ERROR "${RECOMP_DIR}/ppu_recomp.h predates ${PS3RECOMP_DIR}/tools/ppu_lifter.py (check exit: ${_recomp_preamble_rc}). Re-lift: sh tools/analyze_game.sh && python3 tools/lift_motorstorm_audio.py")
+            message(FATAL_ERROR "${RECOMP_DIR}/ppu_recomp.h predates ${PS3RECOMP_DIR}/tools/ppu_lifter.py (check exit: ${_recomp_preamble_rc}). Re-lift: PS3RECOMP_DIR=\"${PS3RECOMP_DIR}\" sh tools/analyze_game.sh --macos")
         endif()
     endif()
 endfunction()

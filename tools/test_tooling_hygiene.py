@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise tooling without a game binary, retail lift, or CMake build."""
+"""Exercise tooling without a game binary or retail lift."""
 import os
+import select
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,7 +14,96 @@ import lift_motorstorm_jobs
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_lift_ignore():
+    paths = ['port/spu/file', 'port/spu.previous/file', 'port/spu.stage-test/file',
+             'port/spu.old/file', 'port/spu-backup/file']
+    ignored = subprocess.check_output(
+        ['git', 'check-ignore', '--no-index', '--', *paths], cwd=ROOT, text=True)
+    assert ignored.splitlines() == paths, ignored
+    tracked = subprocess.check_output(
+        ['git', 'ls-files', '-z', '--', 'port/spu*'], cwd=ROOT, text=True).split('\0')
+    tracked = [path for path in tracked if path]
+    result = subprocess.run(['git', 'check-ignore', '--no-index', '--', *tracked],
+                            cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 1 and not result.stdout, result
+    print('PASS #282 ignores 5 lift layouts and no tracked SPU paths')
+
+
+def test_export_cli():
+    with tempfile.TemporaryDirectory(prefix='export-cli-', dir=ROOT) as folder:
+        root = Path(folder)
+        for directory in ('tools', 'patches', 'research', 'vendor/ps3recomp'):
+            (root / directory).mkdir(parents=True)
+        script = root / 'tools/export_runtime_patch.py'
+        shutil.copyfile(ROOT / 'tools' / script.name, script)
+        (root / 'research/ps3recomp-commit.txt').write_text('test base')
+        git_stub = root / 'git'
+        git_stub.write_text('#!/bin/sh\nif [ "$1" = diff ]; then echo test-patch; fi\n')
+        git_stub.chmod(0o755)
+        env = dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}')
+        target = root / 'patches/ps3recomp-local.patch'
+        for argument, status in (('--help', 0), ('--unknown', 2)):
+            target.write_bytes(b'original')
+            original = target.stat()
+            result = subprocess.run([sys.executable, str(script), argument], env=env,
+                                    capture_output=True, text=True, timeout=5)
+            assert target.read_bytes() == b'original', result
+            assert target.stat().st_ino == original.st_ino, result
+            assert not target.with_suffix('.patch.tmp').exists()
+            assert result.returncode == status, result
+            output = result.stdout if status == 0 else result.stderr
+            assert 'usage:' in output, result
+    print('PASS #290 help and unknown arguments leave the patch untouched')
+
+
+def test_lift_lock():
+    with tempfile.TemporaryDirectory(prefix='lift-lock-', dir=ROOT) as folder:
+        root = Path(folder)
+        (root / 'port/spu').mkdir(parents=True)
+        script = """
+import sys
+import time
+from pathlib import Path
+import lift_motorstorm_jobs as lift
+
+lift.ROOT = Path(sys.argv.pop(1))
+lift.read_game = lambda: b'test'
+lift.source_fingerprint = lambda sdk: b'test fingerprint'
+
+def generate(*args):
+    print('generating', flush=True)
+    time.sleep(60)
+
+if sys.argv.pop(1) == 'hold':
+    lift.lift_spu = generate
+else:
+    lift.lift_jobs = lift.lift_spu = lambda *args: None
+
+lift.main()
+"""
+        command = [sys.executable, '-c', script, folder]
+        with subprocess.Popen([*command, 'hold'], cwd=ROOT / 'tools',
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as holder:
+            try:
+                ready, _, _ = select.select([holder.stdout], [], [], 5)
+                assert ready and holder.stdout.readline() == 'generating\n'
+                for mode in ((), ('--jobs-only',)):
+                    result = subprocess.run([*command, 'try', *mode], cwd=ROOT / 'tools',
+                                            capture_output=True, text=True, timeout=5)
+                    assert result.returncode == 1 and 'SPU lift already running' in result.stderr, result
+            finally:
+                holder.kill()
+                holder.wait(timeout=5)
+        result = subprocess.run([*command, 'try', '--jobs-only'], cwd=ROOT / 'tools',
+                                capture_output=True, text=True, timeout=5)
+        assert result.returncode == 0, result
+    print('PASS #277 concurrent lifts fail promptly and SIGKILL releases the lock')
+
+
 def main():
+    test_lift_ignore()
+    test_export_cli()
+    test_lift_lock()
     with tempfile.TemporaryDirectory(prefix='tooling-hygiene-', dir=ROOT) as folder:
         root = Path(folder)
         tools = root / 'tools'
@@ -79,6 +169,77 @@ def main():
 
         assert_stamp_rejected(build(), lift_motorstorm_jobs.STAMP_NAME)
         with patch.object(lift_motorstorm_jobs, 'ROOT', root):
+            cache = root / 'fake-build/CMakeCache.txt'
+            cache.parent.mkdir()
+            stamp.write_bytes(lift_motorstorm_jobs.source_fingerprint(root / 'vendor/ps3recomp'))
+            for extra in ('-DSPU_DIR=/other/lift', '-D SPU_DIR:PATH=/other/lift'):
+                result = build(extra=extra)
+                assert result.returncode == 1 and not result.stdout and 'SPU_DIR' in result.stderr, result
+            for value in ('/other/lift', ''):
+                cache.write_text(f'SPU_DIR:PATH={value}\n')
+                result = build()
+                assert result.returncode == 1 and not result.stdout and 'SPU_DIR' in result.stderr, result
+            assert build(extra='--fresh').returncode == 42
+            cache.write_text(f'SPU_DIR:PATH={spu}\n')
+            assert build().returncode == 42
+            cache.unlink()
+            print('PASS #245 rejects 4 SPU overrides and accepts 2 default configurations')
+
+            checkout_link = root / 'checkout-link'
+            checkout_link.symlink_to(root, target_is_directory=True)
+            (port / 'CMakeLists.txt').write_text(
+                'cmake_minimum_required(VERSION 3.16)\n'
+                'project(MotorStormRecomp NONE)\n'
+                'set(SPU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/spu" CACHE PATH "SPU lift")\n')
+            (tools / 'macos_runtime_options.cmake').write_text('')
+            for attempt in (1, 2):
+                result = run('sh', str(checkout_link / 'tools/build_macos_1080p60.sh'),
+                             PATH=os.environ['PATH'], BUILD_DIR='real-build',
+                             PS3RECOMP_DIR='', EXTRA_CMAKE_ARGS='')
+                assert result.returncode == 0, (attempt, result.stderr)
+            print('PASS #245 configures twice through a checkout symlink with real CMake')
+
+            saved_spu = port / 'spu-backup'
+            previous_spu = port / 'spu.previous'
+            previous_spu.mkdir()
+            (previous_spu / 'keep').touch()
+            inventory = spu / 'inventory.json'
+            stamp.unlink()
+            (spu / 'keep').touch()
+            for layout in ('missing inventory', 'invalid inventory', 'symlink'):
+                if layout == 'invalid inventory':
+                    inventory.write_text('invalid JSON')
+                if layout == 'symlink':
+                    spu.rename(saved_spu)
+                    spu.symlink_to(saved_spu, target_is_directory=True)
+                result = build()
+                assert_stamp_rejected(result, lift_motorstorm_jobs.STAMP_NAME)
+                assert 'move port/spu to an unused path before retrying' in result.stderr, result
+                assert 'If port/spu.previous exists, move it to an unused path before retrying' in result.stderr, result
+                assert (spu / 'keep').is_file()
+                assert (previous_spu / 'keep').is_file()
+            stamp.write_bytes(lift_motorstorm_jobs.source_fingerprint(root / 'vendor/ps3recomp'))
+            result = run('python3', 'tools/lift_motorstorm_jobs.py')
+            assert result.returncode == 1 and 'is a symlink' in result.stderr, result
+            assert spu.is_symlink() and (saved_spu / stamp.name).is_file()
+            spu.unlink()
+            saved_spu.rename(spu)
+            print('PASS #246 gives recovery guidance for 3 layouts and preserves the symlink target and spu.previous')
+
+            executable = root / lift_motorstorm_jobs.EBOOT
+            executable.parent.mkdir(parents=True)
+            valid_stamp = stamp.read_bytes()
+            for mode in ((), ('--jobs-only',)):
+                for data in (None, b'unsupported executable'):
+                    if data is not None:
+                        executable.write_bytes(data)
+                    result = run('python3', 'tools/lift_motorstorm_jobs.py', *mode)
+                    assert result.returncode == 1, result
+                    reason = 'FileNotFoundError' if data is None else 'Unsupported MotorStorm executable'
+                    assert reason in result.stderr and stamp.read_bytes() == valid_stamp, result
+                executable.unlink()
+            print('PASS #247 preserves the stamp for 4 invalid executable and lift mode combinations')
+
             for sdk, extra, expected in (
                 ('', '', root / 'vendor/ps3recomp'),
                 (custom, '', custom),
@@ -94,21 +255,23 @@ def main():
             lifter.write_text('# updated lifter\n')
             assert_stamp_rejected(build(), 'source fingerprint mismatch')
 
-            def finish_lift(sdk, output):
-                assert sdk == custom and output == spu and not stamp.exists()
+            def finish_lift(sdk, output, data, lock_fd):
+                assert sdk == custom and output == spu and data == b'test' and not stamp.exists()
 
-            def run_lift(lift):
+            def run_lift(lift, *mode):
                 with patch.dict(os.environ, PS3RECOMP_DIR=str(custom)), \
-                        patch.object(sys, 'argv', ['lift_motorstorm_jobs.py']), \
-                        patch.object(lift_motorstorm_jobs, 'lift_spu', lift):
+                        patch.object(sys, 'argv', ['lift_motorstorm_jobs.py', *mode]), \
+                        patch.object(lift_motorstorm_jobs, 'read_game', return_value=b'test'), \
+                        patch.object(lift_motorstorm_jobs, 'lift_spu', lift), \
+                        patch.object(lift_motorstorm_jobs, 'lift_jobs', lift):
                     lift_motorstorm_jobs.main()
 
             for error in (subprocess.CalledProcessError(1, ['lifter']), KeyboardInterrupt()):
                 run_lift(finish_lift)
                 assert build(custom).returncode == 42
 
-                def abort_lift(sdk, output):
-                    finish_lift(sdk, output)
+                def abort_lift(sdk, output, data, lock_fd):
+                    finish_lift(sdk, output, data, lock_fd)
                     raise error
 
                 try:
@@ -118,8 +281,16 @@ def main():
                     assert_stamp_rejected(build(custom), lift_motorstorm_jobs.STAMP_NAME)
                 else:
                     raise AssertionError('Lift unexpectedly succeeded')
+            run_lift(finish_lift)
+            run_lift(finish_lift, '--jobs-only')
+            assert not stamp.exists()
+            print('PASS #247 removes the stamp before generation in both lift modes')
         print('PASS #221 SPU stamp rejects missing, stale, failed, and interrupted lifts')
         print('PASS #225 SDK default, environment path, and explicit override')
+
+        for path in ('tools/macos_runtime_options.cmake', 'docs/ARCHITECTURE.md'):
+            assert 'sh tools/analyze_game.sh --macos' in (ROOT / path).read_text(), path
+        print('PASS #249 uses the stamped lift command in both instructions')
 
         source = root / 'registry.c'
         source.write_text(lift_motorstorm_jobs.gate_registration("""#include <stdint.h>
