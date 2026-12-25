@@ -111,7 +111,7 @@ for name, samples in (('read32', 2), ('write32', 3)):   # the store also reads t
     # the exact out-of-line tail call.
     need(code[0] == 'tst\tw1, #0x3' and code[1].startswith('b.ne\t'), name, code[:2])
     i = labels[code[1].split('\t')[1]] + 1   # the misaligned target: plain moves, then the tail call, no other control transfer
-    while lines[i].startswith('.') or lines[i] == '' or not lines[i].endswith(':') and not re.fullmatch(r'ret\w*|br\w*|bl\w*|b|b\.\w+|cb\w+|tb\w+', lines[i].split('\t')[0]): i += 1
+    while not lines[i].endswith(':') and (lines[i].startswith('.') or lines[i] == '' or not re.fullmatch(r'ret\w*|br\w*|bl\w*|b|b\.\w+|cb\w+|tb\w+', lines[i].split('\t')[0])): i += 1
     need(re.fullmatch(rf'b\t_\w*vm_{name}_ua\w*', lines[i]), name, lines[i])
     # C2 flags: two samples of the same page byte, address registers untouched in between.
     flags = [i for i, l in enumerate(code) if l.startswith('ldrb')]
