@@ -93,6 +93,12 @@ def generate_liveness_tests(work):
     DRAIN_TRAMPOLINE(ctx);
     return;
 ''',
+            '0000E120': '''    ctx->fpr[0] = 0.0;
+    ctx->ctr = 7;
+    func_0000E430(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    return;
+''',
         },
         '001': {
             '0000E200': '''    g_trampoline_fn = (void(*)(void*))func_0000E204;
@@ -124,6 +130,10 @@ def generate_liveness_tests(work):
     ctx->fpr[0] = -0.0;
     return;
 ''',
+            '0000E430': '''    ctx->fpr[1] = (float)ctx->fpr[0] + 1.0f;
+    ctx->gpr[11] = ctx->ctr;
+    return;
+''',
             '0000E510': '''    ctx->gpr[8] = 71;
     ps3_hle_call(0xE510u, ctx);
     DRAIN_TRAMPOLINE(ctx);
@@ -141,7 +151,7 @@ def generate_liveness_tests(work):
 ''',
         },
     }
-    table = registry_for('0000E100', '0000E110', '0000E510', '0000E520')
+    table = registry_for('0000E100', '0000E110', '0000E120', '0000E510', '0000E520')
     inputs = {}
     for unit, bodies in units.items():
         path = work / f'ppu_recomp_{unit}.cpp'
@@ -170,12 +180,14 @@ def generate_liveness_tests(work):
     def wrong_mask(*args, **kwargs):
         needs = solve(*args, **kwargs)
         needs[0xE100][0] &= ~p.nv.CBIT['g', 8]
+        needs[0xE120][0] &= ~(p.nv.CBIT['f', 0] | p.nv.CBIT['s', 'ctr'])
         return needs
 
     with patch.object(p.nv, 'solve', wrong_mask):
         p.generate_program(inputs, table, work / 'wrong', verify=True)
     wrong = (work / 'wrong/ppu_recomp_000.cpp').read_text()
     assert 'PPU_NV_POISON_G(8);' in wrong
+    assert 'PPU_NV_POISON_F(0);' in wrong and 'PPU_NV_POISON_S(ctr);' in wrong
     for bad_table in (registry_for('0000E100', '0000E100'), registry_for('0000FFFF')):
         try:
             p.generate_program(inputs, bad_table, work / 'rejected')
@@ -194,7 +206,7 @@ def generate_liveness_tests(work):
     (work / 'liveness.inc').write_text('\n'.join(code))
 
 
-def test_program_lift(work):
+def test_program_lift(work, common):
     from specialize_counting_wait import generate as counting_wait
     from patch_detail_distance import patch as detail_distance
     from patch_fov import patch as fov
@@ -208,7 +220,13 @@ def test_program_lift(work):
         inputs[unit] = work / inputs[unit].name
         inputs[unit].write_text(hook(source))
     out = work / 'all'
-    result = p.generate_program(inputs, table, out, overlays=p.program_overlays(recomp, True, False))
+    overlays = p.program_overlays(recomp, True, False)
+    result = p.generate_program(inputs, table, out, overlays=overlays)
+    verify_out = work / 'all_verify'
+    p.generate_program(inputs, table, verify_out, verify=True, overlays=overlays)
+    for mode, directory in [('live', out), ('verify', verify_out)]:
+        subprocess.run([*common, '-fsyntax-only', str(directory / 'ppu_recomp_075.cpp')], check=True)
+        print(f'PASS whole-program {mode} unit 075 syntax', flush=True)
     assert result['units'] == len(list(out.glob('ppu_recomp_*.cpp'))) == 95, result
     assert result['converted'] >= p.MIN_CONVERTED * (result['converted'] + result['kept']), result
     copy = (out / inputs['091'].name).read_text()
@@ -292,13 +310,16 @@ def main():
             subprocess.run([str(binary)], check=True)
             if name == 'trace':
                 wrong = subprocess.run([str(binary), '--wrong-mask'], capture_output=True, text=True)
-                assert wrong.returncode == 1 and 'poison reached r8 at guest PC 0000E300' in wrong.stderr, wrong
-                print('PASS wrong liveness mask: ' + wrong.stderr.strip(), flush=True)
+                assert wrong.returncode == 1 and wrong.stderr.splitlines() == [
+                    'poison reached r8 at guest PC 0000E300',
+                    'poison reached f0 and ctr at guest PC 0000E430',
+                ], wrong
+                print('PASS wrong liveness mask: ' + '; '.join(wrong.stderr.splitlines()), flush=True)
                 mismatch = subprocess.run([str(binary), '--verify-mismatch'], capture_output=True, text=True)
                 assert mismatch.returncode < 0 and '[ppu-liveness] mismatch at guest PC 0000E520: r8' in mismatch.stderr
                 print('PASS may-dirty diagnostic: ' + mismatch.stderr.strip(), flush=True)
         if not (args.sanitize or args.thinlto):
-            test_program_lift(work)
+            test_program_lift(work, common)
     # The lifter's PPU_MM_SNAP stays the first line, ahead of the locals (#161).
     out = p.rewrite(p.MM_SNAP + SYNTHETIC, '00001000').splitlines()
     assert out[0] == p.MM_SNAP.rstrip('\n') and out.count(out[0]) == 1, out[:3]

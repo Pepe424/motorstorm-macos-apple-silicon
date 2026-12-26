@@ -214,6 +214,10 @@ if(MOTORSTORM_PPU_LOCALS)
         set(PPU_HOOK_CONSUMED_${unit} TRUE)
     endforeach()
 endif()
+if(DEFINED MOTORSTORM_PPU_LOCALS_MODE AND NOT MOTORSTORM_PPU_LOCALS_MODE STREQUAL "conservative"
+   AND NOT PPU_LOCALS_WHOLE_PROGRAM)
+    message(FATAL_ERROR "MOTORSTORM_PPU_LOCALS_MODE requires macOS with MOTORSTORM_PPU_LOCALS and MOTORSTORM_PPU_LOCALS_ALL")
+endif()
 foreach(unit IN LISTS ppu_hook_units)
     if(DEFINED PPU_HOOK_OUT_${unit} AND NOT PPU_HOOK_CONSUMED_${unit})
         list(REMOVE_ITEM RECOMP_SOURCES "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
@@ -338,6 +342,8 @@ if(PPU_LOCALS_WHOLE_PROGRAM)
             "${frame_step_scale_tool}" "${boost_window_tool}" "${menu_probe_tool}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ppu_native_copy.h" "${CMAKE_CURRENT_SOURCE_DIR}/ppu_locals.h"
         VERBATIM)
+else()
+    file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/liveness.json")
 endif()
 
 # ---------------------------------------------------------------------------

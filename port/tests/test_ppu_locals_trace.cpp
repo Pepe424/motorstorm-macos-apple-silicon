@@ -1,9 +1,12 @@
 #include "ppu_recomp.h"
 #include <algorithm>
+#include <bit>
 #include <cassert>
+#include <cmath>
 #include <csetjmp>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -135,8 +138,16 @@ static Result run(void(*fn)(ppu_context*), unsigned trial) {
 }
 static void check_liveness()
 {
+    const double nan = std::bit_cast<double>(0x7FF8DEADDEADDEADULL);
+    assert(ms_ppu_verify_bits(nan, nan) == 0);
+    assert(ms_ppu_verify_bits(0.0, -0.0) != 0);
+    assert(ms_ppu_verify_bits(std::numeric_limits<double>::denorm_min(), 0.0) != 0);
+    puts("PASS verify bits for NaN payload, signed zero and denormal");
+
     for (auto entry : { Entry{0xE100, reference_0000E100, live_0000E100},
                         Entry{0xE100, reference_0000E100, verify_0000E100},
+                        Entry{0xE120, reference_0000E120, live_0000E120},
+                        Entry{0xE120, reference_0000E120, verify_0000E120},
                         Entry{0xE510, reference_0000E510, live_0000E510},
                         Entry{0xE510, reference_0000E510, verify_0000E510} }) {
         Result a = run(entry.reference, 0), b = run(entry.candidate, 0);
@@ -162,6 +173,13 @@ int main(int argc, char** argv) {
         wrong_0000E100(&c);
         assert(c.gpr[10] == (42 ^ 0xDEADDEADDEADDEADULL));
         fprintf(stderr, "poison reached r8 at guest PC 0000E300\n");
+        ppu_context reference{};
+        reference_0000E120(&reference);
+        c = {};
+        wrong_0000E120(&c);
+        assert(reference.fpr[1] == 1.0 && std::isnan(c.fpr[1]));
+        assert(reference.gpr[11] == 7 && c.gpr[11] == (reference.gpr[11] ^ 0xDEADDEADDEADDEADULL));
+        fprintf(stderr, "poison reached f0 and ctr at guest PC 0000E430\n");
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "--verify-mismatch") == 0) {

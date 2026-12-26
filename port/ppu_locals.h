@@ -42,18 +42,16 @@ static inline uint64_t ms_ppu_verify_bits(const T& file, const T& local)
     return diff;
 }
 
-static inline void ms_ppu_poison_fpr(double& file, const double& local)
+static inline void ms_ppu_poison_fpr(double& file)
 {
-    uint64_t bits;
-    std::memcpy(&bits, &local, sizeof bits);
-    bits ^= 0x0000DEADDEADDEADULL;
+    const uint64_t bits = 0x7FF8DEADDEADDEADULL;
     std::memcpy(&file, &bits, sizeof bits);
 }
 
 #define PPU_NV_XF(n) ms_ppu_verify_bits(ctx->fpr[n], f##n)
 #define PPU_NV_XV(n) ms_ppu_verify_bits(ctx->vr[n], v##n)
 #define PPU_NV_POISON_G(n) (ctx->gpr[n] = r##n ^ 0xDEADDEADDEADDEADULL)
-#define PPU_NV_POISON_F(n) ms_ppu_poison_fpr(ctx->fpr[n], f##n)
+#define PPU_NV_POISON_F(n) ms_ppu_poison_fpr(ctx->fpr[n])
 #define PPU_NV_POISON_S(reg) (ctx->reg = reg ^ 0xDEADDEADDEADDEADULL)
 
 #include "ppu_const_globals.h"
