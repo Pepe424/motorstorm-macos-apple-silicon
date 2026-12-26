@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import re
 
-from specialize_job_merge import EDGE, PURE, ROOT, functions, merged_body
+from specialize_job_merge import EDGE, PURE, functions, merged_body
 from spu_lift_compat import old_form
 
 MODULE = 'jobmod_aeb1309d94e0_e1540'
@@ -27,6 +27,27 @@ LINK = re.compile(r'spu_link\(0x([0-9A-F]+)\)')
 # PCs the resolver gives a policy, syscall or restart meaning.
 RESERVED = {0x0, 0x9C0, 0x9D0, 0xA00, 0xA70, 0x3FF00}
 CHANNELS = {'wrch', 'rdch'}
+# Audited coverage. The hash ignores the lifter's mechanical changes (old_form),
+# and those can still alter which edges fuse. Update only after a re-audit.
+AUDITED_EDGES = {tuple(int(pc, 16) for pc in edge.split('>')) for edge in '''
+    41D0>41E8 4210>4218 4218>4220 4330>4360 4360>4390 4390>4398 4398>43B0 4488>4528 4528>4548
+    4578>4580 4580>4598 4654>4660 4660>4678 4ED8>4EF8 4EF8>4F20 4F20>4F50 4F50>4F78 4F80>4F88
+    4FA4>4FB0 4FB8>4FC8 4FC8>4FF0 5000>5008 5008>5030 5030>5048 5048>5070 5070>5080 5080>50A8
+    50A8>50B8 50B8>50E0 50F8>5108 5108>5138 513C>5148 5148>5178 5180>51A0 51A0>51C8 51C8>51F8
+    51F8>5228 5230>5238 524C>5268 5270>5278 5278>52A8 52B8>52C8 52C8>52F8 52F8>5310 5310>5340
+    5340>5350 5350>5380 5380>5390 5390>53C0
+'''.split()}
+AUDITED_REGIONS = [[int(pc, 16) for pc in region.split()] for region in (
+    '4118 41D0 41E8 4210 4218 4220 4308',
+    '4290 4330 4360 4390 4398 43B0',
+    '4418 4434 4448 4488 4528 4548 4570 4578 4580 4598 4630 464C 4650 4654 4660 4678 4690 46C0 '
+    '4740 4758 4780 4798 47C0 47D8 4800 4818 4840 4858 4880 4898 48C0 48F8 4B98 4BE0 4D28 4DA0 '
+    '4DC8 4ED8 4EF8 4F20 4F50 4F78 4F80 4F88 4FA4 4FB0 4FB8 4FC8 4FF0 5000 5008 5030 5048 5070 '
+    '5080 50A8 50B8 50E0 50F8 5108 5138 513C 5148 5178 5180 51A0 51C8 51F8 5228 5230 5238 524C '
+    '5268 5270 5278 52A8 52B8 52C8 52F8 5310 5340 5350 5380 5390 53C0 53D8 53E0 53E8 53F0 53F8 '
+    '5400 5408 5410',
+)]
+AUDITED_DIRECT_EDGES = 92
 
 
 def bi_target(body):
@@ -92,6 +113,13 @@ def generate(source, registry):
         left -= members
         if members & targets.keys():
             groups.append(sorted(members))
+    direct_edges = sum(int(e[1], 16) in members for members in groups
+                       for pc in members for e in EDGE.finditer(bodies[pc][3]))
+    drift = {f'{pc:X}>{t:X}' for pc, t in targets.items() ^ AUDITED_EDGES}
+    if drift or groups != AUDITED_REGIONS or direct_edges != AUDITED_DIRECT_EDGES:
+        raise ValueError(f'{MODULE}: fused coverage changed, re-audit bi fusion before building: '
+                         f'bi edges {sorted(drift)}, regions {list(map(len, groups))}, '
+                         f'{direct_edges} direct edges')
 
     def fuse(pc):
         if pc not in targets:
@@ -120,18 +148,19 @@ def generate(source, registry):
     out = out[:at] + prefix + '\n'.join(regions) + '\n\n' + out[at:]
     return out, {'module': MODULE, 'groups': groups, 'merged_blocks': sum(map(len, groups)),
                  'bi_sites': len(BI.findall(source)), 'bi_fused': len(targets),
-                 'direct_edges': sum(int(e[1], 16) in members for members in groups
-                                     for pc in members for e in EDGE.finditer(bodies[pc][3]))}
+                 'direct_edges': direct_edges}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--input', type=Path, required=True, help='e1540 spu_recomp.c')
+    parser.add_argument('--registry', type=Path, required=True, help='jobmods_register.c')
     parser.add_argument('--generate', type=Path, required=True)
     args = parser.parse_args()
-    source = (ROOT / 'port/spu' / MODULE / 'spu_recomp.c').read_text()
+    source = args.input.read_text()
     if hashlib.sha256(old_form(source).encode()).hexdigest() != SHA256:
         raise SystemExit('e1540 source changed: re-audit bi fusion before building.')
-    output, report = generate(source, (ROOT / 'port/spu/jobmods_register.c').read_text())
+    output, report = generate(source, args.registry.read_text())
     args.generate.write_text(output)
     args.generate.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
     print(f"SPU bi fusion {MODULE}: {report['bi_fused']}/{report['bi_sites']} bi, "

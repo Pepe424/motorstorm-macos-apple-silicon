@@ -22,9 +22,10 @@ ROOT = merge.ROOT
 SPU = ROOT / 'port/spu'
 RUNTIME = ROOT / 'vendor/ps3recomp/runtime/spu'
 SITE = re.compile(r'ctx->int_enable = ([01]); ctx->pc = 0x([0-9A-F]+); if \(ms_bi_hop')
-FALLBACK_MODES = {4: 'saved interrupt', 5: 'policy mode off', 6: 'no resident overlay',
-                  7: 'other module header', 8: 'code span', 9: 'resident task',
-                  10: 'job-start trace', 11: 'flow trace', 12: 'slow hooks'}
+NEVER_FUSED = {5: 'policy mode off', 11: 'flow trace', 12: 'slow hooks'}
+# Replay mode -> image of the other module that owns the target address.
+CONFLICTS = {6: ('resident overlay', 204), 7: ('module header', 205),
+             8: ('code span', 206), 9: ('resident task', 207)}
 FLAGS = ['-O2', '-std=gnu17', '-UNDEBUG', '-fno-strict-aliasing', '-fwrapv', '-ffp-contract=off',
          '-DSPU_LS_NEON', '-DMOTORSTORM_SPU_THREAD_RTZ', '-DMOTORSTORM_SPU_CTX_TRAMPOLINE=1',
          '-include', ROOT / 'port/spu_thread_rtz.h', f'-I{ROOT}/port', f'-I{RUNTIME}',
@@ -37,6 +38,60 @@ def run(*argv, cwd=ROOT, **kw):
     return subprocess.run(list(map(str, argv)), cwd=cwd, check=True, env=ENV, **kw)
 
 
+def check_configured_input(work):
+    """Run the real CMake rule on a configured SPU_DIR that differs from port/spu."""
+    text = (ROOT / 'port/CMakeLists.txt').read_text()
+    rule = re.search(r'^option\(MOTORSTORM_SPU_BI_FUSION.*?^endif\(\)$', text, re.M | re.S)[0]
+    port, lifts, out = work / 'cmake/port', work / 'lifts', work / 'cmake/build'
+    port.mkdir(parents=True)
+    (port.parent / 'tools').symlink_to(ROOT / 'tools')
+    for header in ('spu_bi_fusion.h', 'spu_job_merge.h'):
+        (port / header).symlink_to(ROOT / 'port' / header)
+    module = lifts / bi.MODULE / 'spu_recomp.c'
+    module.parent.mkdir(parents=True)
+    registry = lifts / 'jobmods_register.c'
+    (port / 'CMakeLists.txt').write_text(
+        'cmake_minimum_required(VERSION 3.20)\nproject(bi_rule NONE)\n'
+        f'set(SPU_SOURCES "${{SPU_DIR}}/{bi.MODULE}/spu_recomp.c")\n{rule}\n'
+        'add_custom_target(fuse DEPENDS ${SPU_SOURCES})\n')
+    source = (SPU / bi.MODULE / 'spu_recomp.c').read_text()
+    registration = (SPU / 'jobmods_register.c').read_text()
+    module.write_text(source)
+    registry.write_text(registration)
+    run('cmake', '-G', 'Ninja', '-S', port, '-B', out, f'-DSPU_DIR={lifts}',
+        '-DMOTORSTORM_SPU_BI_FUSION=ON', stdout=subprocess.DEVNULL)
+
+    def fuse():
+        result = subprocess.run(['cmake', '--build', out, '--target', 'fuse'],
+                                env=ENV, capture_output=True, text=True)
+        return result.returncode, result.stdout + result.stderr
+
+    code, log = fuse()
+    assert code == 0 and '49/64 bi' in log, log[-800:]
+    assert 'tools/spu_lift_compat.py' in (out / 'build.ninja').read_text()
+    # An interrupt poll is a mechanical lifter change that the source hash ignores.
+    poll = ('        if (ctx->int_enable && (ctx->event_status & ctx->event_mask)) '
+            '{{ ctx->pc = 0x{0:X}; g_spu_trampoline_fn = {1}; return; }}\n')
+    fused = {pc for pc, _ in bi.AUDITED_EDGES}
+    plain = next(pc for region in bi.AUDITED_REGIONS for pc in region if pc not in fused)
+    drifted = []
+    for pc in (min(fused), plain):
+        m = merge.functions(source)[pc]
+        drifted.append(source[:m.start(3)] + poll.format(pc, m[1]) + source[m.start(3):])
+        assert bi.old_form(drifted[-1]) == bi.old_form(source)
+    cases = [(module, source, source + '/* altered */\n', 'e1540 source changed'),
+             (module, source, drifted[0], 'fused coverage changed'),
+             (module, source, drifted[1], 'fused coverage changed'),
+             (registry, registration, '', 'expected one overlay registration')]
+    for path, good, bad, message in cases:
+        path.write_text(bad)
+        code, log = fuse()
+        assert code and message in log, f'{path.name}: build did not stop with "{message}"\n{log[-800:]}'
+        path.write_text(good)
+    assert fuse()[0] == 0
+    print(f'Configured SPU_DIR: used by the CMake rule; {len(cases)} altered inputs rejected')
+
+
 def check_other_modules(work, base):
     """Merged modules must match the base tools' output; the rest are untouched lifts."""
     old = work / 'base'
@@ -47,7 +102,8 @@ def check_other_modules(work, base):
     (old / 'vendor').symlink_to(ROOT / 'vendor')
     lifts = sorted(SPU.glob('jobmod_*/spu_recomp.c'))
     before = {p: p.read_bytes() for p in lifts}
-    run('python3', ROOT / 'tools/specialize_spu_bi.py', '--generate', work / 'e1540.c')
+    run('python3', ROOT / 'tools/specialize_spu_bi.py', '--input', SPU / bi.MODULE / 'spu_recomp.c',
+        '--registry', SPU / 'jobmods_register.c', '--generate', work / 'e1540.c')
     assert all(p.read_bytes() == data for p, data in before.items())
     for module in merge.HASHES:
         outputs = []
@@ -110,6 +166,7 @@ def compare(work, original, fused, trials):
     rows = [replay(p, trials, 'replay', *entries) for p in (original, fused)]
     assert len(rows[0]) == len(rows[1]) == len(entries) * trials * 14
     hops, taken, commands, resumed = collections.Counter(), set(), 0, 0
+    diverted = collections.defaultdict(set)
     for a, b in zip(*map(lambda r: map(str.split, r), rows)):
         assert a[:-1] == b[:-1], f'state differs:\n{a}\n{b}'
         assert a[-1] == '0'
@@ -119,7 +176,10 @@ def compare(work, original, fused, trials):
         resumed += int(b[-5]) > 0
         if mode == 1 and b[-3] == '2':
             taken.add((int(b[0], 16), int(b[-4], 16)))
-    # Each fused site that enables interrupts, entered with an event pending.
+        if owner := int(b[-6]):
+            assert owner == CONFLICTS[mode][1], f'{CONFLICTS[mode][0]}: wrong owner {owner}'
+            if b[-3] == '2' and b[-1] == '0':  # the first bi went through the resolver
+                diverted[mode].add((int(b[0], 16), int(b[-4], 16)))
     report = bi.generate((SPU / bi.MODULE / 'spu_recomp.c').read_text(),
                          (SPU / 'jobmods_register.c').read_text())[0]
     sites, block = [], None
@@ -128,7 +188,13 @@ def compare(work, original, fused, trials):
             block = int(label[1], 16)
         if site := SITE.search(line):
             sites.append((block, int(site[2], 16), site[1] == '1'))
+    # Each fused site that enables interrupts, entered with an event pending.
     enabling = {(b, t) for b, t, on in sites if on}
+    for mode, (guard, _) in CONFLICTS.items():
+        missing = bi.AUDITED_EDGES - diverted[mode]
+        assert not missing, f'{guard}: no resolver fallback at {sorted((hex(b), hex(t)) for b, t in missing)}'
+    print(f'Conflicting owner reached through the resolver at all {len(bi.AUDITED_EDGES)} fused sites: '
+          + ', '.join(guard for guard, _ in CONFLICTS.values()))
     print(f'Replay: {len(rows[0])} trials over {len(entries)} blocks identical (registers, channels, '
           f'256 KiB local store, {commands} DMA commands, memory)')
     print(f'Fused hops: {sum(hops.values())}; trials with an interrupt: {resumed}; '
@@ -137,10 +203,10 @@ def compare(work, original, fused, trials):
     assert enabling and enabling <= taken, sorted(map(lambda s: tuple(map(hex, s)), enabling - taken))
     assert hops[0] and hops[13]
     print('Fused hops by mode:', dict(sorted(hops.items())))
-    # The resolver restores the overlay or saved state itself, after which
-    # fusing may resume, so only permanent conditions must stay at zero.
-    for mode in (5, 11, 12):
-        assert not hops[mode], FALLBACK_MODES[mode]
+    # The resolver restores saved state itself, after which fusing may resume,
+    # so only permanent conditions must stay at zero.
+    for mode, condition in NEVER_FUSED.items():
+        assert not hops[mode], condition
 
 
 def bench(work, original, fused, entries):
@@ -166,6 +232,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='motorstorm-spu-bi-') as folder:
         work = Path(folder)
+        check_configured_input(work)
         check_other_modules(work, args.base)
         extra = ['-flto=thin'] if args.bench is not None else []
         original = build(work, 'original', SPU / bi.MODULE / 'spu_recomp.c', *extra)

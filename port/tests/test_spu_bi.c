@@ -57,16 +57,18 @@ SIZE_T VirtualQuery(LPCVOID p, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 extern spu_lifted_fn (*g_spu_port_overlay_lookup)(const spu_context*, uint32_t);
 void spu_wrch(spu_context* ctx, uint32_t channel, u128 value);
 extern void spu_begin_image(int image);
+extern void spu_register_function(uint32_t addr, spu_lifted_fn fn);
+extern spu_lifted_fn spu_lookup(uint32_t addr, int image);
 extern void spu_overlay_register_sig(const uint8_t sig[16], int image);
 extern void MODULE_REGISTER(void);
 
 enum { IMAGE = 203, RETURN_PC = 0x3F00, VECTOR = 0x100, ARENA = 0x10000000, ARENA_SIZE = 0x40000 };
-enum { PLAIN, PENDING, PENDING_ENABLED, BAD_VECTOR, IRQ_SAVED, NO_POLICY, NO_OVERLAY, BAD_HEADER,
+enum { PLAIN, PENDING, PENDING_ENABLED, BAD_VECTOR, IRQ_SAVED, NO_POLICY, OTHER_OVERLAY, OTHER_HEADER,
        CODE_SPAN, TASK, TRACE_PC, FLOW_TRACE, SLOW_HOOKS, NO_BASE, MODES };
 
 uint32_t test_hop_limit;
 static uint64_t seed, log_hash;
-static unsigned fused_hops, interrupts, first_steps, first_pc, keep_pending, dma_commands, loops;
+static unsigned owner, fused_hops, interrupts, first_steps, first_pc, keep_pending, dma_commands, loops;
 static jmp_buf stopped;
 static spu_context* current;
 
@@ -150,6 +152,22 @@ static void handler(spu_context* ctx)
     if (!keep_pending) ctx->event_status = 0;
     g_spu_trampoline_fn = spu_indirect_branch;
 }
+/* Other images registered at the e1540 block addresses, one per residency
+ * guard. Reaching one proves the resolver ran and picked the conflicting owner. */
+#define OWNER_IMAGE(mode) (IMAGE + 1 + (mode) - OTHER_OVERLAY)
+static void sentinel(spu_context* ctx, unsigned image_id)
+{
+    owner = image_id;
+    first_pc = (uint32_t)ctx->pc;
+    first_steps = ctx->steps;
+    test_stop(ctx);
+}
+static void overlay_owner(spu_context* ctx) { sentinel(ctx, OWNER_IMAGE(OTHER_OVERLAY)); }
+static void header_owner(spu_context* ctx) { sentinel(ctx, OWNER_IMAGE(OTHER_HEADER)); }
+static void span_owner(spu_context* ctx) { sentinel(ctx, OWNER_IMAGE(CODE_SPAN)); }
+static void task_owner(spu_context* ctx) { sentinel(ctx, OWNER_IMAGE(TASK)); }
+static const spu_lifted_fn owners[] = { overlay_owner, header_owner, span_owner, task_owner };
+
 static spu_lifted_fn overlay(const spu_context* ctx, uint32_t pc)
 { (void)ctx; return pc == VECTOR ? handler : leaf; }
 
@@ -178,7 +196,7 @@ static void setup(spu_context* ctx, uint32_t entry, unsigned mode, unsigned tria
     for (int i = 0; i < 256; ++i) store32(random32() & 0x3FFFC, operand());
     memcpy(ls + 0x4000, image, image_size);
     store32(0, mode == BAD_VECTOR ? 0 : 0x30000000u | (VECTOR >> 2) << 7);      /* bra VECTOR */
-    store32(0x1320, mode == NO_BASE ? 0 : 0x4000);
+    store32(0x1320, mode == NO_BASE || mode == OTHER_OVERLAY ? 0 : 0x4000);
     memcpy(vm_base + ARENA, arena_seed, ARENA_SIZE);
 
     memset(ctx, 0, sizeof *ctx);
@@ -204,28 +222,29 @@ static void setup(spu_context* ctx, uint32_t entry, unsigned mode, unsigned tria
         ctx->irq_resume_pc = 0x4000 + (random32() % 0x1600 & ~3u);
         for (int r = 0; r < 128; ++r) ctx->irq_gpr[r]._u32[0] = operand();
     }
-    if (mode == NO_OVERLAY) ctx->resident_ovl = 0;
-    if (mode == BAD_HEADER) ls[0x4000 + (random32() & 15)] ^= 0x10;
+    /* The policy base is unset here, so the resolver keeps this overlay. */
+    if (mode == OTHER_OVERLAY) ctx->resident_ovl = OWNER_IMAGE(mode);
+    if (mode == OTHER_HEADER) ls[0x4000] ^= 0x10;
     if (mode == CODE_SPAN) {
         ctx->resident_code[random32() & 3] = (__typeof__(ctx->resident_code[0])){
-            .image_id = IMAGE, .lsa = 0x4000, .size = 0x1730 };
+            .image_id = OWNER_IMAGE(mode), .lsa = 0x4000, .size = 0x1730 };
     }
-    if (mode == TASK) ctx->resident_task = IMAGE;
+    if (mode == TASK) ctx->resident_task = OWNER_IMAGE(mode);
     if (mode == TRACE_PC) ctx->gpr[0]._u32[0] = 0x30A8;
     extern void* volatile g_pm_flow_ctx;
     extern int g_spu_hop_fast;
     g_pm_flow_ctx = mode == FLOW_TRACE ? ctx : NULL;
     g_spu_hop_fast = mode != SLOW_HOOKS;
-    fused_hops = interrupts = first_steps = first_pc = dma_commands = loops = 0;
+    owner = fused_hops = interrupts = first_steps = first_pc = dma_commands = loops = 0;
     log_hash = 1;
 }
-static int execute(spu_context* ctx, unsigned hops)
+static int execute(spu_context* ctx, unsigned hops, spu_lifted_fn start)
 {
     current = ctx;
     alarm(10);
     test_hop_limit = hops;
     if (_setjmp(stopped)) return 1;
-    g_spu_trampoline_fn = spu_indirect_branch;
+    g_spu_trampoline_fn = start;
     spu_drain_call(ctx, RETURN_PC);
     return 0;
 }
@@ -262,6 +281,17 @@ int main(int argc, char** argv)
     static spu_context ctx;
     const unsigned trials = (unsigned)atoi(argv[2]);
     const int bench = !strcmp(argv[3], "bench");
+    for (unsigned mode = OTHER_OVERLAY; !bench && mode <= TASK; ++mode) {
+        spu_begin_image(OWNER_IMAGE(mode));
+        for (int a = 4; a < argc; ++a)
+            spu_register_function((uint32_t)strtoul(argv[a], NULL, 16), owners[mode - OTHER_OVERLAY]);
+    }
+    if (!bench) {
+        uint8_t header[16];
+        memcpy(header, image, sizeof header);
+        header[0] ^= 0x10;
+        spu_overlay_register_sig(header, OWNER_IMAGE(OTHER_HEADER));
+    }
     for (int a = 4; a < argc; ++a) {
         const uint32_t entry = (uint32_t)strtoul(argv[a], NULL, 16);
         if (bench) {
@@ -270,7 +300,7 @@ int main(int argc, char** argv)
                 setup(&ctx, entry, PLAIN, t % 64);
                 struct timespec b, e;
                 clock_gettime(CLOCK_THREAD_CPUTIME_ID, &b);
-                ended += !execute(&ctx, 2000);
+                ended += !execute(&ctx, 2000, spu_indirect_branch);
                 clock_gettime(CLOCK_THREAD_CPUTIME_ID, &e);
                 ns += (uint64_t)((e.tv_sec - b.tv_sec) * 1000000000ll + e.tv_nsec - b.tv_nsec);
                 steps += ctx.steps;
@@ -282,19 +312,24 @@ int main(int argc, char** argv)
         for (unsigned mode = 0; mode < MODES; ++mode)
             for (unsigned t = 0; t < trials; ++t) {
                 setup(&ctx, entry, mode, t + a * 1000u);
-                const int stop = execute(&ctx, 1 + random32() % (t & 1 ? 600 : 12));
+                const unsigned hops = 1 + random32() % (t & 1 ? 600 : 12);
+                /* With a conflicting owner the resolver would never enter e1540,
+                 * so start in its block: the first bi is then the conflicting edge. */
+                const int direct = mode >= OTHER_OVERLAY && mode <= TASK;
+                if (direct) ctx.wws_overlay_sig_slot = 1;   /* as a resolved entry leaves it */
+                const int stop = execute(&ctx, hops, direct ? spu_lookup(entry, IMAGE) : spu_indirect_branch);
                 const uint32_t steps = ctx.steps, frame = ctx.irq_frame != NULL,
                                queued = ctx.trampoline_fn != NULL;
                 /* Host addresses and host clocks are not guest state. */
                 ctx.ls = NULL; ctx.irq_frame = NULL; ctx.trampoline_fn = NULL;
                 ctx.mfc_cached_engine = NULL; ctx.ch_wait_cv = ctx.ch_wait_lock = NULL;
-                printf("%X %u %u %d %u %u %u %016llx %016llx %016llx %016llx %u %X %u %u %u\n",
+                printf("%X %u %u %d %u %u %u %016llx %016llx %016llx %016llx %u %u %X %u %u %u\n",
                        entry, mode, t, stop, steps, frame, queued,
                        (unsigned long long)hash(1, &ctx, sizeof ctx),
                        (unsigned long long)hash(1, ls, SPU_LS_SIZE),
                        (unsigned long long)log_hash,
                        (unsigned long long)hash(1, vm_base + ARENA, ARENA_SIZE),
-                       interrupts, first_pc, first_steps, dma_commands, fused_hops);
+                       owner, interrupts, first_pc, first_steps, dma_commands, fused_hops);
             }
     }
     return 0;

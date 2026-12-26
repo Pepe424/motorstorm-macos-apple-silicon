@@ -587,10 +587,12 @@ if(MOTORSTORM_SPU_BI_FUSION)
     add_custom_command(OUTPUT "${BI_FUSION_OUTPUT}"
         BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/jobmod_aeb1309d94e0_e1540_bi.json"
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+            --input "${BI_FUSION_INPUT}" --registry "${SPU_DIR}/jobmods_register.c"
             --generate "${BI_FUSION_OUTPUT}"
         DEPENDS "${BI_FUSION_INPUT}" "${SPU_DIR}/jobmods_register.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_job_merge.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_lift_compat.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/spu_bi_fusion.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/spu_job_merge.h"
         VERBATIM)
