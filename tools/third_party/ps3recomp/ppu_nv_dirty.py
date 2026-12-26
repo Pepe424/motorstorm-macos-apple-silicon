@@ -502,13 +502,31 @@ def _vr_helper(name):
 
 def _vr_writer(name):
     return name in VR_WRITERS or (name is not None and name.startswith(VMX_PREFIX))
+
+
+# MotorStorm's emitted helpers. The VMX C and NEON implementations consume
+# their sources before storing all 16 guest-order bytes, even when aliased.
+STRICT_VR_WRITERS = {
+    "vm_raw_ld16", "ppu_vperm", "ppu_vstu4",
+    "vmx_vaddfp", "vmx_vsubfp", "vmx_vmaddfp", "vmx_vnmsubfp", "vmx_vminfp", "vmx_vmaxfp",
+    "vmx_vrefp", "vmx_vrsqrtefp", "vmx_vcfsx", "vmx_vctsxs", "vmx_vsumsws",
+    "vmx_vcmpeqfp", "vmx_vcmpgefp", "vmx_vcmpgtfp", "vmx_vcmpequw", "vmx_vcmpgtuh", "vmx_vcmpgtuw",
+}
+RE_VR_CALL = re.compile(r"(?:\(void\)\s*|uint32_t _c6\s*=\s*)?(\w+)\(\s*&$")
+RE_VR_ARG_END = re.compile(r"\s*[,)]")
+RE_VR_MEM_ARG = re.compile(r"\s*(?:\((?:const )?uint8_t\*\)\s*)?&$")
+RE_VR_MEM_OFFSET = re.compile(r"\s*\+\s*\(ea & 15\)\s*,")
+RE_VR_LANE_CAST = re.compile(r"\(\(uint(?:8|32|64)_t\*\)&$")
+RE_VR_ALIAS = re.compile(r"(?:const )?uint(?:8|32|64)_t\*\s*(\w+)\s*=\s*\((?:const )?uint(?:8|32|64)_t\*\)&$")
+RE_VR_REFERENCE = re.compile(r"^\s*(?:const\s+)?\w+\s*&{1,2}\s*\w+\s*=")
 RE_CONST_CAST = re.compile(r"\(const [\w ]+\*\)\s*&$")
 RE_MEMBER = re.compile(r"(?:\.\w+|\[[^\]]*\])+")
 
 
 def _enclosing_call(m, a, pos):
-    """(name, argument index) of the call whose argument list holds pos."""
+    """(name, argument index, argument start) for the call holding pos."""
     depth, commas = 0, 0
+    arg_start = None
     i = pos - 1
     while i >= a:
         c = m[i]
@@ -517,21 +535,23 @@ def _enclosing_call(m, a, pos):
         elif c in "([":
             if depth == 0:
                 if c == "[":
-                    return None, -1
+                    return None, -1, pos
                 j = i
                 while j > a and m[j - 1] == " ":
                     j -= 1
                 e = j
                 while j > a and (m[j - 1].isalnum() or m[j - 1] == "_"):
                     j -= 1
-                return (m[j:e] or None), commas
+                return (m[j:e] or None), commas, arg_start if arg_start is not None else i + 1
             depth -= 1
         elif c == "," and depth == 0:
+            if arg_start is None:
+                arg_start = i + 1
             commas += 1
         elif c in ";{}" and depth == 0:
             break
         i -= 1
-    return None, -1
+    return None, -1, pos
 
 
 def _vr_is_def(m, a, b, t):
@@ -548,12 +568,57 @@ def _vr_is_def(m, a, b, t):
         return False                        # by value: an element or the whole register read
     if RE_CONST_CAST.search(before):
         return False
-    name, idx = _enclosing_call(m, a, t.start())
+    name, idx, _ = _enclosing_call(m, a, t.start())
     if name in VR_LOADERS and idx == 0:
         return False
     if _vr_helper(name) and idx >= 1:
         return False
     return True
+
+
+def _strict_vr_access(m, a, b, t, simple):
+    """Return (may write, full overwrite) for one register occurrence."""
+    end = t.end()
+    before = m[a:t.start()].rstrip()
+    if RE_VR_REFERENCE.match(before):
+        raise Bail("unreviewed vector reference")
+    if not before.endswith("&") or before.endswith("&&"):
+        member = RE_MEMBER.match(m, end, b)
+        if member and m[member.end() - 1] != "]":
+            raise Bail("unreviewed vector member use")
+        writes = bool(RE_ASSIGN_AFTER.match(m, member.end() if member else end, b)
+                      or before.endswith(("++", "--")))
+        return writes, simple and not member and not before and bool(RE_PLAIN_ASSIGN.match(m, end, b))
+
+    name, idx, arg_start = _enclosing_call(m, a, t.start())
+    direct_arg = m[arg_start:t.start()].strip() == "&" and RE_VR_ARG_END.match(m, end, b)
+    memory_arg = name in ("memcpy", "memset") and RE_VR_MEM_ARG.fullmatch(m[arg_start:t.start()].rstrip()) and (
+        RE_VR_ARG_END.match(m, end, b) or RE_VR_MEM_OFFSET.match(m, end, b))
+    if (name, idx) == ("vm_raw_st16", 1) and direct_arg or (name, idx) == ("memcpy", 1) and memory_arg:
+        return False, False
+    if name in STRICT_VR_WRITERS and idx > 0 and direct_arg:
+        return False, False
+    if idx == 0 and (memory_arg or (name in STRICT_VR_WRITERS and direct_arg)):
+        # A cast, offset, member, or short copy can preserve old lanes.
+        full = False
+        call = RE_VR_CALL.fullmatch(before)
+        if simple and call and call[1] == name and RE_VR_ARG_END.match(m, end, b):
+            close = _close(m, a + call.end(1), b)
+            full = m[close + 1:b].strip() == ";" and (
+                name in STRICT_VR_WRITERS or m[end:close].rstrip().endswith(", 16"))
+        return True, full
+    if RE_VR_LANE_CAST.search(before) and re.match(r"\)\s*\[", m[end:b]):
+        return True, False
+    alias = RE_VR_ALIAS.fullmatch(before)
+    if alias and m.lstrip().startswith("{") and m.rstrip().endswith("}") and not RE_XFER.search(m):
+        # The lifter's aliases live inside one instruction block. They only
+        # access indexed lanes or serve as the destination of a 16-byte copy.
+        rest = re.sub(r"\bmemcpy\(\s*" + alias[1] + r"\s*,\s*\w+\s*,\s*16\);", "", m[end:])
+        if all(rest[u.end():].startswith("[") and
+               not re.search(r"(?:^|[^\w\])])\s*&\s*$", rest[:u.start()])
+               for u in re.finditer(r"\b" + alias[1] + r"\b", rest)):
+            return not before.startswith("const "), False
+    raise Bail("unreviewed vector address use")
 
 
 def _is_def(m, a, b, t, k):
@@ -589,17 +654,26 @@ def _scan(m, a, b, regs, simple):
         k = regs.key(t)
         if k is None:
             continue
-        d = _is_def(m, a, b, t, k)
+        strict_vector = regs.strict and k[0] == "v"
+        if strict_vector:
+            d, full = _strict_vr_access(m, a, b, t, simple)
+        else:
+            d = _is_def(m, a, b, t, k)
         if d:
             may.add(k)
         if regs.hist is not None:
             _ctx_note(regs.hist, "W" if d else "R", m, t, a, b)
         bit = CBIT.get(k)
-        if bit and k[0] == "v":
+        if bit and strict_vector:
+            if full:
+                must |= bit
+            else:
+                use |= bit
+        elif bit and k[0] == "v":
             # written whole, and not read, as the result of a vector helper
             # or the destination of a memcpy (lvx)
-            name, idx = _enclosing_call(m, a, t.start()) if d else (None, -1)
-            writer = _vr_writer(name) or (regs.strict and name == "vm_raw_ld16")
+            name, idx, _ = _enclosing_call(m, a, t.start()) if d else (None, -1, 0)
+            writer = _vr_writer(name)
             if simple and d and idx == 0 and writer and m[a:t.start()].rstrip().endswith("&"):
                 must |= bit
             else:

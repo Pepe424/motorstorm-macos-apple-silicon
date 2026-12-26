@@ -61,6 +61,14 @@ void ms_raw_store(uint64_t a, const void* src) {
     for(unsigned i=0;i<16;++i) memory[(uint32_t)a+i]=((const uint8_t*)src)[i];
 }
 uint64_t ms_timebase() { uint64_t t=random64(); event('T',t,0); return t; }
+extern "C" {
+uint8_t* vm_base;
+unsigned char ps3_gpu_dirty_pages[1u << 20];
+void ps3_gpu_sync_dispatch(uint32_t, uint32_t) { assert(false); }
+void ps3_gpu_sync_invalidate(uint32_t, uint32_t) { assert(false); }
+void ps3_gpu_push_lock() { assert(false); }
+void ps3_gpu_push_unlock() { assert(false); }
+}
 static void clobber(ppu_context* c) {
     // Deliberately violate the ABI: opaque hooks and restore routines must
     // not have their nonvolatile results overwritten by cached old values.
@@ -97,9 +105,13 @@ static void ms_nonlocal_exit(ppu_context* c)
 }
 static ppu_context* verifier_context;
 static uint32_t flip_cr, flip_xer;
+static int flip_vr = -1;
+static unsigned flip_half;
 static uint64_t ms_verify_timebase()
 {
-    if (flip_cr || flip_xer) {
+    if (flip_vr >= 0) {
+        verifier_context->vr[flip_vr].d[flip_half] ^= 1;
+    } else if (flip_cr || flip_xer) {
         verifier_context->cr ^= flip_cr;
         verifier_context->xer ^= flip_xer;
     } else {
@@ -112,9 +124,9 @@ static uint64_t ms_verify_timebase()
 #undef vm_write32
 #define vm_write32(a, v) ms_write(4, a, v)
 #define DRAIN_TRAMPOLINE(ctx) do { \
-    while (g_trampoline_fn) { \
-        auto* next = g_trampoline_fn; \
-        g_trampoline_fn = nullptr; \
+    while ((ctx)->trampoline_fn) { \
+        auto* next = (ctx)->trampoline_fn; \
+        (ctx)->trampoline_fn = nullptr; \
         next(ctx); \
     } \
 } while (0)
@@ -215,6 +227,69 @@ static void check_flags()
     puts("PASS packed mfcr save, mtcrf/mfocrf, record/SO, carry, varargs and partial CR merges");
 }
 
+static constexpr uint8_t vector_bits[16] = {
+    0x7f, 0xc0, 0x00, 0xa5, 0x80, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+};
+
+static void check_vectors(bool wrong_mask)
+{
+    for (uint32_t nj : {0u, VMX_NJ}) {
+        for (auto enter : {reference_0000E700, live_0000E700, verify_0000E700}) {
+            alignas(16) uint8_t bytes[128]{};
+            vm_base = bytes;
+            ppu_context c{};
+            c.vscr = nj | 1;
+            memcpy(bytes, vector_bits, 16);
+            memcpy(bytes + 64, vector_bits, 16);
+            auto* control = reinterpret_cast<uint8_t*>(&c.vr[1]);
+            for (unsigned i = 0; i < 16; ++i)
+                control[i] = (i + 8) % 16;
+            reinterpret_cast<uint8_t*>(&c.vr[3])[12] = 0x80;
+            (wrong_mask ? wrong_0000E700 : enter)(&c);
+
+            uint8_t permuted[16];
+            for (unsigned i = 0; i < 16; ++i)
+                permuted[i] = vector_bits[(i + 8) % 16];
+            if (wrong_mask) {
+                uint64_t halves[2];
+                memcpy(halves, permuted, 16);
+                for (auto& half : halves)
+                    half ^= 0xDEADDEADDEADDEADULL;
+                assert(memcmp(bytes + 16, halves, 16) == 0);
+                break;
+            }
+            assert(memcmp(bytes + 16, permuted, 16) == 0);
+            permuted[3] = nj ? 0 : 1;
+            assert(memcmp(bytes + 48, permuted, 16) == 0);
+            assert(memcmp(&c.vr[0], permuted, 16) == 0);
+            assert(memcmp(bytes + 80, vector_bits, 16) == 0);
+            assert(memcmp(bytes + 96, vector_bits, 16) == 0);
+            uint8_t partial[16]{};
+            memcpy(partial + 4, vector_bits + 4, 12);
+            assert(memcmp(bytes + 112, partial, 16) == 0);
+            assert(c.vscr == (nj | 1));
+        }
+    }
+
+    ppu_context file{};
+    auto* ctx = &file;
+    auto& v0 = file.vr[1];
+    const uint8_t zero[16]{};
+    for (const auto* bits : {vector_bits, zero}) {
+        memcpy(&v0, bits, 16);
+        memcpy(&file.vr[0], bits, 16);
+        assert(PPU_NV_XV(0) == 0);
+        PPU_NV_POISON_V(0);
+        assert(PPU_NV_XV(0) == 0xDEADDEADDEADDEADULL);
+        for (unsigned half : {0u, 1u}) {
+            file.vr[0] = v0;
+            file.vr[0].d[half] ^= 1;
+            assert(PPU_NV_XV(0) == 1);
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc == 2 && strcmp(argv[1], "--wrong-mask") == 0) {
         ppu_context c{};
@@ -236,7 +311,18 @@ int main(int argc, char** argv) {
             assert(c.gpr[5] == (bit ? 0u : 0xF0000000u) && c.gpr[6] == (bit ^ 1));
         }
         fprintf(stderr, "poison reached CR0 and XER CA in both polarities at guest PC 0000E640\n");
+        check_vectors(true);
+        fprintf(stderr, "poison reached both v0 halves at guest PC 0000E710\n");
         return 1;
+    }
+    if (argc == 4 && strcmp(argv[1], "--verify-vector") == 0) {
+        ppu_context c{};
+        flip_vr = std::atoi(argv[2]);
+        flip_half = std::atoi(argv[3]);
+        memcpy(&c.vr[flip_vr], vector_bits, 16);
+        verifier_context = &c;
+        verify_0000E720(&c);
+        return 0;
     }
     if (argc == 3) {
         ppu_context c{};
@@ -258,6 +344,8 @@ int main(int argc, char** argv) {
     }
     check_liveness();
     check_flags();
+    check_vectors(false);
+    puts("PASS raw vector byte order, permute and VMX aliases, partial writes, VSCR NJ and 128-bit comparison");
     unsigned trials=0;
     for(const auto& e:entries) {
         unsigned before_calls=calls, before_returns=returns;

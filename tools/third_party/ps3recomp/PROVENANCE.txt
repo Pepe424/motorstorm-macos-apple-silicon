@@ -11,5 +11,9 @@ the high FPR bits read by fctiw, classify raw vector load definitions, and
 identify the register on verifier failures. The opt-in mode splits CR fields
 and XER carry for recognized templates, keeps packed mfcr reads conservative,
 merges dirty fields together, and poisons omitted flag writes by inverting
-the intended bits. Frame/memory rewrites and ABI-based nonvolatile reload
-rules remain unused.
+the intended bits. The strict scanner audits full vector destinations and
+source operands of emitted VMX, raw quadword, and permutation helpers.
+Partial writes and instruction-local lane aliases retain the input value
+in liveness. The wrapper allows volatile-vector omissions at proved
+direct calls and poisons both 64-bit halves in verify mode. Frame/memory
+rewrites and ABI-based nonvolatile reload rules remain unused.

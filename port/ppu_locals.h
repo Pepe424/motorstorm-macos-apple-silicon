@@ -48,10 +48,22 @@ static inline void ms_ppu_poison_fpr(double& file)
     std::memcpy(&file, &bits, sizeof bits);
 }
 
+template<class T>
+static inline void ms_ppu_poison_vr(T& file, const T& local)
+{
+    static_assert(sizeof(T) == 16);
+    uint64_t bits[2];
+    std::memcpy(bits, &local, sizeof bits);
+    for (auto& half : bits)
+        half ^= 0xDEADDEADDEADDEADULL;
+    std::memcpy(&file, bits, sizeof bits);
+}
+
 #define PPU_NV_XF(n) ms_ppu_verify_bits(ctx->fpr[n], f##n)
 #define PPU_NV_XV(n) ms_ppu_verify_bits(ctx->vr[n], v##n)
 #define PPU_NV_POISON_G(n) (ctx->gpr[n] = r##n ^ 0xDEADDEADDEADDEADULL)
 #define PPU_NV_POISON_F(n) ms_ppu_poison_fpr(ctx->fpr[n])
+#define PPU_NV_POISON_V(n) ms_ppu_poison_vr(ctx->vr[n], v##n)
 #define PPU_NV_POISON_S(reg) (ctx->reg = reg ^ 0xDEADDEADDEADDEADULL)
 // Invert the intended bits, including when the file already holds stale bits.
 #define PPU_NV_POISON_BITS(file, mask, value) ((file) = ((file) & ~(mask)) | ((value) ^ (mask)))

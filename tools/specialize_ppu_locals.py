@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PPU register locals with conservative or whole-program scalar writeback.
+"""PPU register locals with conservative or whole-program writeback.
 
 The iOS pilot retains originals behind MOTORSTORM_PPU_LOCALS=0. macOS ALL can
 opt in to liveness across proved lifted edges. Every converted register is
@@ -62,14 +62,14 @@ TABLE_ROW = re.compile(r'\{ 0x([0-9A-F]{8})ULL, func_\1, "func_\1" \},')
 TAIL_SLOT = re.compile(r'\bg_trampoline_fn\b')
 PROVED_TAIL = re.compile(r'\bg_trampoline_fn = \(void\(\*\)\(void\*\)\)func_[0-9A-F]{8};')
 NATIVE_COPY = '00D18624'
-SCALAR_MASKS = {
+WRITEBACK_MASKS = {
     'GPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'g'),
     'FPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'f'),
     'CTR': nv.CTR,
     'CR': nv.CRF,
     'XER': nv.XCA,
+    'VR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'v'),
 }
-PINNED = nv.ALLC & ~sum(SCALAR_MASKS.values())
 
 
 def body(source, address):
@@ -296,7 +296,7 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
             raise ValueError('Unaccounted entry addresses: ' + ', '.join(f'{a:08X}' for a in sorted(missing)[:10]))
         needs = nv.solve(summaries, entries | (summaries.keys() if unknown_tail else set()),
                          opaque, {}, strict=True)
-        counts = {kind: Counter(candidate=0, kept=0, dropped=0) for kind in SCALAR_MASKS}
+        counts = {kind: Counter(candidate=0, kept=0, dropped=0) for kind in WRITEBACK_MASKS}
         flag_merges = {kind: Counter(local_removed=0, writeback_removed=0) for kind in ('CR', 'XER')}
         whole_flags = 0
         for summary in summaries.values():
@@ -315,7 +315,9 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
             def emit(match):
                 address = int(match[1], 16)
                 summary = summaries[address]
-                masks = [mask | PINNED for mask in needs[address]]
+                # Only proved direct calls can omit volatile-vector writes.
+                masks = [mask if site[0][0] == 'C' else mask | WRITEBACK_MASKS['VR']
+                         for mask, site in zip(needs[address], summary['sites'], strict=True)]
                 markers = [int(i) for i in nv.RE_MARK.findall(match[2])]
                 expected = [i for i, (_, dirty, _, _) in enumerate(summary['sites'])
                             if dirty & summary['locals']]
@@ -325,7 +327,7 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
                     return match[0]
                 for i in markers:
                     dirty = summary['sites'][i][1] & summary['locals']
-                    for kind, group in SCALAR_MASKS.items():
+                    for kind, group in WRITEBACK_MASKS.items():
                         candidate = dirty & group
                         counts[kind]['candidate'] += candidate.bit_count()
                         counts[kind]['kept'] += (candidate & masks[i]).bit_count()
@@ -356,7 +358,8 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
             'converted': sum(r['converted'] for r in reports.values()),
             'kept': sum(r['kept'] for r in reports.values()),
             'reasons': reasons,
-            'scalar_writebacks': counts,
+            'scalar_writebacks': {kind: group for kind, group in counts.items() if kind != 'VR'},
+            'vector_writebacks': {'VR': counts['VR']},
             'flag_merges': flag_merges,
             'whole_flags': whole_flags,
         }
