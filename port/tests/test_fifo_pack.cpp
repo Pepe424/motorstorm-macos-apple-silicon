@@ -39,6 +39,20 @@ static inline void event(char kind, uint32_t ea, uint64_t value)
 static void sync_read(uint32_t ea, uint32_t size) { event('d', ea, size); }
 
 #ifndef FIFO_BENCH
+static bool pack_push_locked;
+
+static void pack_push_lock()
+{
+    ps3_gpu_push_lock();
+    pack_push_locked = true;
+}
+
+static void pack_push_unlock()
+{
+    ps3_gpu_push_unlock();
+    pack_push_locked = false;
+}
+
 static void record_loop_exit(const ppu_context* ctx)
 {
     for (unsigned reg : {0, 4, 6, 7, 8, 9, 10, 11}) event('g', reg, ctx->gpr[reg]);
@@ -91,7 +105,14 @@ template<class T> static void fixture_store(uint32_t ea, T value)
 
 extern "C" uint32_t (vm_read32)(uint64_t ea) { return fixture_load<uint32_t>(ea); }
 extern "C" uint64_t (vm_read64)(uint64_t ea) { return fixture_load<uint64_t>(ea); }
-extern "C" void (vm_write32)(uint64_t ea, uint32_t data) { fixture_store(ea, data); }
+extern "C" void (vm_write32)(uint64_t ea, uint32_t data)
+{
+#ifndef FIFO_BENCH
+    // Either header store can encounter a late reservation and take a stripe.
+    assert(!pack_push_locked);
+#endif
+    fixture_store(ea, data);
+}
 extern "C" void (vm_write64)(uint64_t ea, uint64_t data) { fixture_store(ea, data); }
 extern "C" void fifo_rsx_guest_write32(uint32_t, uint32_t) { assert(false); }
 
@@ -117,7 +138,13 @@ extern "C" void ps3_indirect_call(ppu_context* ctx)
 #define vm_write64(a, v) (vm_write64)(a, v)
 #endif
 
+#ifndef FIFO_BENCH
+#define ps3_gpu_push_lock pack_push_lock
+#define ps3_gpu_push_unlock pack_push_unlock
+#endif
 #include "ppu_fifo_pack.h"
+#undef ps3_gpu_push_lock
+#undef ps3_gpu_push_unlock
 void reference_00D2F680(ppu_context*);
 void reference_00D2F838(ppu_context*);
 void candidate_00D2F680(ppu_context*);
@@ -130,6 +157,7 @@ void candidate_00D2F838(ppu_context*);
 struct Fixture {
     uint32_t count = 8, index = 7, src = input, dst = output, context = fifo_ctx;
     uint32_t room = 0x1000, begin = 0, bulk = 1;
+    uint32_t barrier_watch = 0, null_sweep_hi = 0;
     uint64_t thread = 1, lr = 0x00D1F054;
     unsigned dirty = 0, push = 0, coherent = 0;
     bool watch = false, store_watch = false, short_mapping = false, refill_success = false;
@@ -146,6 +174,8 @@ static ppu_context prepare(const Fixture& f)
     memset(ps3_gpu_dirty_pages, 0, 1u << 20);
     memset(reserved, 0, sizeof(reserved));
     watching = f.watch;
+    g_barrier_sync_watch = f.barrier_watch;
+    g_null_sweep_hi = f.null_sweep_hi;
     ps3_gpu_sync_set_handler(sync_read);
     vm_inline_st_ok = !f.store_watch;
     ppu_vm_size = f.short_mapping ? f.dst + 0x40 : memory_size;
@@ -295,6 +325,7 @@ int main()
     const Fixture fallback[] = {
         {.room = 0x84, .bulk = 0},
         {.src = output + 12, .bulk = 0},
+        {.src = output + 0x100, .bulk = 0},
         {.src = input + 1, .bulk = 0},
         {.dst = output + 2, .bulk = 0},
         {.src = input + 0xFC0, .bulk = 0},
@@ -311,11 +342,18 @@ int main()
         {.bulk = 0, .lr = 0x123456},
         {.bulk = 0, .dirty = input},
         {.bulk = 0, .dirty = output},
+        {.bulk = 0, .dirty = fifo_ctx},
         {.bulk = 0, .push = output},
         {.bulk = 0, .push = input},
+        {.bulk = 0, .push = fifo_ctx},
+        {.bulk = 0, .coherent = input},
+        {.dst = output + 124, .bulk = 0, .coherent = output},
         {.dst = output + 124, .bulk = 0, .coherent = output + 128},
+        {.dst = output + 124, .bulk = 0, .coherent = output + 256},
         {.bulk = 0, .watch = true},
         {.bulk = 0, .store_watch = true},
+        {.bulk = 0, .barrier_watch = output},
+        {.bulk = 0, .null_sweep_hi = output},
         {.bulk = 0, .short_mapping = true},
     };
     for (const auto& fixture : fallback) run(fixture);
@@ -323,5 +361,18 @@ int main()
     run({.count = 16, .dst = output + 0xF60}, true);
     run({.count = 17, .room = 4, .bulk = 2, .refill_success = true}, true);
     printf("PASS %zu differential FIFO fixtures\n", cases + std::size(fallback) + 3);
+
+    // The lift loads r7 from a 32-bit cursor, so test full-width EAs at hook entry.
+    for (unsigned reg : {3, 6, 7}) {
+        auto ctx = prepare({});
+        ctx.gpr[7] = output;
+        ctx.gpr[reg] |= 1ull << 32;
+        const auto initial = ctx;
+        const auto initial_memory = memory;
+        assert(!ms_fifo_pack(&ctx, ppu_mm_take()));
+        assert(memcmp(&ctx, &initial, sizeof(ctx)) == 0);
+        assert(memory == initial_memory && events.empty());
+    }
+    puts("PASS 3 full-width FIFO address rejections");
 #endif
 }

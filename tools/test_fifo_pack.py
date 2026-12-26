@@ -34,6 +34,7 @@ def check_patcher(source):
 def run(lift, work, benchmark):
     source = (lift / 'ppu_recomp_091.cpp').read_text()
     changed = check_patcher(source)
+    print('PASS FIFO patcher rejection checks', flush=True)
     (work / 'fifo_prelude.inc').write_text(source[:p.FUNCTION.search(source).start()])
     for name, text in (('reference', source), ('candidate', changed)):
         functions = [m[0] for m in p.FUNCTION.finditer(text)
@@ -72,17 +73,20 @@ def run(lift, work, benchmark):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--lift', type=Path, default=p.ROOT / 'port/recompiled')
+    parser.add_argument('--lift', type=Path, help='Directory containing the unit 091 lift (default: port/recompiled)')
     parser.add_argument('--bench', type=Path, help='Existing scratch directory for Apple M1 benchmark')
     args = parser.parse_args()
     os.environ.setdefault('DEVELOPER_DIR', '/Applications/Xcode.app/Contents/Developer')
-    if not (args.lift / 'ppu_recomp_091.cpp').is_file():
-        parser.exit(1 if args.bench else 0, f'SKIP: no unit 091 lift in {args.lift}\n')
+    lift = args.lift if args.lift is not None else p.ROOT / 'port/recompiled'
+    if not (lift / 'ppu_recomp_091.cpp').is_file():
+        if args.lift is not None or args.bench:
+            parser.error(f'no unit 091 lift in {lift}')
+        parser.exit(0, f'SKIP: no unit 091 lift in {lift}. Pass --lift to run the fixtures.\n')
     if args.bench:
-        run(args.lift, args.bench, True)
+        run(lift, args.bench, True)
     else:
         with tempfile.TemporaryDirectory(prefix='motorstorm-fifo-pack-') as work:
-            run(args.lift, Path(work), False)
+            run(lift, Path(work), False)
 
 
 if __name__ == '__main__':

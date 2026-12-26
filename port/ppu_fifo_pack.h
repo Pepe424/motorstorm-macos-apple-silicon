@@ -38,7 +38,7 @@ static inline bool ms_fifo_pack(ppu_context* ctx, const ppu_mm& _mm)
         return false;
 
     // GPU tracking can start on a previously clean page. Hold its registration
-    // lock through the clean check and copy. A clean header store takes no lock.
+    // lock through the clean check and copy.
     ps3_gpu_push_lock();
     if (vm_mm_gpu_flags(src, fifo) || !vm_mm_st_clean(src, last_src) ||
         !vm_mm_st_clean(last_src, last_src) || !vm_mm_st_clean(dst, last_dst) ||
@@ -57,14 +57,16 @@ static inline bool ms_fifo_pack(ppu_context* ctx, const ppu_mm& _mm)
         return false;
     }
 
-    ctx->gpr[8] = 0x00841EFC;
-    vm_write32(dst, ctx->gpr[8]);
-    vm_write32(dst + 4, ctx->gpr[4]);
     uint8_t* const bytes = _mm.vb + dst + 8;
     memcpy(bytes, _mm.vb + src, payload);
     uint32_t last[4];
     memcpy(last, bytes + payload - sizeof(last), sizeof(last));
     ps3_gpu_push_unlock();
+
+    // A late SPU reservation can make vm_write32 take a lock-line stripe.
+    ctx->gpr[8] = 0x00841EFC;
+    vm_write32(dst, ctx->gpr[8]);
+    vm_write32(dst + 4, ctx->gpr[4]);
 
     ctx->gpr[0] = __builtin_bswap32(last[0]);
     ctx->gpr[9] = __builtin_bswap32(last[1]);
