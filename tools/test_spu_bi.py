@@ -41,7 +41,8 @@ def run(*argv, cwd=ROOT, **kw):
 def check_configured_input(work):
     """Run the real CMake rule on a configured SPU_DIR that differs from port/spu."""
     text = (ROOT / 'port/CMakeLists.txt').read_text()
-    rule = re.search(r'^option\(MOTORSTORM_SPU_BI_FUSION.*?^endif\(\)$', text, re.M | re.S)[0]
+    sources, rule = (re.search(rf'^option\({name}.*?^endif\(\)$', text, re.M | re.S)[0]
+                     for name in ('PORT_ENABLE_SPU', 'MOTORSTORM_SPU_BI_FUSION'))
     port, lifts, out = work / 'cmake/port', work / 'lifts', work / 'cmake/build'
     port.mkdir(parents=True)
     (port.parent / 'tools').symlink_to(ROOT / 'tools')
@@ -52,14 +53,31 @@ def check_configured_input(work):
     registry = lifts / 'jobmods_register.c'
     (port / 'CMakeLists.txt').write_text(
         'cmake_minimum_required(VERSION 3.20)\nproject(bi_rule NONE)\n'
-        f'set(SPU_SOURCES "${{SPU_DIR}}/{bi.MODULE}/spu_recomp.c")\n{rule}\n'
+        f'{sources}\n{rule}\n'
         'add_custom_target(fuse DEPENDS ${SPU_SOURCES})\n')
     source = (SPU / bi.MODULE / 'spu_recomp.c').read_text()
     registration = (SPU / 'jobmods_register.c').read_text()
     module.write_text(source)
     registry.write_text(registration)
-    run('cmake', '-G', 'Ninja', '-S', port, '-B', out, f'-DSPU_DIR={lifts}',
-        '-DMOTORSTORM_SPU_BI_FUSION=ON', stdout=subprocess.DEVNULL)
+
+    def configure(build, *options):
+        return subprocess.run(
+            ['cmake', '-G', 'Ninja', '-S', port, '-B', build, f'-DSPU_DIR={lifts}',
+             f'-DPS3RECOMP_DIR={ROOT}/vendor/ps3recomp', '-DMOTORSTORM_SPU_BI_FUSION=ON', *options],
+            env=ENV, capture_output=True, text=True)
+
+    def rejected(name, *options):
+        result = configure(work / 'cmake' / name, *options)
+        assert result.returncode and 'requires PORT_ENABLE_SPU=ON' in result.stderr, (
+            f'{name}: configure was not rejected\n{result.stderr[-800:]}')
+
+    rejected('spu-off', '-DPORT_ENABLE_SPU=OFF')
+    for path in (module, registry):
+        hidden = path.rename(path.with_suffix('.hidden'))
+        rejected(f'no-{path.stem}')
+        hidden.rename(path)
+    result = configure(out)
+    assert result.returncode == 0, result.stderr[-800:]
 
     def fuse():
         result = subprocess.run(['cmake', '--build', out, '--target', 'fuse'],
@@ -89,7 +107,19 @@ def check_configured_input(work):
         assert code and message in log, f'{path.name}: build did not stop with "{message}"\n{log[-800:]}'
         path.write_text(good)
     assert fuse()[0] == 0
-    print(f'Configured SPU_DIR: used by the CMake rule; {len(cases)} altered inputs rejected')
+    print(f'Configured SPU_DIR: used by the CMake rule; {len(cases)} altered inputs rejected; '
+          'SPU off, missing e1540 and missing registry rejected')
+
+
+def check_ios_guard():
+    """The header must refuse an iOS target even when CMake is bypassed."""
+    result = subprocess.run(
+        ['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios17.0', '-fsyntax-only',
+         f'-I{ROOT}/port', f'-I{RUNTIME}', f'-I{ROOT}/vendor/ps3recomp/include',
+         '-x', 'c', ROOT / 'port/spu_bi_fusion.h'], env=ENV, capture_output=True, text=True)
+    errors = [line for line in result.stderr.splitlines() if 'error:' in line]
+    assert len(errors) == 1 and 'SPU bi fusion is macOS-only' in errors[0], result.stderr[-800:]
+    print('iOS target: rejected by spu_bi_fusion.h')
 
 
 def check_other_modules(work, base):
@@ -233,6 +263,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='motorstorm-spu-bi-') as folder:
         work = Path(folder)
         check_configured_input(work)
+        check_ios_guard()
         check_other_modules(work, args.base)
         extra = ['-flto=thin'] if args.bench is not None else []
         original = build(work, 'original', SPU / bi.MODULE / 'spu_recomp.c', *extra)

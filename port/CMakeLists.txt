@@ -583,6 +583,9 @@ if(MOTORSTORM_SPU_BI_FUSION)
     endif()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(BI_FUSION_INPUT "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c")
+    if(NOT BI_FUSION_INPUT IN_LIST SPU_SOURCES OR NOT "${SPU_DIR}/jobmods_register.c" IN_LIST SPU_SOURCES)
+        message(FATAL_ERROR "MOTORSTORM_SPU_BI_FUSION requires PORT_ENABLE_SPU=ON with the lifted e1540 and jobmods_register.c in SPU_DIR")
+    endif()
     set(BI_FUSION_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jobmod_aeb1309d94e0_e1540_bi.c")
     add_custom_command(OUTPUT "${BI_FUSION_OUTPUT}"
         BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/jobmod_aeb1309d94e0_e1540_bi.json"

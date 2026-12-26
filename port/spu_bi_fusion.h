@@ -1,4 +1,6 @@
 #pragma once
+#include <TargetConditionals.h>
+#if !TARGET_OS_IPHONE
 /* Guard for fused constant-target `bi` edges (tools/specialize_spu_bi.py).
  * MS_BI_IMAGE and MS_BI_HEADER_* come from the overlay registration. */
 #include "spu_job_merge.h"
@@ -25,3 +27,6 @@ static inline __attribute__((always_inline)) int ms_bi_hop(spu_context* ctx)
             return 0;
     return ms_job_merge_hop(ctx);                       /* policy, hooks, pending events */
 }
+#else
+#error "SPU bi fusion is macOS-only"
+#endif
