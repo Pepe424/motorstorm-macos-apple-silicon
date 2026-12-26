@@ -114,6 +114,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND EXISTS "${RECOMP_DIR}/ppu_recomp_035.
     list(APPEND ppu_hook_units 035)
 endif()
 
+option(MOTORSTORM_FIFO_PACK "Guarded bulk vertex-constant FIFO packets on macOS" OFF)
+if(MOTORSTORM_FIFO_PACK AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(fifo_pack_original "${RECOMP_DIR}/ppu_recomp_091.cpp")
+    set(PPU_HOOK_OUT_091 "${CMAKE_CURRENT_BINARY_DIR}/fifo_pack/ppu_recomp_091.cpp")
+    set(fifo_pack_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_fifo_pack.py")
+    add_custom_command(OUTPUT "${PPU_HOOK_OUT_091}"
+        COMMAND "${Python3_EXECUTABLE}" "${fifo_pack_tool}"
+            --input "${fifo_pack_original}" --output "${PPU_HOOK_OUT_091}"
+        DEPENDS "${fifo_pack_original}" "${fifo_pack_tool}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/ps3recomp/ppu_nv_dirty.py"
+        VERBATIM)
+    list(APPEND ppu_hook_units 091)
+endif()
+
 # Four sampled functions, with original bodies retained for process-level A/B.
 # The pass writes only into this platform's build tree; RECOMP_DIR is immutable.
 option(MOTORSTORM_PPU_LOCALS "Conservative PPU register-local pilot on iOS" OFF)
@@ -149,6 +165,10 @@ if(MOTORSTORM_PPU_LOCALS)
         set(original "${RECOMP_DIR}/ppu_recomp_${unit}.cpp")
         set(locals_input "${original}")
         set(native_copy_command)
+        set(locals_keep)
+        if(unit STREQUAL "091" AND DEFINED PPU_HOOK_OUT_091)
+            set(locals_keep --keep-fifo-pack)
+        endif()
         if(MOTORSTORM_NATIVE_COPY AND unit STREQUAL "091")
             set(native_copy_command COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_native_copy.py"
@@ -160,7 +180,7 @@ if(MOTORSTORM_PPU_LOCALS)
         set(specialized "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
         add_custom_command(OUTPUT "${specialized}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
-                ${PPU_LOCALS_MODE} "${unit}" --input "${locals_input}" --output "${specialized}"
+                ${PPU_LOCALS_MODE} "${unit}" ${locals_keep} --input "${locals_input}" --output "${specialized}"
             ${native_copy_command}
             DEPENDS "${locals_input}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_native_copy.py"
@@ -1122,10 +1142,15 @@ endif()
 # Carry the reviewed per-unit VMX/store options onto the generated copies.
 # The common lifted flags above already apply through RECOMP_SOURCES.
 set(ppu_option_copy_units ${PPU_LOCALS_UNITS} ${menu_timing_units})
+if(DEFINED PPU_HOOK_OUT_091)
+    list(APPEND ppu_option_copy_units 091)
+endif()
 list(REMOVE_DUPLICATES ppu_option_copy_units)
 foreach(unit IN LISTS ppu_option_copy_units)
     if(DEFINED PPU_MENU_TIMING_OUT_${unit})
         set(option_copy "${PPU_MENU_TIMING_OUT_${unit}}")
+    elseif(unit STREQUAL "091" AND DEFINED PPU_HOOK_OUT_091 AND NOT PPU_HOOK_CONSUMED_091)
+        set(option_copy "${PPU_HOOK_OUT_091}")
     else()
         set(option_copy "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
     endif()

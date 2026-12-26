@@ -129,12 +129,15 @@ def generate(source, unit):
     return '#include "ppu_locals.h"\n' + output, report
 
 
-def generate_all(source):
+def generate_all(source, keep_fifo_pack=False):
     """macOS: convert every function the pass accepts; others stay as lifted.
     No runtime fallback copy, so code size stays that of the lift."""
     report = {'converted': 0, 'kept': 0, 'reasons': {}}
     def replace(m):
         address, original = m[1], m[2]
+        if keep_fifo_pack and address in {'00D2F680', '00D2F838'}:
+            report['kept'] += 1
+            return m[0]
         original = STACK_ACCESS.sub(r'vm_stack_\1\2(\3', original)
         original = TOC_READ.sub(r'vm_stack_read\1(\2', original)
         try:
@@ -153,6 +156,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--unit', required=True)
     parser.add_argument('--all', action='store_true', help='Convert every accepted function')
+    parser.add_argument('--keep-fifo-pack', action='store_true', help='Keep the FIFO pack and refill verbatim')
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
@@ -160,7 +164,7 @@ def main():
         parser.error('Refusing to overwrite the original lift')
     if not args.all and args.unit not in FUNCTIONS:
         parser.error(f'unit {args.unit} has no reviewed functions; use --all')
-    output, report = (generate_all(args.input.read_text()) if args.all
+    output, report = (generate_all(args.input.read_text(), args.keep_fifo_pack) if args.all
                       else generate(args.input.read_text(), args.unit))
     if args.all and report['converted'] < MIN_CONVERTED * (report['converted'] + report['kept']):
         # The pass silently converted 0 functions for weeks once (#161).
