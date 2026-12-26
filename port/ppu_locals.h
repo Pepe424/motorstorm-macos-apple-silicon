@@ -53,6 +53,8 @@ static inline void ms_ppu_poison_fpr(double& file)
 #define PPU_NV_POISON_G(n) (ctx->gpr[n] = r##n ^ 0xDEADDEADDEADDEADULL)
 #define PPU_NV_POISON_F(n) ms_ppu_poison_fpr(ctx->fpr[n])
 #define PPU_NV_POISON_S(reg) (ctx->reg = reg ^ 0xDEADDEADDEADDEADULL)
+// Invert the intended bits, including when the file already holds stale bits.
+#define PPU_NV_POISON_BITS(file, mask, value) ((file) = ((file) & ~(mask)) | ((value) ^ (mask)))
 
 #include "ppu_const_globals.h"
 #define MS_STACK_RW(N, T, SWAP) \

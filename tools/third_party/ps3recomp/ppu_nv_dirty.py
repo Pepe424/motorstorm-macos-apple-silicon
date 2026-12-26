@@ -292,6 +292,9 @@ class Regs:
             out.append("/*@NVV%s@*/" % ",".join(str(n) for n in nv))
         return " ".join(out)
 
+    def reload_all(self):
+        return " ".join(f"{self.local(k)} = {self._load(k)};" for k in self.keys)
+
     def store(self, keys):
         out, crs = [], []
         for k in sorted(keys, key=self.order.get):
@@ -373,7 +376,8 @@ F_SC_SO = ("ctx->cr = (ctx->cr & ~(0xFu << 28)) | (_sc ? (2u << 28) : 0u) | ((ct
 F_VREC = ("ctx->cr = (ctx->cr & ~0xF0u) | (_c6 << 4);", "ctx->crf[6] = _c6;")
 F_FREC = ("ctx->cr = (ctx->cr & ~0x0F000000u) | ((ctx->fpscr >> 4) & 0x0F000000u);",
           "ctx->crf[1] = (ctx->fpscr >> 28) & 0xFu;")
-RE_X_CA_W = re.compile(r"ctx->xer = \(ctx->xer & ~\(1u << 29\)\) \| (.+?);")
+RE_X_CA_W = re.compile(r"ctx->xer = \(ctx->xer & ~\(1u << 29\)\) \| "
+                      r"(\(\(.+?\) \? \(1u << 29\) : 0u?\)|\(\(uint32_t\)co << 29\));")
 RE_X_CA_R = re.compile(r"\(ctx->xer >> 29\) & 1\b")
 RE_X_SRA = re.compile(r"(ppc_sra[wd]\()&ctx->xer\b")
 RE_X_SO = re.compile(r"\(ctx->xer >> 31\) & 1u?\b")
@@ -384,13 +388,15 @@ CR_PACK = "(" + " | ".join("(ctx->crf[%d] << %d)" % (n, 28 - 4 * n) if n < 7 els
 
 def _field_w(m):
     sh = int(m.group(1))
-    if sh % 4:
+    if sh > 28 or sh % 4:
         return m.group(0)
     return "ctx->crf[%d] = (%s);" % (7 - sh // 4, m.group(2))
 
 
 def _field_r(m):
     sh = int(m.group(1))
+    if sh > 31 or int(m.group(2), 0) > 0xF:
+        return m.group(0)
     if sh % 4:
         # one bit at any shift (the branch decode's `(ctx->cr >> 31-BI) & 1`):
         # bit sh % 4 of the field that holds it
@@ -402,12 +408,16 @@ def _field_r(m):
 
 def _bit_w(m):
     b = int(m.group(1))
+    if b > 31:
+        return m.group(0)
     k, j = b // 4, 3 - b % 4
     return "ctx->crf[%d] = (ctx->crf[%d] & ~(1u << %d)) | ((%s) << %d);" % (k, k, j, m.group(2), j)
 
 
 def _bit_r(m):
     b = int(m.group(1))
+    if b > 31:
+        return m.group(0)
     return "((ctx->crf[%d] >> %d) & 1)" % (b // 4, 3 - b % 4)
 
 
@@ -1344,7 +1354,7 @@ def rewrite_function(body_lines, addr, verify=False, stats=None, live=None, spli
 
 
 def rewrite(body_lines, addr, gprs, fprs, vrs, sprs, decl_line, reload, verify=False, stats=None,
-            live=None, strict=False):
+            live=None, strict=False, split=False):
     """The body with locals for its registers and write-backs of what changed.
 
     body_lines  the lifter's statements, still spelt with ctx->...
@@ -1359,11 +1369,30 @@ def rewrite(body_lines, addr, gprs, fprs, vrs, sprs, decl_line, reload, verify=F
     if live is None:
         live = LIVE_ON
     regs = Regs(gprs, fprs, vrs, sprs)
+    local_merges = None
+    if split and {"cr", "xer"} & set(sprs):
+        split_lines = split_flags(body_lines)
+        if split_lines is not None:
+            masked = "\n".join(map(_mask, split_lines))
+            crfs = {int(m[1]) for m in RE_ANY_C.finditer(masked)}
+            split_sprs = {m[1] for m in RE_ANY_S.finditer(masked)}
+            regs = Regs(gprs, fprs, vrs, split_sprs, crfs, split=True)
+            decl_line = "    " + regs.decl()
+            reload = regs.reload_all()
+            original = "\n".join(map(_mask, body_lines))
+            local_merges = {
+                "CR": original.count("ctx->cr = (ctx->cr &"),
+                "XER": len(RE_X_CA_W.findall(original)) + len(RE_X_SRA.findall(original)),
+            }
     regs.strict = strict
     if CTX_ON and stats is not None:
         regs.hist = stats.setdefault("ctx", {})
     try:
-        return _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live)
+        result, summary = _rewrite(split_lines if regs.split else body_lines, addr, regs,
+                                   decl_line, reload, verify, stats, live)
+        if split and {"cr", "xer"} & set(sprs):
+            summary["flag_merges"] = local_merges
+        return result, summary
     except Bail as e:
         if stats is not None:
             stats["bail"] = stats.get("bail", 0) + 1
@@ -1419,7 +1448,7 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
     summary = None
     if live:
         bl, bt, after = _live(atoms)
-        if regs.split and regs.crfs:
+        if regs.split and regs.crfs and not regs.strict:
             # mfcr copies all of CR, but what is done with the copy says
             # which fields were wanted (_cr_word_fields): a prologue saves
             # it for the sake of cr2-cr4, a compare-to-number picks one
@@ -1468,6 +1497,8 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         # them with every compare and carry: all of them are in use, always.
         whole = (CRF if "cr" in regs.sprs else 0) | (XCA if ("xer" in regs.sprs and not regs.split) else 0)
         if whole:
+            if regs.strict:
+                whole = FLAGS
             ssum = [(c, dm, (al | whole) if c[0] in ("C", "I", "J", "S") else al, at_)
                     for (c, dm, al, at_) in ssum]
         entry_reads = bl[0] | whole
@@ -1476,6 +1507,11 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
                 for token in RE_TOK.finditer(_mask(line)):
                     entry_reads |= CBIT.get(regs.key(token), 0)
         summary = {"in": (entry_reads, tuple(bt[0].items())), "sites": ssum, "locals": regs.cand}
+        if regs.split:
+            summary["fixed_cr"] = {
+                idx: tuple(key[1] for key in din[i] if key[0] == "c" and key not in CBIT)
+                for idx, i in enumerate(sites) if din[i] and ssum[idx][1] & CRF
+            }
         # v20-v31: a function that assigns one saves it first (stvx: the
         # register is the source of a memcpy into guest memory) and restores
         # it. One that assigns one it never stores is a restore routine, or
@@ -1522,6 +1558,8 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         d = din[i] if din[i] is not None else EMPTY
         if live:
             keep = frozenset(key for key in d if key not in CBIT)
+            if regs.split and summary["fixed_cr"].get(idx):
+                keep = frozenset(key for key in keep if key[0] != "c")
             text = regs.store(keep)
             if any(key in CBIT for key in d):
                 text = (text + " /*@NV%d@*/" % idx).strip()
@@ -1780,7 +1818,7 @@ def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout
         idx = int(m.group(1))
         dm = summary["sites"][idx][1] & summary["locals"]
         keep = dm & need[idx]
-        out, crs = [], []
+        out, crs = [], list(summary.get("fixed_cr", {}).get(idx, ()))
         for k in CAND:
             if not keep & CBIT[k]:
                 continue
@@ -1796,17 +1834,19 @@ def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout
             counts[0] += bin(dm).count("1")
             counts[1] += bin(keep).count("1")
         if verify:
-            drop, pm = dm & ~keep, 0
+            drop, pm, fields = dm & ~keep, 0, []
             for k in CAND:
                 if not drop & CBIT[k]:
                     continue
                 if k[0] == "c":
-                    pm |= 0xF << (28 - 4 * k[1])
+                    sh = 28 - 4 * k[1]
+                    pm |= 0xF << sh
+                    fields.append(f"(cr{k[1]} << {sh})" if sh else f"cr{k[1]}")
                 elif k == ("s", "xca"):
-                    out.append("ctx->xer |= 0x20000000u;")
+                    out.append("PPU_NV_POISON_BITS(ctx->xer, 0x20000000u, xca);")
                 else:
                     out.append("PPU_NV_POISON_%s(%s);" % (k[0].upper(), k[1]))
             if pm:
-                out.append("ctx->cr |= 0x%08Xu;" % pm)
+                out.append(f"PPU_NV_POISON_BITS(ctx->cr, 0x{pm:08X}u, {' | '.join(fields)});")
         return " ".join(out) + " " if out else ""
     return RE_MARK.sub(one, line)

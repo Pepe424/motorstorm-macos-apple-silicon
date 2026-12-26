@@ -66,6 +66,8 @@ SCALAR_MASKS = {
     'GPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'g'),
     'FPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'f'),
     'CTR': nv.CTR,
+    'CR': nv.CRF,
+    'XER': nv.XCA,
 }
 PINNED = nv.ALLC & ~sum(SCALAR_MASKS.values())
 
@@ -99,6 +101,9 @@ def rewrite_body(original, address, stats, *, live=False, verify=False):
                and not re.fullmatch(r'func_[0-9A-F]{8}', n)}
     if unknown:
         raise ValueError(f'Unreviewed helpers in {address}: {sorted(unknown)}')
+    if live:
+        # Only the read in the audited FP record template is a local-pure use.
+        masked = masked.replace(nv.F_FREC[0], nv.F_FREC[0].replace('ctx->fpscr', '0u'))
     residual = re.sub(r'ctx->(?:gpr|fpr|vr)\[\d+\]|ctx->(?:cr|xer|ctr|lr|vscr)\b', '', masked)
     residual = re.sub(r'\b(?:func_[0-9A-F]{8}|DRAIN_TRAMPOLINE|ps3_indirect_call|lv2_syscall)\(ctx\)', '', residual)
     residual = re.sub(r'ps3_hle_call\(0x[0-9A-Fa-f]+u?, ctx\)', '', residual)
@@ -106,17 +111,18 @@ def rewrite_body(original, address, stats, *, live=False, verify=False):
         residual = re.sub(r'ps3_indirect_call_to\(ctx, (?:_t|0x[0-9A-Fa-f]+u?)\)', '', residual)
     if re.search(r'\bctx\b', residual):
         raise ValueError(f'Unreviewed context use in {address}')
-    if re.search(r'\b(?:r\d+|f\d+|v\d+|cr|xer|ctr)\b', residual):
+    local_names = r'\b(?:r\d+|f\d+|v\d+|cr|xer|ctr' + (r'|cr[0-7]|xca' if live else '') + r')\b'
+    if re.search(local_names, residual):
         raise ValueError(f'Local name collision in {address}')
     # Register selection and the full reload set are shared by all modes.
     sets = [set(map(int, re.findall(r'ctx->' + kind + r'\[(\d+)\]', masked)))
             for kind in ('gpr', 'fpr', 'vr')]
     sprs = set(re.findall(r'ctx->(cr|xer|ctr)\b', masked))
     regs = nv.Regs(*sets, sprs)
-    reload = ' '.join(f'{regs.local(k)} = {regs.file(k)};' for k in regs.keys)
+    reload = regs.reload_all()
     result, summary = nv.rewrite(original.splitlines(), int(address, 16), *sets, sprs,
                                  '    ' + regs.decl(), reload, stats=stats, live=live,
-                                 verify=verify, strict=live)
+                                 verify=verify, strict=live, split=live)
     if result is None:
         reason = next(iter(stats.get('why', {})), 'parser rejected body') if stats else 'parser rejected body'
         raise ValueError(f'Unsupported control flow in {address}: {reason}')
@@ -291,6 +297,16 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
         needs = nv.solve(summaries, entries | (summaries.keys() if unknown_tail else set()),
                          opaque, {}, strict=True)
         counts = {kind: Counter(candidate=0, kept=0, dropped=0) for kind in SCALAR_MASKS}
+        flag_merges = {kind: Counter(local_removed=0, writeback_removed=0) for kind in ('CR', 'XER')}
+        whole_flags = 0
+        for summary in summaries.values():
+            if 'flag_merges' in summary:
+                merges = summary['flag_merges']
+                if merges is None:
+                    whole_flags += 1
+                else:
+                    for kind, removed in merges.items():
+                        flag_merges[kind]['local_removed'] += removed
         outputs = []
         for unit, report in reports.items():
             name = f'ppu_recomp_{unit}.cpp'
@@ -314,6 +330,9 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
                         counts[kind]['candidate'] += candidate.bit_count()
                         counts[kind]['kept'] += (candidate & masks[i]).bit_count()
                         counts[kind]['dropped'] += (candidate & ~masks[i]).bit_count()
+                        if kind in flag_merges and candidate and not candidate & masks[i]:
+                            if kind != 'CR' or not summary['fixed_cr'].get(i):
+                                flag_merges[kind]['writeback_removed'] += 1
                 return nv.expand(match[0], summary, masks, verify=verify)
 
             output = FUNCTION.sub(emit, file.read_text())
@@ -338,6 +357,8 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
             'kept': sum(r['kept'] for r in reports.values()),
             'reasons': reasons,
             'scalar_writebacks': counts,
+            'flag_merges': flag_merges,
+            'whole_flags': whole_flags,
         }
         report_file = stage / 'liveness.json'
         report_file.write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')

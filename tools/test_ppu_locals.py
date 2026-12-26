@@ -99,6 +99,33 @@ def generate_liveness_tests(work):
     DRAIN_TRAMPOLINE(ctx);
     return;
 ''',
+            '0000E600': '''    { uint64_t _a = ctx->gpr[3], _r = _a + 1; \
+ctx->xer = (ctx->xer & ~(1u << 29)) | ((_r < _a) ? (1u << 29) : 0u); }
+    { uint32_t cr_val = 2u | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & ~(0xFu << 28)) | (cr_val << 28); }
+    ctx->cr = (ctx->cr & ~0x0F000000u) | ((ctx->fpscr >> 4) & 0x0F000000u);
+    ctx->cr = (ctx->cr & 0xFF0000FFu) | ((uint32_t)ctx->gpr[4] & 0x00FFFF00u);
+    { uint32_t _c6 = 8; ctx->cr = (ctx->cr & ~0xF0u) | (_c6 << 4); }
+    func_0000E610(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    ctx->gpr[7] = ctx->cr & 0x0000000Fu;
+    { uint64_t ca = (ctx->xer >> 29) & 1; \
+uint64_t a = ~ctx->gpr[3], b = ctx->gpr[4]; \
+uint64_t s1 = a + b; uint64_t co = (s1 < a); \
+uint64_t result = s1 + ca; co |= (result < s1); \
+ctx->xer = (ctx->xer & ~(1u << 29)) | ((uint32_t)co << 29); ctx->gpr[8] = result; }
+    ctx->gpr[9] = ppc_sraw(&ctx->xer, (int32_t)ctx->gpr[3], 3);
+    ctx->gpr[10] = (ctx->xer >> 29) & 1;
+    { int _sc = ctx->gpr[3] != 0; ctx->cr = (ctx->cr & ~(0xFu << 28)) | (_sc ? (2u << 28) : 0u) | ((ctx->xer >> 31) << 28); }
+    return;
+''',
+            '0000E630': '''    ctx->cr = (ctx->cr & 0x0FFFF0FFu) | ((uint32_t)ctx->gpr[3] & 0xF0000F00u);
+    { uint64_t _a = ctx->gpr[4], _r = _a + 1; \
+ctx->xer = (ctx->xer & ~(1u << 29)) | ((_r < _a) ? (1u << 29) : 0u); }
+    func_0000E640(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    ctx->cr = (ctx->cr & 0xFFFFF0FFu) | ((uint32_t)ctx->gpr[3] & 0x00000F00u);
+    return;
+''',
         },
         '001': {
             '0000E200': '''    g_trampoline_fn = (void(*)(void*))func_0000E204;
@@ -149,9 +176,26 @@ def generate_liveness_tests(work):
     ctx->gpr[4] = ppu_timebase_now();
     return;
 ''',
+            '0000E610': '''    ctx->gpr[5] = ctx->cr;
+    vm_write32(ctx->gpr[14] + 8, ctx->gpr[5]);
+    if ((ctx->cr >> 25) & 1) ctx->gpr[6] = 42;
+    { uint32_t _c = 4u | ((ctx->xer >> 31) & 1u); ctx->cr = (ctx->cr & 0x0FFFFFFFu) | (_c << 28); }
+    ctx->cr = (ctx->cr & 0xFFFFFFF0u) | ((uint32_t)ctx->gpr[4] & 0x0000000Fu);
+    return;
+''',
+            '0000E640': '''    ctx->gpr[5] = ctx->cr & 0xF0000000u;
+    ctx->gpr[6] = (ctx->xer >> 29) & 1;
+    return;
+''',
+            '0000E650': '''    ctx->gpr[5] = ctx->cr & 0xF0000000u;
+    ctx->gpr[6] = (ctx->xer >> 29) & 1;
+    ctx->gpr[7] = ppu_timebase_now();
+    return;
+''',
         },
     }
-    table = registry_for('0000E100', '0000E110', '0000E120', '0000E510', '0000E520')
+    table = registry_for('0000E100', '0000E110', '0000E120', '0000E510', '0000E520',
+                         '0000E600', '0000E630', '0000E650')
     inputs = {}
     for unit, bodies in units.items():
         path = work / f'ppu_recomp_{unit}.cpp'
@@ -160,13 +204,24 @@ def generate_liveness_tests(work):
         inputs[unit] = path
     result = p.generate_program(inputs, table, work / 'live')
     counts = result['scalar_writebacks']
-    assert all(counts[kind]['dropped'] for kind in ('GPR', 'FPR', 'CTR')), counts
+    assert all(counts[kind]['dropped'] for kind in ('GPR', 'FPR', 'CTR', 'CR')), counts
     assert not (work / 'live/ppu_recomp_083.cpp').exists()
     live = (work / 'live/ppu_recomp_000.cpp').read_text()
     first = p.body(live, '0000E100')
     assert 'ctx->gpr[8] = r8;' in first and 'ctx->gpr[9] = r9;' not in first.split('func_0000E200(ctx);')[0]
     assert first.index('DRAIN_TRAMPOLINE(ctx);') < first.index('r31 = ctx->gpr[31];', first.index('func_0000E200(ctx);'))
     assert 'ctx->vr[0] = v0;' in first
+    flags = p.body(live, '0000E600')
+    before_call, after_call = flags.split('func_0000E610(ctx);')
+    assert before_call.count('ctx->cr = (ctx->cr & ~0xFFFFFFF0u)') == 1
+    assert 'cr7 = ctx->cr & 0xFu;' in after_call and 'xca = ctx->xer & 0x20000000u;' in after_call
+    narrow = p.body(live, '0000E630').split('func_0000E640(ctx);')[0]
+    assert 'ctx->cr = (ctx->cr & ~0xF0000000u)' in narrow, narrow
+    fallback, summary = p.rewrite_body(
+        'ctx->gpr[3] = ctx->cr & 0x10000000u;\nctx->gpr[4] = (ctx->xer >> 29) & 1;\nreturn;\n',
+        '0000E660', {}, live=True)
+    assert summary['flag_merges'] is None and summary['in'][0] & p.nv.FLAGS == p.nv.FLAGS
+    assert 'uint32_t cr = ctx->cr;' in fallback and 'uint32_t xer = ctx->xer;' in fallback
     boundary = p.body((work / 'live/ppu_recomp_002.cpp').read_text(), '0000E510')
     assert boundary.count('ctx->gpr[8] = r8;') == 3, boundary
     opaque, unknown_tail = p.opaque_summary(
@@ -181,6 +236,7 @@ def generate_liveness_tests(work):
         needs = solve(*args, **kwargs)
         needs[0xE100][0] &= ~p.nv.CBIT['g', 8]
         needs[0xE120][0] &= ~(p.nv.CBIT['f', 0] | p.nv.CBIT['s', 'ctr'])
+        needs[0xE630][0] &= ~(p.nv.CBIT['c', 0] | p.nv.XCA)
         return needs
 
     with patch.object(p.nv, 'solve', wrong_mask):
@@ -197,7 +253,9 @@ def generate_liveness_tests(work):
             raise AssertionError('Accepted malformed entry inventory')
 
     addresses = [a for bodies in units.values() for a in bodies]
-    code = ['#include "ppu_locals.h"']
+    lifted = (p.ROOT / 'port/recompiled/ppu_recomp_075.cpp').read_text()
+    sraw = re.search(r'^static inline int64_t ppc_sraw\([^\n]*\n.*?^}', lifted, re.M | re.S)
+    code = ['#include "ppu_locals.h"', sraw[0]]
     for mode in ('reference', 'live', 'verify', 'wrong'):
         code.extend(f'void {mode}_{a}(ppu_context*);' for a in addresses)
         for unit, original in inputs.items():
@@ -225,8 +283,9 @@ def test_program_lift(work, common):
     verify_out = work / 'all_verify'
     p.generate_program(inputs, table, verify_out, verify=True, overlays=overlays)
     for mode, directory in [('live', out), ('verify', verify_out)]:
-        subprocess.run([*common, '-fsyntax-only', str(directory / 'ppu_recomp_075.cpp')], check=True)
-        print(f'PASS whole-program {mode} unit 075 syntax', flush=True)
+        for unit in ('075', '079'):
+            subprocess.run([*common, '-fsyntax-only', str(directory / f'ppu_recomp_{unit}.cpp')], check=True)
+            print(f'PASS whole-program {mode} unit {unit} syntax', flush=True)
     assert result['units'] == len(list(out.glob('ppu_recomp_*.cpp'))) == 95, result
     assert result['converted'] >= p.MIN_CONVERTED * (result['converted'] + result['kept']), result
     copy = (out / inputs['091'].name).read_text()
@@ -313,11 +372,17 @@ def main():
                 assert wrong.returncode == 1 and wrong.stderr.splitlines() == [
                     'poison reached r8 at guest PC 0000E300',
                     'poison reached f0 and ctr at guest PC 0000E430',
+                    'poison reached CR0 and XER CA in both polarities at guest PC 0000E640',
                 ], wrong
                 print('PASS wrong liveness mask: ' + '; '.join(wrong.stderr.splitlines()), flush=True)
                 mismatch = subprocess.run([str(binary), '--verify-mismatch'], capture_output=True, text=True)
                 assert mismatch.returncode < 0 and '[ppu-liveness] mismatch at guest PC 0000E520: r8' in mismatch.stderr
                 print('PASS may-dirty diagnostic: ' + mismatch.stderr.strip(), flush=True)
+                for flag in ('cr0', 'xca'):
+                    for polarity in ('0', '1'):
+                        mismatch = subprocess.run([str(binary), flag, polarity], capture_output=True, text=True)
+                        assert mismatch.returncode < 0 and f'mismatch at guest PC 0000E650: {flag}' in mismatch.stderr
+                        print(f'PASS may-dirty polarity {polarity}: {mismatch.stderr.strip()}', flush=True)
         if not (args.sanitize or args.thinlto):
             test_program_lift(work, common)
     # The lifter's PPU_MM_SNAP stays the first line, ahead of the locals (#161).
