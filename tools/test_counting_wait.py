@@ -21,7 +21,8 @@ with tempfile.TemporaryDirectory(prefix='motorstorm-counting-wait-') as folder:
         pieces += [body.replace('func_' + pc, 'reference_' + pc), generated[start:end]]
     (work / 'counting_wait.inc').write_text('\n'.join(pieces))
     subprocess.run(['clang++', '-O3', '-std=c++20', '-UNDEBUG', '-fno-strict-aliasing',
-        '-fwrapv', '-DMOTORSTORM_COUNTING_WAIT_TEST', '-mmacosx-version-min=14.4',
+        '-fwrapv', '-DPPU_NO_INLINE_LOADS', '-DMOTORSTORM_COUNTING_WAIT_TEST',
+        '-mmacosx-version-min=14.4',
         '-I' + str(work), '-I' + str(root / 'port'), '-I' + str(root / 'port/recompiled'),
         '-I' + str(root / 'vendor/ps3recomp/runtime/ppu'),
         '-I' + str(root / 'vendor/ps3recomp/include'), str(root / 'port/tests/test_counting_wait.cpp'),
