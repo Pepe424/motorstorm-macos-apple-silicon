@@ -32,9 +32,24 @@ run "$test_dir/trace"
 clang -O2 -c "$vendor/runtime/memory/guest_read_sync.c" -o "$test_dir/guest_read_sync.o"
 clang++ $common -O2 -w -UNDEBUG -ffunction-sections -fdata-sections -Wl,-dead_strip -pthread -Iport/tests \
   -I"$vendor/runtime/ppu" -I"$vendor/runtime/platform" "$vendor/runtime/ppu/ppu_loader.cpp" \
-  "$test_dir/guest_read_sync.o" port/tests/test_ppu_mem_loader.cpp -o "$test_dir/loader"
+  "$test_dir/guest_read_sync.o" port/tests/test_ppu_mem_loader.cpp port/tests/test_ppu_icall.cpp \
+  -o "$test_dir/loader"
 run "$test_dir/loader" 2> "$test_dir/loader.log"
 grep -a FAIL "$test_dir/loader.log" >&2 || true   # the rest is the loader reporting the bad accesses
+
+# Start fresh processes because the dispatcher's diagnostic gate is cached.
+run env -i "$test_dir/loader" icall 2> "$test_dir/icall.log"
+if [ -s "$test_dir/icall.log" ]; then
+    tail -10 "$test_dir/icall.log" >&2
+    status=1
+fi
+run env -i PPU_CSCHECK=1 PPU_RETWATCH=1 "$test_dir/loader" icall-diag 2> "$test_dir/icall-diag.log"
+if ! grep -Fxq '[cscheck] target 0x00010000 changed: r14 00000000->00000001' "$test_dir/icall-diag.log" ||
+   ! grep -Fxq '[RETWATCH] vcall -> func_00010000 returned r3=0x00000001' "$test_dir/icall-diag.log"; then
+    echo "FAIL: missing indirect-call diagnostic" >&2
+    tail -10 "$test_dir/icall-diag.log" >&2
+    status=1
+fi
 
 if [ "$(uname -m)" = arm64 ]; then
     cat > "$test_dir/leaf.cpp" <<'CPP'

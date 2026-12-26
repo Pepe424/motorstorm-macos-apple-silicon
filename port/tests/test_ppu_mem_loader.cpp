@@ -36,6 +36,7 @@ static void check_landed(const char* where) {
 
 extern "C" {
 uint8_t* vm_base;
+uint32_t ps3_hle_count(void) { return 0; }
 uint32_t ppu_hle_inject_base = INJECT;
 extern uint32_t ppu_vm_size;
 extern const unsigned char* g_spu_coh_bits;
@@ -139,7 +140,14 @@ static Result run(bool ref, bool store, unsigned n, uint32_t ea, unsigned state)
     return r;
 }
 
-int main() {
+int test_ppu_icall(bool diagnostics);
+
+int main(int argc, char** argv) {
+    if (argc == 2) {
+        CHECK(strcmp(argv[1], "icall") == 0 || strcmp(argv[1], "icall-diag") == 0,
+              "unknown test mode: %s", argv[1]);
+        return test_ppu_icall(strcmp(argv[1], "icall-diag") == 0);
+    }
     signal(SIGALRM, [](int) {
         static const char why[] = "FAIL deadline: the loader suite is stuck, most likely on a push lock that an access left held\n";
         (void)!write(2, why, sizeof why - 1); _exit(1);
