@@ -576,6 +576,28 @@ if(MOTORSTORM_JOB_MERGE)
     endforeach()
 endif()
 
+option(MOTORSTORM_SPU_BI_FUSION "Fuse constant-target bi edges in the macOS e1540 job (#51)" OFF)
+if(MOTORSTORM_SPU_BI_FUSION)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        message(FATAL_ERROR "MOTORSTORM_SPU_BI_FUSION is restricted to macOS builds")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(BI_FUSION_INPUT "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c")
+    set(BI_FUSION_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jobmod_aeb1309d94e0_e1540_bi.c")
+    add_custom_command(OUTPUT "${BI_FUSION_OUTPUT}"
+        BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/jobmod_aeb1309d94e0_e1540_bi.json"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+            --generate "${BI_FUSION_OUTPUT}"
+        DEPENDS "${BI_FUSION_INPUT}" "${SPU_DIR}/jobmods_register.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_job_merge.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/spu_bi_fusion.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/spu_job_merge.h"
+        VERBATIM)
+    list(REMOVE_ITEM SPU_SOURCES "${BI_FUSION_INPUT}")
+    list(APPEND SPU_SOURCES "${BI_FUSION_OUTPUT}")
+endif()
+
 option(MOTORSTORM_NATIVE_GEOMETRY "Native ARM box/plane predicates for iOS" OFF)
 if(MOTORSTORM_NATIVE_GEOMETRY)
     if(NOT APPLE)
@@ -715,6 +737,11 @@ if(MOTORSTORM_JOB_MERGE)
         set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c" APPEND PROPERTY
             COMPILE_OPTIONS "-ffp-contract=off")
     endforeach()
+endif()
+
+if(MOTORSTORM_SPU_BI_FUSION)
+    set_property(SOURCE "${BI_FUSION_OUTPUT}" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/jobmod_aeb1309d94e0_e1540")
 endif()
 
 if(MOTORSTORM_NATIVE_GEOMETRY)
@@ -1124,6 +1151,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
         "${SPU_DIR}/wws_policy/spu_recomp.c"
         "${SPU_DIR}/jobmod_cf284ea1fded_e1CD90/spu_recomp.c"
         "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c"
+        "${BI_FUSION_OUTPUT}"
         "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
         if(hot_src AND (hot_src IN_LIST SPU_SOURCES OR EXISTS "${hot_src}"))
             set_property(SOURCE "${hot_src}" APPEND PROPERTY COMPILE_OPTIONS "-flto=thin")
