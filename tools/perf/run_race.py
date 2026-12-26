@@ -30,7 +30,7 @@ DROP_KEYS = ('PS3_WORKER_QOS_CRITICAL', 'PS3_GAMEDATA_ROOT',
 # Menu script selects Bike + The Grizzly.
 MENU_SCRIPT = (
     '18:0x4000,26:0x4000,35:0x4000,45:0x4000,49:0x4000,'
-    '53:0x4000,57:0x20,61:0x20,65:0x4000,80:0x4000,100:0x4000'
+    '53:0x4000,57:0x20,61:0x20,65:0x4000,80:0x4000'
 )
 
 
@@ -43,9 +43,10 @@ def extract_clock(ocr_text):
     return None if seconds > 59 else minutes * 60 + seconds + int(m[3]) / 100.0
 
 
-# With the repo save, the race clock starts ~3.3 s after MENU_SCRIPT's 80 s press (83.3 s); the
-# 100 s press lands in the race. A later start means a press was eaten, so the timed window covers
-# another part of the track (#166). Saves that reach the countdown later need --max-race-start (#184).
+# With the repo save, 80:0x4000 enters the race and the clock starts at ~83.3 s.
+# The 100:0x4000 press was removed because it applied boost during the race (#217).
+# A missed press delays the start and shifts the timed window to another part of the track (#166).
+# Saves that reach the countdown later need --max-race-start (#184).
 MAX_RACE_START_S = 86.0
 
 
