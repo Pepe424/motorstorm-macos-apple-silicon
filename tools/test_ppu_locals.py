@@ -220,6 +220,63 @@ ctx->xer = (ctx->xer & ~(1u << 29)) | ((_r < _a) ? (1u << 29) : 0u); }
         '0000E720': ''.join(f'    ctx->gpr[3] ^= ctx->vr[{n}].d[0];\n' for n in range(20))
                    + '    ctx->gpr[7] = ppu_timebase_now();\n    return;\n',
     })
+    units['000'].update({
+        '0000E800': '''    ctx->gpr[20] += 2;
+    func_0000E810(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    ctx->gpr[3] = ctx->gpr[20] + ctx->gpr[21];
+    func_0000E820(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    ctx->gpr[4] = ctx->gpr[20] + ctx->gpr[21] + ctx->gpr[22];
+    ctx->fpr[1] = ctx->fpr[14];
+    vm_raw_st16(128, &ctx->vr[20]);
+    return;
+''',
+        '0000E810': '''    uint64_t _cs_20 = ctx->gpr[20];
+    ctx->gpr[20] = 90;
+    ctx->gpr[21] = 30;
+    ctx->gpr[20] = _cs_20;
+    return;
+''',
+        '0000E820': '''    if (ctx->gpr[7]) return;
+    g_trampoline_fn = (void(*)(void*))func_0000E830;
+    return;
+''',
+        '0000E830': '''    func_0000E840(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    ctx->gpr[22] = 50;
+    return;
+''',
+        '0000E840': '''    ctx->gpr[21] = 40;
+    ctx->gpr[7] = ppu_timebase_now();
+    return;
+''',
+        '0000E850': '''    uint64_t _cs_21 = vm_read64(ctx->gpr[1] + 0x28);
+    ctx->gpr[21] = _cs_21;
+    g_trampoline_fn = (void(*)(void*))func_0000E830;
+    return;
+''',
+        '0000E860': '    ctx->gpr[21] = vm_read64(ctx->gpr[12] + -0x58);\n    return;\n',
+        '0000E870': '    ms_nonlocal_exit(ctx);\n    return;\n',
+        '0000E880': '    ps3_indirect_call(ctx);\n    return;\n',
+        '0000E890': '''    ps3_hle_call(0xE510u, ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    return;
+''',
+        '0000E8A0': '    lv2_syscall(ctx);\n    return;\n',
+        '0000E8B0': '    func_0000EFFF(ctx);\n    return;\n',
+    })
+    fallback_calls = ['func_' + a + '(ctx)' for a in
+                      ('0000E850', '0000E860', '0000E870', '0000E880', '0000E890',
+                       '0000E8A0', '0000E8B0', '0000EFFF', '0000E410')]
+    fallback_calls += ['ps3_indirect_call(ctx)', 'ps3_indirect_call_to(ctx, 0xE510u)',
+                       'ps3_hle_call(0xE510u, ctx)']
+    fallback_calls += ['if (ctx->gpr[7]) func_0000E810(ctx); else func_0000E820(ctx)']
+    units['000']['0000E8C0'] = (
+        ''.join(f'    {call};\n    DRAIN_TRAMPOLINE(ctx);\n' for call in fallback_calls)
+        + '    lv2_syscall(ctx);\n'
+        + ''.join(f'    ctx->gpr[3] ^= ctx->gpr[{n}];\n' for n in range(14, 32))
+        + '    return;\n')
     inputs = {}
     for unit, bodies in units.items():
         path = work / f'ppu_recomp_{unit}.cpp'
@@ -240,6 +297,20 @@ ctx->xer = (ctx->xer & ~(1u << 29)) | ((_r < _a) ? (1u << 29) : 0u); }
     assert 'ctx->vr[19] = v19;' not in before_call
     assert after_call.index('DRAIN_TRAMPOLINE(ctx);') < after_call.index('v20 = ctx->vr[20];')
     assert result['vector_writebacks']['VR']['dropped'] > 0
+    _, direct, tail = p.body(live, '0000E800').split('DRAIN_TRAMPOLINE(ctx);')
+    for continuation in (direct, tail):
+        assert 'r20 = ctx->gpr[20];' not in continuation
+        assert 'r21 = ctx->gpr[21];' in continuation
+        assert 'f14 = ctx->fpr[14];' in continuation and 'v20 = ctx->vr[20];' in continuation
+    assert 'r22 = ctx->gpr[22];' not in direct and 'r22 = ctx->gpr[22];' in tail
+    fallback = p.body(live, '0000E8C0')
+    for n in range(14, 32):
+        assert fallback.count(f'r{n} = ctx->gpr[{n}];') == len(fallback_calls) + 2
+    reloads = result['nonvolatile_gpr_reloads']
+    assert reloads['candidate'] == reloads['kept'] + reloads['dropped']
+    assert reloads['dropped'] >= 3, reloads
+    copy = int(p.NATIVE_COPY, 16)
+    assert p.solve_nvout({copy: {'sites': [], 'nvout': 0}})[copy] == p.nv.ALL_NVG
     flags = p.body(live, '0000E600')
     before_call, after_call = flags.split('func_0000E610(ctx);')
     assert before_call.count('ctx->cr = (ctx->cr & ~0xFFFFFFF0u)') == 1
@@ -259,6 +330,7 @@ ctx->xer = (ctx->xer & ~(1u << 29)) | ((_r < _a) ? (1u << 29) : 0u); }
     verify = p.generate_program(inputs, table, work / 'verify', verify=True)
     assert verify['scalar_writebacks'] == counts
     assert verify['vector_writebacks'] == result['vector_writebacks']
+    assert verify['nonvolatile_gpr_reloads'] == reloads
 
     solve = p.nv.solve
 
@@ -290,6 +362,7 @@ ctx->xer = (ctx->xer & ~(1u << 29)) | ((_r < _a) ? (1u << 29) : 0u); }
     code = ['#include "ppu_locals.h"', sraw[0]]
     for mode in ('reference', 'live', 'verify', 'wrong'):
         code.extend(f'void {mode}_{a}(ppu_context*);' for a in addresses)
+        code.append(f'void {mode}_0000EFFF(ppu_context* ctx) {{ ms_nonlocal_exit(ctx); }}')
         for unit, original in inputs.items():
             path = original if mode == 'reference' or unit == '083' else work / mode / original.name
             code.append(re.sub(r'\bfunc_(0000E[0-9A-F]{3})\b', rf'{mode}_\1', path.read_text()))
@@ -458,6 +531,11 @@ def main():
                             f'[ppu-liveness] mismatch at guest PC 0000E720: v{n}',
                         ], mismatch
                 print('PASS vector may-dirty diagnostic: both halves of v0 through v19', flush=True)
+                mismatch = subprocess.run([str(binary), '--verify-reload'], capture_output=True, text=True)
+                assert mismatch.returncode < 0 and mismatch.stderr.splitlines() == [
+                    '[ppu-liveness] mismatch at guest PC 0000E800: r20',
+                ], mismatch
+                print('PASS post-drain nonvolatile diagnostic: ' + mismatch.stderr.strip(), flush=True)
         if not (args.sanitize or args.thinlto):
             test_program_lift(work, common)
     # The lifter's PPU_MM_SNAP stays the first line, ahead of the locals (#161).

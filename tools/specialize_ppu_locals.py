@@ -2,11 +2,11 @@
 """PPU register locals with conservative or whole-program writeback.
 
 The iOS pilot retains originals behind MOTORSTORM_PPU_LOCALS=0. macOS ALL can
-opt in to liveness across proved lifted edges. Every converted register is
-reloaded after a call. Never edits a lifted input.
+opt in to liveness and nonvolatile reload suppression across proved lifted
+edges. Never edits a lifted input.
 """
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict, deque
 import hashlib
 import importlib.util
 import json
@@ -62,6 +62,7 @@ TABLE_ROW = re.compile(r'\{ 0x([0-9A-F]{8})ULL, func_\1, "func_\1" \},')
 TAIL_SLOT = re.compile(r'\bg_trampoline_fn\b')
 PROVED_TAIL = re.compile(r'\bg_trampoline_fn = \(void\(\*\)\(void\*\)\)func_[0-9A-F]{8};')
 NATIVE_COPY = '00D18624'
+NV_RELOAD_DENY = {int(NATIVE_COPY, 16)}
 WRITEBACK_MASKS = {
     'GPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'g'),
     'FPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'f'),
@@ -215,6 +216,36 @@ def opaque_summary(original):
     return {'in': (nv.ALLC, tokens), 'sites': [], 'locals': 0, 'plain': True}, unknown_tail
 
 
+def solve_nvout(summaries):
+    """Propagate register changes through calls and tails, including cycles."""
+    outputs = {}
+    callers = defaultdict(set)
+    for address, summary in summaries.items():
+        mask = summary.get('nvout', nv.ALL_NVG)
+        if address in NV_RELOAD_DENY:
+            mask = nv.ALL_NVG
+        for cls, *_ in summary['sites']:
+            kind = cls[0]
+            if kind in ('C', 'T'):
+                target = cls[1]
+                if target not in summaries:
+                    mask = nv.ALL_NVG
+                else:
+                    callers[target].add(address)
+            elif kind in ('I', 'J', 'H', 'S'):
+                mask = nv.ALL_NVG
+        outputs[address] = mask
+    pending = deque(address for address, mask in outputs.items() if mask)
+    while pending:
+        target = pending.popleft()
+        for caller in callers[target]:
+            mask = outputs[caller] | outputs[target]
+            if mask != outputs[caller]:
+                outputs[caller] = mask
+                pending.append(caller)
+    return outputs
+
+
 def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
     """Stage final bodies, solve once, then resolve writeback sites."""
     overlays = overlays or {}
@@ -291,11 +322,15 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
         for summary in summaries.values():
             references.update(cls[1] for cls, _ in summary['in'][1] if cls[0] in ('C', 'T'))
             references.update(cls[1] for cls, *_ in summary['sites'] if cls[0] in ('C', 'T'))
-        missing = (entries | references) - summaries.keys()
+        missing = entries - summaries.keys()
         if missing:
             raise ValueError('Unaccounted entry addresses: ' + ', '.join(f'{a:08X}' for a in sorted(missing)[:10]))
+        # An external callee can reenter any lifted function.
+        unknown_tail |= bool(references - summaries.keys())
         needs = nv.solve(summaries, entries | (summaries.keys() if unknown_tail else set()),
-                         opaque, {}, strict=True)
+                         opaque | (NV_RELOAD_DENY & summaries.keys()), {}, strict=True)
+        nvout = solve_nvout(summaries)
+        reloads = Counter(candidate=0, kept=0, dropped=0)
         counts = {kind: Counter(candidate=0, kept=0, dropped=0) for kind in WRITEBACK_MASKS}
         flag_merges = {kind: Counter(local_removed=0, writeback_removed=0) for kind in ('CR', 'XER')}
         whole_flags = 0
@@ -321,9 +356,15 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
                 markers = [int(i) for i in nv.RE_MARK.findall(match[2])]
                 expected = [i for i, (_, dirty, _, _) in enumerate(summary['sites'])
                             if dirty & summary['locals']]
-                if markers != expected or match[2].count('/*@NV') != len(markers):
+                reload_sites = [int(i) for i in nv.RE_MARKG.findall(match[2])]
+                if markers != expected or match[2].count('/*@NV') != len(markers) + len(reload_sites):
                     raise ValueError(f'Unaccounted writeback sites in func_{match[1]}')
-                if not markers:
+                if reload_sites != list(summary.get('reload_gpr', ())):
+                    raise ValueError(f'Unaccounted reload sites in func_{match[1]}')
+                fixed = summary.get('syscall_gpr', 0)
+                reloads['candidate'] += fixed
+                reloads['kept'] += fixed
+                if not (markers or reload_sites):
                     return match[0]
                 for i in markers:
                     dirty = summary['sites'][i][1] & summary['locals']
@@ -335,7 +376,8 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
                         if kind in flag_merges and candidate and not candidate & masks[i]:
                             if kind != 'CR' or not summary['fixed_cr'].get(i):
                                 flag_merges[kind]['writeback_removed'] += 1
-                return nv.expand(match[0], summary, masks, verify=verify)
+                return nv.expand(match[0], summary, masks, verify=verify,
+                                 nvout=nvout, reload_counts=reloads)
 
             output = FUNCTION.sub(emit, file.read_text())
             if '/*@NV' in output:
@@ -360,6 +402,7 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
             'reasons': reasons,
             'scalar_writebacks': {kind: group for kind, group in counts.items() if kind != 'VR'},
             'vector_writebacks': {'VR': counts['VR']},
+            'nonvolatile_gpr_reloads': reloads,
             'flag_merges': flag_merges,
             'whole_flags': whole_flags,
         }

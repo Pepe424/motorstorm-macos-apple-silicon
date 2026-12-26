@@ -114,6 +114,11 @@ RE_S_SYSC = re.compile(r"lv2_syscall\(ctx\);$")
 RE_S_DRAIN = re.compile(r"DRAIN_TRAMPOLINE\(ctx\);$")
 RE_S_TRAMP = re.compile(r"g_trampoline_fn = \(void\(\*\)\(void\*\)\)\w*func_([0-9A-Fa-f]+);$")
 RE_S_RESTORE = re.compile(r"ctx->gpr\[(\d+)\] = _cs_(\d+);$")
+RE_ENTRY_SNAPSHOT = re.compile(r"uint64_t _cs_(\d+) = ctx->gpr\[\1\];$")
+RE_SNAPSHOT_NAME = re.compile(r"\b_cs_\d+\b")
+RE_NV_GPR = re.compile(r"ctx->gpr\[(1[4-9]|2\d|3[01])\]")
+RE_NV_MEMORY_RESTORE = re.compile(RE_NV_GPR.pattern + r"\s*=\s*vm_(?:stack_)?read64\(")
+ALL_NVG = 0xFFFFC000
 RE_ASSIGN_AFTER = re.compile(r"\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--)")
 RE_PLAIN_ASSIGN = re.compile(r"\s*=(?!=)")
 RE_MEMCPY_SRC = re.compile(r"memcpy\(\s*&?\w+(?:\[[^\]]*\])?\s*,\s*&$")
@@ -292,8 +297,9 @@ class Regs:
             out.append("/*@NVV%s@*/" % ",".join(str(n) for n in nv))
         return " ".join(out)
 
-    def reload_all(self):
-        return " ".join(f"{self.local(k)} = {self._load(k)};" for k in self.keys)
+    def reload_all(self, *, skip_nvg=False):
+        return " ".join(f"{self.local(k)} = {self._load(k)};" for k in self.keys
+                        if not (skip_nvg and k[0] == "g" and 14 <= k[1] <= 31))
 
     def store(self, keys):
         out, crs = [], []
@@ -806,6 +812,8 @@ def _stmt(m, i, end, regs):
         return ("drain", i, e), e
     tm = RE_S_TRAMP.match(text)
     if tm:
+        if regs.strict and text != f"g_trampoline_fn = (void(*)(void*))func_{tm[1]};":
+            raise Bail("an unproved tail target")
         return ("tramp", i, e, ("T", int(tm.group(1), 16))), e
     rm = RE_S_RESTORE.match(text)
     if rm and int(rm.group(1)) in regs.gprs:
@@ -982,6 +990,48 @@ def _dirty(atoms):
                     din[s] = old | d
                     changed = True
     return din
+
+
+def _nv_local_out(atoms, entry, lines):
+    """Local effects at return or tail dispatch. Callee effects are unioned later."""
+    snapshots = set()
+    for line in entry:
+        match = RE_ENTRY_SNAPSHOT.fullmatch(_mask(line).strip())
+        if not match:
+            return ALL_NVG  # frame-slot snapshots hold guest memory, not entry GPRs
+        snapshots.add(int(match[1]))
+    mentions = []
+    for line in lines:
+        restore = RE_S_RESTORE.fullmatch(line.strip())
+        if RE_SNAPSHOT_NAME.search(line) and (
+                not restore or restore[1] != restore[2] or int(restore[2]) not in snapshots):
+            return ALL_NVG
+        if RE_NV_MEMORY_RESTORE.search(line):
+            return ALL_NVG  # a raw memory restore may belong to another frame
+        # Count references as possible writes, including unusual C++ lvalues.
+        mentions.append(sum(1 << n for n in {int(n) for n in RE_NV_GPR.findall(line)}))
+
+    pending = [0]
+    incoming = [None] * len(atoms)
+    incoming[0] = 0
+    result = 0
+    while pending:
+        i = pending.pop()
+        at = atoms[i]
+        mask = incoming[i]
+        if at[K] in ("plain", "branch"):
+            mask |= mentions[at[LI]]
+        elif at[K] == "restore":
+            mask &= ~(1 << at[EXTRA][0])
+        elif at[K] in ("ret", "end", "tramp"):
+            result |= mask
+        for successor in at[SUCC]:
+            previous = incoming[successor]
+            merged = mask | (previous or 0)
+            if merged != previous:
+                incoming[successor] = merged
+                pending.append(successor)
+    return result
 
 
 def _merge_t(a, b):
@@ -1595,19 +1645,26 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         # jump. A compiled function never does; an out-of-line restore
         # routine (_restgpr: `ld r30,-16(r12); ld r31,-8(r12); blr`) does
         # nothing else, and its caller's locals have to follow.
-        nvout = 0
-        for i in sites:
-            if atoms[i][K] in ("ret", "tramp", "end") and din[i]:
-                for key in din[i]:
-                    if key[0] == "g" and key[1] >= 14:
-                        nvout |= 1 << key[1]
-        if nvout:
-            summary["nvout"] = nvout
+        if regs.strict:
+            summary["nvout"] = _nv_local_out(atoms, body_lines[:first], masked)
+        else:
+            nvout = 0
+            for i in sites:
+                if atoms[i][K] in ("ret", "tramp", "end") and din[i]:
+                    for key in din[i]:
+                        if key[0] == "g" and key[1] >= 14:
+                            nvout |= 1 << key[1]
+            if nvout:
+                summary["nvout"] = nvout
         nvg = 0
         for n_ in regs.gprs:
-            if n_ >= 14:
+            if 14 <= n_ <= 31:
                 nvg |= 1 << n_
         summary["nvg"] = nvg
+        if regs.strict:
+            summary["reload_gpr"] = {}
+            summary["syscall_gpr"] = sum(at[K] == "sysc" for at in atoms) * nvg.bit_count()
+            summary["addr"] = addr
         if regs.vrs:
             stored = set()
             for mline in masked:
@@ -1655,10 +1712,17 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         if post:
             ins.setdefault(at[LI], []).append((at[A1], post))
     if reload or live:
-        # After a direct call, r14-r31 are re-read too if the callee hands
-        # some back changed: expand() knows.
+        # Resolve nonvolatile reloads at the drain, where the complete tail
+        # chain has finished.
         after_call = {}
-        if live and not regs.strict:
+        if live and regs.strict:
+            for i, at in enumerate(atoms):
+                if at[K] == "call" and atoms[at[SUCC][0]][K] == "drain":
+                    drain = at[SUCC][0]
+                    target = at[EXTRA][1] if at[EXTRA][0] == "C" and din[i] is not None else None
+                    # Several dispatches can join at a single drain.
+                    after_call[drain] = target if drain not in after_call else None
+        elif live:
             for idx, i in enumerate(sites):
                 at = atoms[i]
                 if at[K] == "call" and at[EXTRA][0] == "C" and any(n_ >= 14 for n_ in regs.gprs):
@@ -1666,7 +1730,10 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         for i, at in enumerate(atoms):
             if at[K] == "drain":
                 text = reload
-                if i in after_call:
+                if live and regs.strict and summary["nvg"]:
+                    summary["reload_gpr"][i] = after_call[i]
+                    text = regs.reload_all(skip_nvg=True) + " /*@NVG%d@*/" % i
+                elif not regs.strict and i in after_call:
                     text = (text + " /*@NVG%d@*/" % after_call[i]).strip()
                 if not text:
                     continue
@@ -1873,7 +1940,8 @@ def names(mask):
     return " ".join(Regs.local(k) for k in CAND if mask & CBIT[k])
 
 
-def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout=None):
+def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout=None,
+           reload_counts=None):
     """A body line with its /*@NVn@*/ marks replaced by the write-backs of
     the CAND registers that changed and are live at that transfer, its
     /*@NVVa,b@*/ marks by the re-read of those vector registers, or nothing,
@@ -1881,9 +1949,26 @@ def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout
     transfer n hands back changed (nvout: addr -> mask)."""
     if "/*@NVG" in line:
         def regs_back(m):
-            callee = summary["sites"][int(m.group(1))][0]
-            back = (nvout or {}).get(callee[1], 0) & summary.get("nvg", 0) if callee[0] == "C" else 0
-            return "".join(" r%d = ctx->gpr[%d];" % (n, n) for n in range(14, 32) if back >> n & 1)
+            idx = int(m.group(1))
+            nvg = summary.get("nvg", 0)
+            dropped = 0
+            if "reload_gpr" in summary:
+                target = summary["reload_gpr"][idx]
+                back = (nvout or {}).get(target, ALL_NVG) & nvg
+                dropped = nvg & ~back
+                if reload_counts is not None:
+                    reload_counts["candidate"] += nvg.bit_count()
+                    reload_counts["kept"] += back.bit_count()
+                    reload_counts["dropped"] += dropped.bit_count()
+            else:
+                callee = summary["sites"][idx][0]
+                back = (nvout or {}).get(callee[1], 0) & nvg if callee[0] == "C" else 0
+            text = "".join(" r%d = ctx->gpr[%d];" % (n, n) for n in range(14, 32) if back >> n & 1)
+            if verify and dropped:
+                pc = summary["addr"]
+                text += "".join(f" PPU_NV_CHECK_G(0x{pc:08X}, {n});"
+                                for n in range(14, 32) if dropped >> n & 1)
+            return text
         line = RE_MARKG.sub(regs_back, line)
     if "/*@NVV" in line:
         line = RE_MARKV.sub((lambda m: " " + " ".join("v%s = ctx->vr[%s];" % (n, n) for n in m.group(1).split(",")))

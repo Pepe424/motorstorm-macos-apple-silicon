@@ -61,6 +61,9 @@ static inline void ms_ppu_poison_vr(T& file, const T& local)
 
 #define PPU_NV_XF(n) ms_ppu_verify_bits(ctx->fpr[n], f##n)
 #define PPU_NV_XV(n) ms_ppu_verify_bits(ctx->vr[n], v##n)
+#define PPU_NV_CHECK_G(pc, n) do { \
+    if (ctx->gpr[n] != r##n) ms_ppu_verify_mismatch(pc, "r" #n); \
+} while (0)
 #define PPU_NV_POISON_G(n) (ctx->gpr[n] = r##n ^ 0xDEADDEADDEADDEADULL)
 #define PPU_NV_POISON_F(n) ms_ppu_poison_fpr(ctx->fpr[n])
 #define PPU_NV_POISON_V(n) ms_ppu_poison_vr(ctx->vr[n], v##n)

@@ -3,8 +3,8 @@ https://github.com/soyjxck/ps3recomp/blob/018024d483ec0e677a029a924cc3f154df528f
 Git blob: 6698bc45ac53913b2c681fb816de29971bd42f35
 License: MIT (adjacent LICENSE, from the same commit).
 
-MotorStorm uses explicit locals and full reloads in all modes. The default
-uses the original conservative writeback. The opt-in macOS whole-program mode
+MotorStorm uses explicit locals. The default uses the original conservative
+writeback and full reloads. The opt-in macOS whole-program mode
 uses the solver with full masks at opaque transfers and for registry and
 opaque returns. Local changes add strict transfer and drain checks, preserve
 the high FPR bits read by fctiw, classify raw vector load definitions, and
@@ -15,5 +15,9 @@ the intended bits. The strict scanner audits full vector destinations and
 source operands of emitted VMX, raw quadword, and permutation helpers.
 Partial writes and instruction-local lane aliases retain the input value
 in liveness. The wrapper allows volatile-vector omissions at proved
-direct calls and poisons both 64-bit halves in verify mode. Frame/memory
-rewrites and ABI-based nonvolatile reload rules remain unused.
+direct calls and poisons both 64-bit halves in verify mode. It suppresses
+r14–r31 reloads at proved direct-call drains using effects closed over direct
+calls and tail jumps. An exact entry-register snapshot can cancel local
+changes. Frame-slot restores and opaque edges force full reloads. Verify
+compares each omitted register at the drain. Frame/memory rewrites and
+ABI-based nonvolatile reload rules remain unused.

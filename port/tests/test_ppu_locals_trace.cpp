@@ -106,10 +106,14 @@ static void ms_nonlocal_exit(ppu_context* c)
 static ppu_context* verifier_context;
 static uint32_t flip_cr, flip_xer;
 static int flip_vr = -1;
+static bool flip_r20;
 static unsigned flip_half;
 static uint64_t ms_verify_timebase()
 {
-    if (flip_vr >= 0) {
+    if (!verifier_context) return 0;
+    if (flip_r20) {
+        verifier_context->gpr[20] ^= 1;
+    } else if (flip_vr >= 0) {
         verifier_context->vr[flip_vr].d[flip_half] ^= 1;
     } else if (flip_cr || flip_xer) {
         verifier_context->cr ^= flip_cr;
@@ -120,7 +124,11 @@ static uint64_t ms_verify_timebase()
     return 0;
 }
 
+#include "ppu_locals.h"
 #define ppu_timebase_now ms_verify_timebase
+#undef vm_read64
+#define vm_read64(a) ms_read(8, a)
+#define vm_stack_read64(a) ms_read(8, a)
 #undef vm_write32
 #define vm_write32(a, v) ms_write(4, a, v)
 #define DRAIN_TRAMPOLINE(ctx) do { \
@@ -133,6 +141,8 @@ static uint64_t ms_verify_timebase()
 #include "liveness.inc"
 #undef DRAIN_TRAMPOLINE
 #undef vm_write32
+#undef vm_stack_read64
+#undef vm_read64
 #undef ppu_timebase_now
 
 struct Result {
@@ -342,6 +352,33 @@ int main(int argc, char** argv) {
         verify_0000E520(&c);
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--verify-reload") == 0) {
+        ppu_context c{};
+        c.gpr[20] = 10;
+        verifier_context = &c;
+        flip_r20 = true;
+        verify_0000E800(&c);
+        return 0;
+    }
+    for (auto enter : {reference_0000E800, live_0000E800, verify_0000E800}) {
+        for (auto skip_tail : {0u, 1u}) {
+            alignas(16) uint8_t bytes[144]{};
+            vm_base = bytes;
+            ppu_context c{};
+            c.gpr[7] = skip_tail;
+            c.gpr[20] = 10;
+            c.gpr[22] = 6;
+            c.fpr[14] = -1.5;
+            c.vr[20].d[0] = 9;
+            enter(&c);
+            assert(c.gpr[20] == 12 && c.gpr[3] == 42);
+            assert(c.gpr[4] == (skip_tail ? 48 : 102));
+            assert(c.fpr[1] == -1.5 && c.vr[20].d[0] == 9);
+            assert(memcmp(bytes + 128, &c.vr[20], 16) == 0);
+            assert(!g_trampoline_fn);
+        }
+    }
+    puts("PASS nonvolatile reloads across direct calls and drained tails");
     check_liveness();
     check_flags();
     check_vectors(false);
