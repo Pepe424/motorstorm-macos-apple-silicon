@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""iOS pilot: register locals and conservative may-dirty writeback.
+"""PPU register locals with conservative or whole-program scalar writeback.
 
-Uses the pinned MIT DOD3 pass, without its ABI liveness, frame/memory rewrites,
-flag splitting, or nonvolatile-register assumptions. Every converted register
-is reloaded after a call. Unknown inputs fail closed; originals remain in the
-generated unit behind MOTORSTORM_PPU_LOCALS=0. Never edits a lifted input.
+The iOS pilot retains originals behind MOTORSTORM_PPU_LOCALS=0. macOS ALL can
+opt in to liveness across proved lifted edges. Every converted register is
+reloaded after a call. Never edits a lifted input.
 """
 import argparse
+from collections import Counter
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = ROOT / 'tools/third_party/ps3recomp/ppu_nv_dirty.py'
@@ -55,6 +56,18 @@ STACK_ACCESS = re.compile(r'\bvm_(read|write)(8|16|32|64)\((ctx->gpr\[1\])(?=[ ,
 TOC_READ = re.compile(r'\bvm_read(8|16|32|64)\((ctx->gpr\[2\] \+ -?0x[0-9A-F]+\))')
 MIN_CONVERTED = 0.95  # every unit converts >= 97% (2026-12-22)
 TRANSFERS = {'DRAIN_TRAMPOLINE', 'ps3_indirect_call', 'ps3_hle_call', 'lv2_syscall'}
+FUNCTION_REF = re.compile(r'\bfunc_([0-9A-Fa-f]{8})\b')
+DEFINITION = re.compile(r'\bfunc_([0-9A-Fa-f]{8})\s*\([^;{}]*\)\s*\{')
+TABLE_ROW = re.compile(r'\{ 0x([0-9A-F]{8})ULL, func_\1, "func_\1" \},')
+TAIL_SLOT = re.compile(r'\bg_trampoline_fn\b')
+PROVED_TAIL = re.compile(r'\bg_trampoline_fn = \(void\(\*\)\(void\*\)\)func_[0-9A-F]{8};')
+NATIVE_COPY = '00D18624'
+SCALAR_MASKS = {
+    'GPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'g'),
+    'FPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'f'),
+    'CTR': nv.CTR,
+}
+PINNED = nv.ALLC & ~sum(SCALAR_MASKS.values())
 
 
 def body(source, address):
@@ -68,6 +81,10 @@ MM_SNAP = '    PPU_MM_SNAP\n'
 
 
 def rewrite(original, address, stats=None):
+    return rewrite_body(original, address, stats)[0]
+
+
+def rewrite_body(original, address, stats, *, live=False, verify=False):
     # The lifter opens each body with PPU_MM_SNAP (declares _mm, no semicolon);
     # the upstream parser rejects it, so keep it ahead of the locals instead.
     snap = original.startswith(MM_SNAP)
@@ -77,28 +94,38 @@ def rewrite(original, address, stats=None):
     # C++. Do not let a new context observer, escaped alias or helper slip by.
     masked = '\n'.join(nv._mask(line) for line in original.splitlines())
     names = set(re.findall(r'\b([A-Za-z_]\w*)\s*\(', masked))
-    unknown = {n for n in names if n not in PURE_HELPERS | TRANSFERS
+    transfers = TRANSFERS | {'ps3_indirect_call_to'} if live else TRANSFERS
+    unknown = {n for n in names if n not in PURE_HELPERS | transfers
                and not re.fullmatch(r'func_[0-9A-F]{8}', n)}
     if unknown:
         raise ValueError(f'Unreviewed helpers in {address}: {sorted(unknown)}')
     residual = re.sub(r'ctx->(?:gpr|fpr|vr)\[\d+\]|ctx->(?:cr|xer|ctr|lr|vscr)\b', '', masked)
     residual = re.sub(r'\b(?:func_[0-9A-F]{8}|DRAIN_TRAMPOLINE|ps3_indirect_call|lv2_syscall)\(ctx\)', '', residual)
     residual = re.sub(r'ps3_hle_call\(0x[0-9A-Fa-f]+u?, ctx\)', '', residual)
+    if live:
+        residual = re.sub(r'ps3_indirect_call_to\(ctx, (?:_t|0x[0-9A-Fa-f]+u?)\)', '', residual)
     if re.search(r'\bctx\b', residual):
         raise ValueError(f'Unreviewed context use in {address}')
     if re.search(r'\b(?:r\d+|f\d+|v\d+|cr|xer|ctr)\b', residual):
         raise ValueError(f'Local name collision in {address}')
-    # Every register is observable at transfers; no dead-register elimination.
+    # Register selection and the full reload set are shared by all modes.
     sets = [set(map(int, re.findall(r'ctx->' + kind + r'\[(\d+)\]', masked)))
             for kind in ('gpr', 'fpr', 'vr')]
     sprs = set(re.findall(r'ctx->(cr|xer|ctr)\b', masked))
     regs = nv.Regs(*sets, sprs)
     reload = ' '.join(f'{regs.local(k)} = {regs.file(k)};' for k in regs.keys)
-    result, _ = nv.rewrite(original.splitlines(), int(address, 16), *sets, sprs,
-                           '    ' + regs.decl(), reload, stats=stats, live=False)
+    result, summary = nv.rewrite(original.splitlines(), int(address, 16), *sets, sprs,
+                                 '    ' + regs.decl(), reload, stats=stats, live=live,
+                                 verify=verify, strict=live)
     if result is None:
-        raise ValueError(f'Unsupported control flow in {address}: {stats}')
-    return (MM_SNAP if snap else '') + '\n'.join(result) + '\n'
+        reason = next(iter(stats.get('why', {})), 'parser rejected body') if stats else 'parser rejected body'
+        raise ValueError(f'Unsupported control flow in {address}: {reason}')
+    return (MM_SNAP if snap else '') + '\n'.join(result) + '\n', summary
+
+
+def lower_stack(original):
+    original = STACK_ACCESS.sub(r'vm_stack_\1\2(\3', original)
+    return TOC_READ.sub(r'vm_stack_read\1(\2', original)
 
 
 def generate(source, unit):
@@ -138,8 +165,7 @@ def generate_all(source, keep_fifo_pack=False):
         if keep_fifo_pack and address in {'00D2F680', '00D2F838'}:
             report['kept'] += 1
             return m[0]
-        original = STACK_ACCESS.sub(r'vm_stack_\1\2(\3', original)
-        original = TOC_READ.sub(r'vm_stack_read\1(\2', original)
+        original = lower_stack(original)
         try:
             optimized = rewrite(original, address, {})
         except ValueError as error:
@@ -152,14 +178,240 @@ def generate_all(source, keep_fifo_pack=False):
     return '#include "ppu_locals.h"\n' + FUNCTION.sub(replace, source), report
 
 
+def registry(source):
+    match = re.search(
+        r'\bfunction_table\[\] = \{\n(.*?)^\};\nconst uint64_t function_table_count = (\d+);',
+        source, re.M | re.S)
+    if not match:
+        raise ValueError('Unrecognized function table')
+    table, count = match.groups()
+    rows = table.strip().splitlines()
+    if not rows or rows.pop().strip() != '{ 0, NULL, NULL }':
+        raise ValueError('Missing function table sentinel')
+    entries = set()
+    for row in rows:
+        match = TABLE_ROW.fullmatch(row.strip())
+        if not match or int(match[1], 16) in entries:
+            raise ValueError(f'Unrecognized or duplicate registry row: {row.strip()}')
+        entries.add(int(match[1], 16))
+    if not entries or len(entries) != int(count):
+        raise ValueError('Incorrect function table count')
+    return entries
+
+
+def opaque_summary(original):
+    # A rejected body can call any named entry even if its call syntax is
+    # unfamiliar. Its own continuations can observe all registers.
+    masked = '\n'.join(nv._mask(line) for line in original.splitlines())
+    refs = {int(address, 16) for address in FUNCTION_REF.findall(masked)}
+    tokens = tuple((('C', address), nv.ALLC) for address in sorted(refs))
+    unknown_tail = bool(TAIL_SLOT.search(PROVED_TAIL.sub('', masked)))
+    return {'in': (nv.ALLC, tokens), 'sites': [], 'locals': 0, 'plain': True}, unknown_tail
+
+
+def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
+    """Stage final bodies, solve once, then resolve writeback sites."""
+    overlays = overlays or {}
+    entries = registry(table)
+    summaries, reports = {}, {}
+    opaque, references = set(), set()
+    unknown_tail = False
+    output_dir.mkdir(parents=True, exist_ok=True)
+    input_paths = {path.resolve() for path in inputs.values()}
+    if any((output_dir / f'ppu_recomp_{unit}.cpp').resolve() in input_paths for unit in inputs):
+        raise ValueError('Refusing to overwrite an input unit')
+    with tempfile.TemporaryDirectory(prefix='.staging-', dir=output_dir) as folder:
+        stage = Path(folder)
+        for unit, path in sorted(inputs.items()):
+            source = path.read_text()
+            definitions = Counter(int(a, 16) for a in DEFINITION.findall(source))
+            recognized = Counter(int(m[1], 16) for m in FUNCTION.finditer(source))
+            if not recognized or definitions != recognized:
+                raise ValueError(f'Unaccounted definitions in unit {unit}')
+            if any(n != 1 for n in recognized.values()) or recognized.keys() & summaries.keys():
+                raise ValueError(f'Duplicate definitions in unit {unit}')
+            pinned, patch = overlays.get(unit, (set(), None))
+            if pinned - recognized.keys():
+                raise ValueError(f'Unaccounted overlay addresses in unit {unit}')
+            report = {'converted': 0, 'kept': 0, 'reasons': Counter(), 'pinned': len(pinned)}
+
+            def mark_opaque(address, original):
+                nonlocal unknown_tail
+                summaries[address], unresolved = opaque_summary(original)
+                opaque.add(address)
+                unknown_tail |= unresolved
+
+            def prepare(match):
+                address, original = int(match[1], 16), match[2]
+                references.update(int(a, 16) for a in FUNCTION_REF.findall(original))
+                if unit == '083':
+                    mark_opaque(address, original)
+                    return match[0]
+                original = lower_stack(original)
+                try:
+                    if address in pinned:
+                        optimized = rewrite(original, match[1], {})
+                        mark_opaque(address, original)
+                    else:
+                        optimized, summaries[address] = rewrite_body(
+                            original, match[1], {}, live=True, verify=verify)
+                    report['converted'] += 1
+                except ValueError as error:
+                    mark_opaque(address, original)
+                    report['kept'] += 1
+                    reason = str(error).split(' in ')[0]
+                    if reason == 'Unsupported control flow':
+                        reason = str(error).split(': ', 1)[1]
+                    report['reasons'][reason] += 1
+                    optimized = original
+                return match[0][:match.start(2) - match.start()] + optimized + '}'
+
+            prepared = FUNCTION.sub(prepare, source)
+            if unit == '083':
+                continue
+            total = report['converted'] + report['kept']
+            if report['converted'] < MIN_CONVERTED * total:
+                raise ValueError(f"Unit {unit}: only {report['converted']} of {total} converted: {report['reasons']}")
+            if patch:
+                prepared = patch(prepared)
+                for address in pinned:
+                    final, unresolved = opaque_summary(body(prepared, f'{address:08X}'))
+                    previous = summaries[address]
+                    previous['in'] = (nv.ALLC, tuple(sorted(set(previous['in'][1]) | set(final['in'][1]))))
+                    unknown_tail |= unresolved
+            (stage / f'ppu_recomp_{unit}.cpp').write_text('#include "ppu_locals.h"\n' + prepared)
+            reports[unit] = report
+
+        for summary in summaries.values():
+            references.update(cls[1] for cls, _ in summary['in'][1] if cls[0] in ('C', 'T'))
+            references.update(cls[1] for cls, *_ in summary['sites'] if cls[0] in ('C', 'T'))
+        missing = (entries | references) - summaries.keys()
+        if missing:
+            raise ValueError('Unaccounted entry addresses: ' + ', '.join(f'{a:08X}' for a in sorted(missing)[:10]))
+        needs = nv.solve(summaries, entries | (summaries.keys() if unknown_tail else set()),
+                         opaque, {}, strict=True)
+        counts = {kind: Counter(candidate=0, kept=0, dropped=0) for kind in SCALAR_MASKS}
+        outputs = []
+        for unit, report in reports.items():
+            name = f'ppu_recomp_{unit}.cpp'
+            file = stage / name
+
+            def emit(match):
+                address = int(match[1], 16)
+                summary = summaries[address]
+                masks = [mask | PINNED for mask in needs[address]]
+                markers = [int(i) for i in nv.RE_MARK.findall(match[2])]
+                expected = [i for i, (_, dirty, _, _) in enumerate(summary['sites'])
+                            if dirty & summary['locals']]
+                if markers != expected or match[2].count('/*@NV') != len(markers):
+                    raise ValueError(f'Unaccounted writeback sites in func_{match[1]}')
+                if not markers:
+                    return match[0]
+                for i in markers:
+                    dirty = summary['sites'][i][1] & summary['locals']
+                    for kind, group in SCALAR_MASKS.items():
+                        candidate = dirty & group
+                        counts[kind]['candidate'] += candidate.bit_count()
+                        counts[kind]['kept'] += (candidate & masks[i]).bit_count()
+                        counts[kind]['dropped'] += (candidate & ~masks[i]).bit_count()
+                return nv.expand(match[0], summary, masks, verify=verify)
+
+            output = FUNCTION.sub(emit, file.read_text())
+            if '/*@NV' in output:
+                raise ValueError(f'Unresolved writeback marker in unit {unit}')
+            file.write_text(output)
+            info = file.with_suffix('.json')
+            info.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+            outputs.extend((file, info))
+
+        reasons = Counter()
+        for report in reports.values():
+            reasons.update(report['reasons'])
+        result = {
+            'mode': 'verify' if verify else 'live',
+            'units': len(reports),
+            'entries': len(summaries),
+            'registered': len(entries),
+            'opaque_entries': len(opaque),
+            'unknown_tail': unknown_tail,
+            'converted': sum(r['converted'] for r in reports.values()),
+            'kept': sum(r['kept'] for r in reports.values()),
+            'reasons': reasons,
+            'scalar_writebacks': counts,
+        }
+        report_file = stage / 'liveness.json'
+        report_file.write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+        for file in (*outputs, report_file):
+            file.replace(output_dir / file.name)
+    return result
+
+
+def program_overlays(recomp_dir, native_copy, menu_probe):
+    from functools import partial
+    import patch_boost_window as boost
+    import patch_frame_step_scale as scale
+    import patch_menu_probe as menu
+    import patch_native_copy as copy
+
+    def timing(source, unit, patches):
+        for patch in patches:
+            source = patch(source, unit)
+        return source
+
+    overlays = {}
+    for unit in sorted(scale.SITES.keys() | boost.SITES.keys() | (set(menu.UNITS) if menu_probe else set())):
+        pinned = scale.SITES.get(unit, {}).keys() | boost.SITES.get(unit, {}).keys()
+        patches = []
+        if unit in scale.SITES:
+            patches.append(scale.patch)
+        if unit in boost.SITES:
+            patches.append(boost.patch)
+        if menu_probe and unit in menu.UNITS:
+            pinned |= menu.UNSCALED_SITES.get(unit, {}).keys()
+            patches.append(menu.patch)
+        overlays[unit] = ({int(a, 16) for a in pinned}, partial(timing, unit=unit, patches=patches))
+    native_patch = None
+    if native_copy:
+        original = (recomp_dir / 'ppu_recomp_091.cpp').read_text()
+        native_patch = partial(copy.patch, original)
+    overlays['091'] = ({int(NATIVE_COPY, 16)}, native_patch)
+    return overlays
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--unit', required=True)
+    parser.add_argument('--unit')
     parser.add_argument('--all', action='store_true', help='Convert every accepted function')
     parser.add_argument('--keep-fifo-pack', action='store_true', help='Keep the FIFO pack and refill verbatim')
-    parser.add_argument('--input', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--input', type=Path)
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--mode', choices=('conservative', 'live', 'verify'), default='conservative')
+    parser.add_argument('--recomp-dir', type=Path)
+    parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--input-unit', nargs=2, action='append', default=[])
+    parser.add_argument('--native-copy', action='store_true')
+    parser.add_argument('--menu-probe', action='store_true')
     args = parser.parse_args()
+    if args.mode != 'conservative':
+        if not args.recomp_dir or not args.output_dir or args.unit or args.input or args.output:
+            parser.error('Whole-program modes require --recomp-dir and --output-dir')
+        units = {f'{i:03d}': args.recomp_dir / f'ppu_recomp_{i:03d}.cpp' for i in range(96)}
+        overrides = {unit: Path(path) for unit, path in args.input_unit}
+        if overrides.keys() - units.keys() or len(overrides) != len(args.input_unit) or '083' not in overrides:
+            parser.error('Supply unique --input-unit overrides including the final counting-wait unit 083')
+        if set(args.recomp_dir.glob('ppu_recomp_[0-9]*.cpp')) != set(units.values()):
+            parser.error('Expected original lifted units 000..095')
+        units.update(overrides)
+        table = (args.recomp_dir / 'ppu_recomp_table.cpp').read_text()
+        result = generate_program(units, table, args.output_dir, verify=args.mode == 'verify',
+                                  overlays=program_overlays(args.recomp_dir, args.native_copy, args.menu_probe))
+        total = result['converted'] + result['kept']
+        print(f"PPU locals {args.mode}: {result['units']} units, {result['converted']}/{total} "
+              f"converted ({result['converted'] / total:.2%})")
+        print(json.dumps(result, sort_keys=True))
+        return
+    if not args.unit or not args.input or not args.output:
+        parser.error('Conservative mode requires --unit, --input and --output')
     if args.input.resolve() == args.output.resolve():
         parser.error('Refusing to overwrite the original lift')
     if not args.all and args.unit not in FUNCTIONS:

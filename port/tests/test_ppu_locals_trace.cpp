@@ -1,6 +1,7 @@
 #include "ppu_recomp.h"
 #include <algorithm>
 #include <cassert>
+#include <csetjmp>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -76,10 +77,42 @@ void ms_call(ppu_context* c, unsigned tag) {
     if ((rng & 3)==0) c->trampoline_fn=tail;
 }
 extern "C" void ps3_indirect_call(ppu_context* c) { ms_call(c,0xdead0001); }
+extern "C" void ps3_indirect_call_to(ppu_context* c, uint32_t target) { ms_call(c, target); }
 extern "C" void ps3_hle_call(unsigned n, ppu_context* c) { ms_call(c,n); }
 extern "C" void lv2_syscall(ppu_context* c) { ms_call(c,0xdead0002); }
 struct Entry { unsigned address; void (*reference)(ppu_context*); void (*candidate)(ppu_context*); };
 #include "entries.inc"
+
+static std::jmp_buf nonlocal_exit;
+static void ms_nonlocal_exit(ppu_context* c)
+{
+    assert(c->gpr[8] == 51 && c->gpr[9] == 52);
+    uint64_t bits;
+    memcpy(&bits, &c->fpr[0], sizeof bits);
+    assert(bits == 0x8000000000000000ULL);
+    std::longjmp(nonlocal_exit, 1);
+}
+static ppu_context* verifier_context;
+static uint64_t ms_verify_timebase()
+{
+    ++verifier_context->gpr[8];
+    return 0;
+}
+
+#define ppu_timebase_now ms_verify_timebase
+#undef vm_write32
+#define vm_write32(a, v) ms_write(4, a, v)
+#define DRAIN_TRAMPOLINE(ctx) do { \
+    while (g_trampoline_fn) { \
+        auto* next = g_trampoline_fn; \
+        g_trampoline_fn = nullptr; \
+        next(ctx); \
+    } \
+} while (0)
+#include "liveness.inc"
+#undef DRAIN_TRAMPOLINE
+#undef vm_write32
+#undef ppu_timebase_now
 
 struct Result {
     std::vector<uint8_t> events;
@@ -100,7 +133,44 @@ static Result run(void(*fn)(ppu_context*), unsigned trial) {
     try { fn(&c); complete=true; ++returns; } catch(const Stop&) {}
     return {trace,memory,c,c.trampoline_fn,complete};
 }
-int main() {
+static void check_liveness()
+{
+    for (auto entry : { Entry{0xE100, reference_0000E100, live_0000E100},
+                        Entry{0xE100, reference_0000E100, verify_0000E100},
+                        Entry{0xE510, reference_0000E510, live_0000E510},
+                        Entry{0xE510, reference_0000E510, verify_0000E510} }) {
+        Result a = run(entry.reference, 0), b = run(entry.candidate, 0);
+        assert(a.complete && b.complete && !a.trampoline && !b.trampoline);
+        assert(a.events == b.events && a.bytes == b.bytes);
+        assert(memcmp(&a.ctx, &b.ctx, sizeof a.ctx) == 0);
+    }
+
+    static ppu_context nonlocal_context;
+    for (auto enter : {reference_0000E110, live_0000E110, verify_0000E110}) {
+        nonlocal_context = {};
+        if (setjmp(nonlocal_exit) == 0) {
+            enter(&nonlocal_context);
+            assert(false && "Expected nonlocal exit");
+        }
+    }
+    puts("PASS cross-unit chain, split entry, caller continuation, full reload, opaque calls and nonlocal exit");
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && strcmp(argv[1], "--wrong-mask") == 0) {
+        ppu_context c{};
+        wrong_0000E100(&c);
+        assert(c.gpr[10] == (42 ^ 0xDEADDEADDEADDEADULL));
+        fprintf(stderr, "poison reached r8 at guest PC 0000E300\n");
+        return 1;
+    }
+    if (argc == 2 && strcmp(argv[1], "--verify-mismatch") == 0) {
+        ppu_context c{};
+        verifier_context = &c;
+        verify_0000E520(&c);
+        return 0;
+    }
+    check_liveness();
     unsigned trials=0;
     for(const auto& e:entries) {
         unsigned before_calls=calls, before_returns=returns;

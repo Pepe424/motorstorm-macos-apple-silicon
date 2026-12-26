@@ -103,12 +103,13 @@ RE_TOK = re.compile(r"ctx->(?:gpr\[(\d+)\]|fpr\[(\d+)\]|vr\[(\d+)\]|(cr|xer|ctr|
 RE_LABEL = re.compile(r"(loc_[0-9A-Fa-f]{8}):")
 RE_CASE = re.compile(r"(?:case\b[^:;{}]*|default\s*):")
 RE_KW = re.compile(r"(if|else|switch|for|while|do|goto|return)\b")
-RE_XFER = re.compile(r"\b\w*func_[0-9A-Fa-f]+\(ctx\)|ps3_indirect_call\(ctx\)|ps3_hle_call\(|"
+RE_XFER = re.compile(r"\b\w*func_[0-9A-Fa-f]+\(ctx\)|ps3_indirect_call\(ctx\)|ps3_indirect_call_to\(|ps3_hle_call\(|"
                      r"lv2_syscall\(ctx\)|g_trampoline_fn\b|\breturn\b|\bgoto\b|DRAIN_TRAMPOLINE")
 RE_S_GOTO = re.compile(r"goto (loc_[0-9A-Fa-f]{8});$")
 RE_S_RET = re.compile(r"return;$")
 RE_S_CALL = re.compile(r"(?:\w*func_([0-9A-Fa-f]+)\(ctx\)|(ps3_indirect_call)\(ctx\)|"
                        r"(ps3_hle_call)\(0x[0-9A-Fa-f]+u?, ctx\));$")
+RE_S_CALL_TO = re.compile(r"ps3_indirect_call_to\(ctx, (?:_t|0x[0-9A-Fa-f]+u?)\);$")
 RE_S_SYSC = re.compile(r"lv2_syscall\(ctx\);$")
 RE_S_DRAIN = re.compile(r"DRAIN_TRAMPOLINE\(ctx\);$")
 RE_S_TRAMP = re.compile(r"g_trampoline_fn = \(void\(\*\)\(void\*\)\)\w*func_([0-9A-Fa-f]+);$")
@@ -227,6 +228,7 @@ class Regs:
         self.gprs, self.fprs, self.vrs, self.sprs = set(gprs), set(fprs), set(vrs), set(sprs)
         self.crfs = set(crfs)
         self.split = split
+        self.strict = False
         self.hist = None                    # PPU_NV_CTX: see _ctx_note
         order = [("g", n) for n in sorted(self.gprs)] + [("f", n) for n in sorted(self.fprs)] + \
                 [("v", n) for n in sorted(self.vrs)] + [("s", n) for n in sorted(self.sprs)] + \
@@ -305,7 +307,7 @@ class Regs:
             out.append(_cr_store(crs))
         return " ".join(out)
 
-    def check(self, keys, addr):
+    def check(self, keys, addr, identify=False):
         """One comparison of the locals `keys` with the file: an OR of their
         differences, so that a transfer costs one branch however many
         registers it leaves alone (a branch each tripled the build)."""
@@ -327,6 +329,11 @@ class Regs:
                 terms.append("(uint64_t)(ctx->%s ^ %s)" % (k[1], k[1]))
         if not terms:
             return ""
+        if identify:
+            names = [self.local(k) for k in sorted(keys, key=self.order.get)]
+            register = "".join(f'{term} ? "{name}" : ' for term, name in zip(terms[:-1], names))
+            return (f'if (({" | ".join(terms)}) != 0) '
+                    f'ms_ppu_verify_mismatch(0x{addr:08X}, {register}"{names[-1]}");')
         return "if (PPU_UNLIKELY((%s) != 0)) ppu_nv_differs(ctx, 0x%08X);" % (" | ".join(terms), addr)
 
     def rename(self, text):
@@ -582,7 +589,8 @@ def _scan(m, a, b, regs, simple):
             # written whole, and not read, as the result of a vector helper
             # or the destination of a memcpy (lvx)
             name, idx = _enclosing_call(m, a, t.start()) if d else (None, -1)
-            if simple and d and idx == 0 and _vr_writer(name) and m[a:t.start()].rstrip().endswith("&"):
+            writer = _vr_writer(name) or (regs.strict and name == "vm_raw_ld16")
+            if simple and d and idx == 0 and writer and m[a:t.start()].rstrip().endswith("&"):
                 must |= bit
             else:
                 use |= bit
@@ -611,6 +619,10 @@ def _stmt(m, i, end, regs):
             may = frozenset([dst]) if dst[1] in regs.fprs else EMPTY
             must = CBIT.get(dst, 0) if dst[1] in regs.fprs else 0
             use = CBIT.get(src, 0) if src[1] in regs.fprs else 0
+            if regs.strict:
+                # The lift preserves the high word, including at opaque observers.
+                use |= must
+                must = 0
             if regs.hist is not None:
                 regs.hist["W fctiw <fpr>"] = regs.hist.get("W fctiw <fpr>", 0) + 1
             return ("plain", i, fm.end(), may, must, use), fm.end()
@@ -631,6 +643,8 @@ def _stmt(m, i, end, regs):
         if j >= end or m[j] != "(":
             raise Bail("if without a condition")
         k = _close(m, j, end)
+        if regs.strict and RE_XFER.search(m, j, k):
+            raise Bail("a transfer inside an if condition")
         may, _, use = _scan(m, j, k + 1, regs, False)
         then, e = _stmt(m, _ws(m, k + 1, end), end, regs)
         els = None
@@ -643,6 +657,8 @@ def _stmt(m, i, end, regs):
         if j >= end or m[j] != "(":
             raise Bail("switch without an expression")
         k = _close(m, j, end)
+        if regs.strict and RE_XFER.search(m, j, k):
+            raise Bail("a transfer inside a switch expression")
         b = _ws(m, k + 1, end)
         if b >= end or m[b] != "{":
             raise Bail("switch without a body")
@@ -695,6 +711,11 @@ def _stmt(m, i, end, regs):
     if cm:
         cls = ("C", int(cm.group(1), 16)) if cm.group(1) else ("I",) if cm.group(2) else ("H",)
         return ("call", i, e, cls), e
+    if regs.strict:
+        if RE_S_CALL_TO.fullmatch(text):
+            return ("call", i, e, ("I",)), e
+        if re.fullmatch(r"(?:break|continue)\s*;", text):
+            raise Bail("an unmodeled break or continue")
     if RE_S_SYSC.match(text):
         return ("sysc", i, e), e
     if RE_S_DRAIN.match(text):
@@ -1323,7 +1344,7 @@ def rewrite_function(body_lines, addr, verify=False, stats=None, live=None, spli
 
 
 def rewrite(body_lines, addr, gprs, fprs, vrs, sprs, decl_line, reload, verify=False, stats=None,
-            live=None):
+            live=None, strict=False):
     """The body with locals for its registers and write-backs of what changed.
 
     body_lines  the lifter's statements, still spelt with ctx->...
@@ -1338,6 +1359,7 @@ def rewrite(body_lines, addr, gprs, fprs, vrs, sprs, decl_line, reload, verify=F
     if live is None:
         live = LIVE_ON
     regs = Regs(gprs, fprs, vrs, sprs)
+    regs.strict = strict
     if CTX_ON and stats is not None:
         regs.hist = stats.setdefault("ctx", {})
     try:
@@ -1369,6 +1391,19 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
                     raise Bail("a register restore sharing its line")
                 restore_lines.add(li)
     atoms = _lower(flat)
+    if regs.strict:
+        drains = {i for i, at in enumerate(atoms) if at[K] == "drain"}
+        paired = set()
+        for at in atoms:
+            for successor in at[SUCC]:
+                if successor in drains:
+                    if at[K] != "call":
+                        raise Bail("a drain with a non-call predecessor")
+                    paired.add(successor)
+            if at[K] == "tramp" and (len(at[SUCC]) != 1 or atoms[at[SUCC][0]][K] != "ret"):
+                raise Bail("a tail assignment without an immediate return")
+        if drains != paired or 0 in drains:
+            raise Bail("an unpaired drain")
     din = _dirty(atoms)
     n = len(atoms)
     # A return straight after a call or a tail jump: nothing was reloaded in
@@ -1435,7 +1470,12 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         if whole:
             ssum = [(c, dm, (al | whole) if c[0] in ("C", "I", "J", "S") else al, at_)
                     for (c, dm, al, at_) in ssum]
-        summary = {"in": (bl[0] | whole, tuple(bt[0].items())), "sites": ssum, "locals": regs.cand}
+        entry_reads = bl[0] | whole
+        if regs.strict:
+            for line in body_lines[:first]:
+                for token in RE_TOK.finditer(_mask(line)):
+                    entry_reads |= CBIT.get(regs.key(token), 0)
+        summary = {"in": (entry_reads, tuple(bt[0].items())), "sites": ssum, "locals": regs.cand}
         # v20-v31: a function that assigns one saves it first (stvx: the
         # register is the source of a memcpy into guest memory) and restores
         # it. One that assigns one it never stores is a restore routine, or
@@ -1488,7 +1528,7 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         else:
             text = regs.store(d)
         if verify and not stale[i]:
-            text = (regs.check(all_regs - d, addr) + " " + text).strip()
+            text = (regs.check(all_regs - d, addr, identify=regs.strict) + " " + text).strip()
         n_points += 1
         n_flush += len(d)
         if k == "end":
@@ -1506,7 +1546,7 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         # After a direct call, r14-r31 are re-read too if the callee hands
         # some back changed: expand() knows.
         after_call = {}
-        if live:
+        if live and not regs.strict:
             for idx, i in enumerate(sites):
                 at = atoms[i]
                 if at[K] == "call" and at[EXTRA][0] == "C" and any(n_ >= 14 for n_ in regs.gprs):
@@ -1555,7 +1595,7 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
 # The whole program
 # --------------------------------------------------------------------------
 
-def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None):
+def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None, strict=False):
     """need[addr] = the CAND mask to write back at each of the function's
     transfers (in the order of its summary's sites).
 
@@ -1582,6 +1622,9 @@ def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None):
     live_in = {a: 0 for a in summaries}
     live_out = {a: RETS for a in summaries}   # native callers read the ABI's results
     callable_addrs = set(callable_addrs) & set(summaries)
+    if strict:
+        for f in callable_addrs | set(hooked):
+            live_out[f] = ALLC
     # An indirect call is held to the ABI: its target reads the argument
     # registers, and what follows it reads the result registers. Followed
     # through the callees instead, both sets fill up with every register
@@ -1614,11 +1657,13 @@ def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None):
     def val_in(f, cls):
         """What the other side of a transfer reads while F's caller waits."""
         c = cls[0]
+        if strict and c in ("I", "J", "H", "S"):
+            return ALLC
         if c == "C" or c == "T":
             g = cls[1]
             if g not in summaries:
                 return ALLC                   # not lifted: unknown code
-            return live_in[g] | (ARGS if g in hooked else 0)
+            return live_in[g] | ((ALLC if strict else ARGS) if g in hooked else 0)
         if c == "I":
             return st["any_in"] | CTR
         if c == "H":

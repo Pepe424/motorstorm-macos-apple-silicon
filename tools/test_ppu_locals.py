@@ -11,8 +11,10 @@ import argparse
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import tempfile
+from unittest.mock import patch
 import specialize_ppu_locals as p
 
 MOCK = r'''
@@ -63,6 +65,167 @@ loc_00001010:
 '''
 
 
+def registry_for(*addresses):
+    rows = ''.join(f'    {{ 0x{a}ULL, func_{a}, "func_{a}" }},\n' for a in addresses)
+    return ('const func_entry function_table[] = {\n' + rows + '    { 0, NULL, NULL }\n};\n'
+            + f'const uint64_t function_table_count = {len(addresses)};\n')
+
+
+def generate_liveness_tests(work):
+    units = {
+        '000': {
+            '0000E100': '''    ctx->gpr[8] = 42;
+    ctx->gpr[7] = 0;
+    ctx->gpr[9] = 11;
+    ctx->fpr[0] = 2.0;
+    ctx->ctr = 7;
+    ctx->vr[0].d[0] = 87;
+    func_0000E200(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    ctx->gpr[3] = ctx->gpr[10] + ctx->gpr[31];
+    ctx->gpr[9] = 13;
+    ctx->fpr[0] = 4.0;
+    ctx->ctr = 9;
+    return;
+''',
+            '0000E110': '''    ctx->gpr[8] = 51;
+    func_0000E410(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    return;
+''',
+        },
+        '001': {
+            '0000E200': '''    g_trampoline_fn = (void(*)(void*))func_0000E204;
+    return;
+''',
+            '0000E204': '''    ctx->gpr[6] = 17;
+    g_trampoline_fn = (void(*)(void*))func_0000E300;
+    return;
+''',
+            '0000E300': '''    if (ctx->gpr[7]) { func_0000E200(ctx); DRAIN_TRAMPOLINE(ctx); }
+    ctx->gpr[10] = ctx->gpr[8] + (ctx->gpr[6] - 17);
+    ctx->gpr[9] = 5;
+    ctx->fpr[0] = 3.0;
+    ctx->ctr = 8;
+    ctx->gpr[31] = 123;
+    vm_write32(0xE300, ctx->vr[0].d[0]);
+    return;
+''',
+        },
+        '083': {
+            '0000E410': '''    func_0000E420(ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    ms_nonlocal_exit(ctx);
+    return;
+''',
+        },
+        '002': {
+            '0000E420': '''    ctx->gpr[9] = ctx->gpr[8] + 1;
+    ctx->fpr[0] = -0.0;
+    return;
+''',
+            '0000E510': '''    ctx->gpr[8] = 71;
+    ps3_hle_call(0xE510u, ctx);
+    DRAIN_TRAMPOLINE(ctx);
+    ctx->gpr[8] = 72;
+    uint32_t _t = 0xE510u;
+    ps3_indirect_call_to(ctx, _t);
+    DRAIN_TRAMPOLINE(ctx);
+    ctx->gpr[8] = 73;
+    lv2_syscall(ctx);
+    return;
+''',
+            '0000E520': '''    ctx->gpr[3] = ctx->gpr[8];
+    ctx->gpr[4] = ppu_timebase_now();
+    return;
+''',
+        },
+    }
+    table = registry_for('0000E100', '0000E110', '0000E510', '0000E520')
+    inputs = {}
+    for unit, bodies in units.items():
+        path = work / f'ppu_recomp_{unit}.cpp'
+        path.write_text(''.join(f'void func_{a}(ppu_context* ctx) {{\n{body}}}\n'
+                                for a, body in bodies.items()))
+        inputs[unit] = path
+    result = p.generate_program(inputs, table, work / 'live')
+    counts = result['scalar_writebacks']
+    assert all(counts[kind]['dropped'] for kind in ('GPR', 'FPR', 'CTR')), counts
+    assert not (work / 'live/ppu_recomp_083.cpp').exists()
+    live = (work / 'live/ppu_recomp_000.cpp').read_text()
+    first = p.body(live, '0000E100')
+    assert 'ctx->gpr[8] = r8;' in first and 'ctx->gpr[9] = r9;' not in first.split('func_0000E200(ctx);')[0]
+    assert first.index('DRAIN_TRAMPOLINE(ctx);') < first.index('r31 = ctx->gpr[31];', first.index('func_0000E200(ctx);'))
+    assert 'ctx->vr[0] = v0;' in first
+    boundary = p.body((work / 'live/ppu_recomp_002.cpp').read_text(), '0000E510')
+    assert boundary.count('ctx->gpr[8] = r8;') == 3, boundary
+    opaque, unknown_tail = p.opaque_summary(
+        'register_callback(&func_0000E420);\ng_trampoline_fn = callback;')
+    assert unknown_tail and opaque['in'] == (p.nv.ALLC, ((('C', 0xE420), p.nv.ALLC),))
+    verify = p.generate_program(inputs, table, work / 'verify', verify=True)
+    assert verify['scalar_writebacks'] == counts
+
+    solve = p.nv.solve
+
+    def wrong_mask(*args, **kwargs):
+        needs = solve(*args, **kwargs)
+        needs[0xE100][0] &= ~p.nv.CBIT['g', 8]
+        return needs
+
+    with patch.object(p.nv, 'solve', wrong_mask):
+        p.generate_program(inputs, table, work / 'wrong', verify=True)
+    wrong = (work / 'wrong/ppu_recomp_000.cpp').read_text()
+    assert 'PPU_NV_POISON_G(8);' in wrong
+    for bad_table in (registry_for('0000E100', '0000E100'), registry_for('0000FFFF')):
+        try:
+            p.generate_program(inputs, bad_table, work / 'rejected')
+        except ValueError as error:
+            assert 'duplicate registry row' in str(error) or 'Unaccounted entry addresses' in str(error)
+        else:
+            raise AssertionError('Accepted malformed entry inventory')
+
+    addresses = [a for bodies in units.values() for a in bodies]
+    code = ['#include "ppu_locals.h"']
+    for mode in ('reference', 'live', 'verify', 'wrong'):
+        code.extend(f'void {mode}_{a}(ppu_context*);' for a in addresses)
+        for unit, original in inputs.items():
+            path = original if mode == 'reference' or unit == '083' else work / mode / original.name
+            code.append(re.sub(r'\bfunc_(0000E[0-9A-F]{3})\b', rf'{mode}_\1', path.read_text()))
+    (work / 'liveness.inc').write_text('\n'.join(code))
+
+
+def test_program_lift(work):
+    from specialize_counting_wait import generate as counting_wait
+    from patch_detail_distance import patch as detail_distance
+    from patch_fov import patch as fov
+
+    recomp = p.ROOT / 'port/recompiled'
+    inputs = {f'{i:03d}': recomp / f'ppu_recomp_{i:03d}.cpp' for i in range(96)}
+    original_copy = inputs['091'].read_text()
+    table = (recomp / 'ppu_recomp_table.cpp').read_text()
+    for unit, hook in [('035', fov), ('060', detail_distance), ('083', counting_wait)]:
+        source = inputs[unit].read_text()
+        inputs[unit] = work / inputs[unit].name
+        inputs[unit].write_text(hook(source))
+    out = work / 'all'
+    result = p.generate_program(inputs, table, out, overlays=p.program_overlays(recomp, True, False))
+    assert result['units'] == len(list(out.glob('ppu_recomp_*.cpp'))) == 95, result
+    assert result['converted'] >= p.MIN_CONVERTED * (result['converted'] + result['kept']), result
+    copy = (out / inputs['091'].name).read_text()
+    assert 'if (!ms_native_copy_00D18624(ctx)) ms_lifted_00D18624(ctx);' in p.body(copy, p.NATIVE_COPY)
+    # Exercise the same conservative copy body with the downstream wrapper off.
+    copy_input = work / 'ppu_recomp_091.cpp'
+    address = p.NATIVE_COPY
+    original = p.body(original_copy, address)
+    copy_input.write_text(f'void func_{address}(ppu_context* ctx) {{\n{original}}}\n')
+    p.generate_program({'091': copy_input}, registry_for(address), work / 'no_copy',
+                       overlays=p.program_overlays(recomp, False, False))
+    no_copy = (work / 'no_copy' / copy_input.name).read_text()
+    assert p.body(no_copy, address) == p.rewrite(p.lower_stack(original), address, {})
+    print(f"PASS whole-program lift: {result['units']} units, "
+          f"{result['converted']}/{result['converted'] + result['kept']} converted, native copy on/off")
+
+
 def generate_tests(work):
     entries, calls = [], {'00002000'}
     for unit, selected in p.FUNCTIONS.items():
@@ -110,6 +273,7 @@ def main():
         work = args.output or Path(folder)
         work.mkdir(parents=True, exist_ok=True)
         generate_tests(work)
+        generate_liveness_tests(work)
         common = ['clang++', '-O2', '-std=gnu++20', '-fno-strict-aliasing', '-fwrapv',
                   '-ffp-contract=off', '-UNDEBUG', '-w', '-DMOTORSTORM_NEON_ARITHMETIC=1',
                   '-include', str(p.ROOT / 'port/ppu_vmx_neon.h')]
@@ -120,11 +284,21 @@ def main():
         for include in (work, p.ROOT/'port/recompiled', p.ROOT/'port',
                         p.ROOT/'vendor/ps3recomp/runtime/ppu', p.ROOT/'vendor/ps3recomp/include'):
             common += ['-I' + str(include)]
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         for name, sources in [('trace', sorted(work.glob('trace_*.cpp'))), ('copy', [])]:
             binary = work / name
             subprocess.run([*common, *map(str, sources), str(p.ROOT / f'port/tests/test_ppu_locals_{name}.cpp'),
                             '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
+            if name == 'trace':
+                wrong = subprocess.run([str(binary), '--wrong-mask'], capture_output=True, text=True)
+                assert wrong.returncode == 1 and 'poison reached r8 at guest PC 0000E300' in wrong.stderr, wrong
+                print('PASS wrong liveness mask: ' + wrong.stderr.strip(), flush=True)
+                mismatch = subprocess.run([str(binary), '--verify-mismatch'], capture_output=True, text=True)
+                assert mismatch.returncode < 0 and '[ppu-liveness] mismatch at guest PC 0000E520: r8' in mismatch.stderr
+                print('PASS may-dirty diagnostic: ' + mismatch.stderr.strip(), flush=True)
+        if not (args.sanitize or args.thinlto):
+            test_program_lift(work)
     # The lifter's PPU_MM_SNAP stays the first line, ahead of the locals (#161).
     out = p.rewrite(p.MM_SNAP + SYNTHETIC, '00001000').splitlines()
     assert out[0] == p.MM_SNAP.rstrip('\n') and out.count(out[0]) == 1, out[:3]
