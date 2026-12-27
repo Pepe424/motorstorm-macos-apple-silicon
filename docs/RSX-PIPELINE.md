@@ -193,6 +193,9 @@ older engine, so upstream fixes were missing. Ported (2026-12-12):
   full-size pass at 4K. RSX texture crossbar swizzles are applied as a
   same-format view swizzle, which does not need that flag. Vulkan/D3D12
   equivalents: avoid mutable-format/typeless targets for full-size passes.
+- **Shadow Gather** (`RSX_METAL_SHADOW_GATHER=1`, default off, restart): each
+  linear shadow lookup reads its 2x2 texels with one `Gather` instead of four
+  `SampleLevel` calls (16 -> 4 in the lit main-scene shaders), bit-identical.
 
 ### 3.7 8-bit sky banding: per-render-pixel dither (B12)
 

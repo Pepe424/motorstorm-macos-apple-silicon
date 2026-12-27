@@ -17740,7 +17740,7 @@ index 5b3d235b..088cc145 100644
  void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32 h);
  
 diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
-index c2c760e8..ed878a66 100644
+index c2c760e8..e56493b6 100644
 --- a/libs/video/rsx_fp_decompiler.c
 +++ b/libs/video/rsx_fp_decompiler.c
 @@ -127,7 +127,8 @@ u32 rsx_fp_program_size(const u8* ucode, u32 max_bytes)
@@ -17921,7 +17921,36 @@ index c2c760e8..ed878a66 100644
  /* Decoded view of one source word. */
  typedef struct {
      u32 type;       /* FP_REG_TYPE_* */
-@@ -1184,13 +1314,13 @@ static int rsx_fp_decompile_internal(
+@@ -546,11 +676,24 @@ static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
+     }
+     out_puts(p, "    float2 position = uv * size - 0.5;\n"
+         "    float2 base = floor(position); float2 fraction = position - base;\n");
+-    for (u32 tap = 0; tap < 4; tap++) {
++    /* One Gather at the corner the four texels share reads the same level-0 values.
++     * Only single-level 2D units get here (rsx_fp_shadow_desc_from_texture). */
++    const char* gather = ps3_env_once("RSX_METAL_SHADOW_GATHER");
++    const int use_gather = gather && atoi(gather);
++    if (use_gather) {
+         snprintf(text, sizeof text,
+-            "    float d%u = %s.SampleLevel(rsx_samp[%u], (base + float2(%s, %s)) / size, 0.0).r;\n"
+-            "    float c%u = _rsx_shadow_cmp%u(reference, d%u);\n",
+-            tap, tex, unit, (tap & 1) ? "1.5" : "0.5", (tap & 2) ? "1.5" : "0.5", tap, unit, tap);
++            "    float4 g = %s.Gather(rsx_samp[%u], (base + 1.0) / size);\n", tex, unit);
++        out_puts(p, text);
++    }
++    for (u32 tap = 0; tap < 4; tap++) {
++        if (use_gather)
++            snprintf(text, sizeof text, "    float d%u = g.%c;\n", tap, "wzxy"[tap]);
++        else
++            snprintf(text, sizeof text,
++                "    float d%u = %s.SampleLevel(rsx_samp[%u], (base + float2(%s, %s)) / size, 0.0).r;\n",
++                tap, tex, unit, (tap & 1) ? "1.5" : "0.5", (tap & 2) ? "1.5" : "0.5");
++        out_puts(p, text);
++        snprintf(text, sizeof text, "    float c%u = _rsx_shadow_cmp%u(reference, d%u);\n", tap, unit, tap);
+         out_puts(p, text);
+     }
+     out_puts(p, "    return (float4)lerp(lerp(c0, c1, fraction.x), lerp(c2, c3, fraction.x), fraction.y);\n}\n");
+@@ -1184,13 +1327,13 @@ static int rsx_fp_decompile_internal(
               * results (DPx/RCP/...) replicate, which is also the hardware
               * behavior. */
              if (has_dest && is_uncond && !set_cond) {
@@ -17937,7 +17966,7 @@ index c2c760e8..ed878a66 100644
              } else {
                  /* Predicated and/or CC-writing instruction. */
                  char buf[1200];
-@@ -1220,6 +1350,8 @@ static int rsx_fp_decompile_internal(
+@@ -1220,6 +1363,8 @@ static int rsx_fp_decompile_internal(
                                   reg, dst_idx, m, m, m, reg, dst_idx, m);
                      }
                      out_puts(&o, buf);
@@ -37935,6 +37964,67 @@ index ce9d4420..68d21dc9 100644
      /* Damage the stored key: the file no longer matches the request. */
      if (path[0]) {
          FILE* f = fopen(path, "r+b");
+diff --git a/libs/video/tests/test_shadow_compare_metal.m b/libs/video/tests/test_shadow_compare_metal.m
+index 6e70daa5..4525b9ab 100644
+--- a/libs/video/tests/test_shadow_compare_metal.m
++++ b/libs/video/tests/test_shadow_compare_metal.m
+@@ -5,9 +5,45 @@
+ #include <math.h>
+ u8* vm_base;
+ u32 cellGcmResolveLocated(int local,u32 off){(void)local;return off;}
++static const float s_texel[4]={.1f,.3f,.6f,.85f}; /* x0y0 x1y0 x0y1 x1y1 */
+ static int checks,failures;
+ #define CHECK(c,n) do{checks++;if(!(c)){failures++;fprintf(stderr,"FAIL %s\n",n);}}while(0)
+ static float expected(unsigned mode,float ref,float d){switch(mode){case 1:return d<ref;case 2:return d==ref;case 3:return d<=ref;case 4:return d>ref;case 5:return d!=ref;case 6:return d>=ref;default:return d;}}
++/* Draws one pixel with `f` over the asymmetric 2x2 texture (level 1 holds .99, which nothing may read). */
++static int draw_pixel(id<MTLFunction>vs,id<MTLFunction>f,const float tc[4],float pixel[4]){
++ static id<MTLTexture>tex,out;static id<MTLSamplerState>samp;NSError*err=nil;
++ if(!tex){
++  MTLTextureDescriptor*td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:2 height:2 mipmapped:YES];td.usage=MTLTextureUsageShaderRead;tex=[s_dev newTextureWithDescriptor:td];
++  const float level1=.99f;[tex replaceRegion:MTLRegionMake2D(0,0,2,2) mipmapLevel:0 withBytes:s_texel bytesPerRow:8];[tex replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:1 withBytes:&level1 bytesPerRow:4];
++  td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:1 height:1 mipmapped:NO];td.usage=MTLTextureUsageRenderTarget;out=[s_dev newTextureWithDescriptor:td];
++  MTLSamplerDescriptor*sd=[MTLSamplerDescriptor new];sd.minFilter=sd.magFilter=MTLSamplerMinMagFilterLinear;sd.mipFilter=MTLSamplerMipFilterLinear;sd.sAddressMode=sd.tAddressMode=MTLSamplerAddressModeClampToEdge;samp=[s_dev newSamplerStateWithDescriptor:sd];}
++ MTLRenderPipelineDescriptor*pd=[MTLRenderPipelineDescriptor new];pd.vertexFunction=vs;pd.fragmentFunction=f;pd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA32Float;id<MTLRenderPipelineState>pipe=[s_dev newRenderPipelineStateWithDescriptor:pd error:&err];if(!pipe)return 0;
++ MTLRenderPassDescriptor*rp=[MTLRenderPassDescriptor renderPassDescriptor];rp.colorAttachments[0].texture=out;rp.colorAttachments[0].loadAction=MTLLoadActionClear;rp.colorAttachments[0].storeAction=MTLStoreActionStore;
++ id<MTLCommandBuffer>cb=[s_queue commandBuffer];id<MTLRenderCommandEncoder>e=[cb renderCommandEncoderWithDescriptor:rp];[e setRenderPipelineState:pipe];[e setVertexBytes:tc length:16 atIndex:0];for(unsigned u=0;u<16;u++){[e setFragmentTexture:tex atIndex:u];[e setFragmentSamplerState:samp atIndex:u];}[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[e endEncoding];[cb commit];[cb waitUntilCompleted];
++ [out getBytes:pixel bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];return cb.status==MTLCommandBufferStatusCompleted&&!cb.error;}
++static float texel(int x,int y){return s_texel[(y<0?0:y>1?1:y)*2+(x<0?0:x>1?1:x)];}
++static int count(const char*s,const char*what){int n=0;for(;(s=strstr(s,what));s++)n++;return n;}
++/* HLSL Gather at the corner shared by a 2x2 block returns (x0y1, x1y1, x1y0, x0y0): w, z, x, y are taps 0-3. */
++static void gather_order(id<MTLFunction>vs){
++ for(int y=-3;y<=3;y++)for(int x=-3;x<=3;x++){
++  char hlsl[512];float tc[4]={0},g[4]={0};snprintf(hlsl,sizeof hlsl,"Texture2D rsx_tex : register(t0);\nSamplerState rsx_samp : register(s0);\nfloat4 main() : SV_Target0 { return rsx_tex.Gather(rsx_samp, (float2(%d, %d) + 1.0) / 2.0); }\n",x,y);
++  CHECK(!rsx_hlsl_to_msl(hlsl,RSX_SHADER_STAGE_FRAGMENT,s_msl,sizeof s_msl,s_log,sizeof s_log)&&count(s_msl,"gather(")==1,"HLSL Gather translates to one MSL gather");
++  id<MTLFunction>f=compile_guest_function(s_msl,"gather order");CHECK(f&&draw_pixel(vs,f,tc,g),"gather draw");
++  CHECK(g[3]==texel(x,y)&&g[2]==texel(x+1,y)&&g[0]==texel(x,y+1)&&g[1]==texel(x+1,y+1),"Gather component order, level 0, clamp to edge");
++  if(!x&&!y)printf("gather at the centre: w%g z%g x%g y%g, texels %g %g %g %g\n",g[3],g[2],g[0],g[1],s_texel[0],s_texel[1],s_texel[2],s_texel[3]);}}
++/* The guest linear comparison against a CPU reference; RSX_METAL_SHADOW_GATHER picks the path, and both must print one hash. */
++static void linear_compare(id<MTLFunction>vs,rsx_state st){
++ const char*env=getenv("RSX_METAL_SHADOW_GATHER");const int gather=env&&atoi(env);const u8*uc=NULL;u64 hash=0xcbf29ce484222325ull;float worst=0;
++ st.textures[0].filter=0x02020000;st.textures[0].image_rect=0x20002;
++ for(unsigned mode=1;mode<7;mode++){
++  st.textures[0].address=(mode<<28)|0x30303;int slot=fp_slot_for(&st,&uc,0);CHECK(slot>=0,"linear comparison compiles");if(slot<0)continue;
++  CHECK(count(s_msl,"gather(")==gather&&count(s_msl,".sample(")==(gather?0:4),"one gather replaces four samples");
++  for(int r=0;r<5;r++)for(int j=-5;j<=21;j+=2)for(int i=-5;i<=21;i+=2){
++   const float ref=(const float[]){.05f,.3f,.45f,.7f,.95f}[r],tc[4]={i/16.f,j/16.f,ref,1};float g[4]={0};CHECK(draw_pixel(vs,s_fp_cache[slot].fn,tc,g),"comparison draw");
++   const float px=tc[0]*2-.5f,py=tc[1]*2-.5f,bx=floorf(px),by=floorf(py),fx=px-bx,fy=py-by;float c[4];for(int t=0;t<4;t++)c[t]=expected(mode,ref,texel((int)bx+(t&1),(int)by+(t>>1)));
++   const float top=c[0]+(c[1]-c[0])*fx,bottom=c[2]+(c[3]-c[2])*fx,d=fabsf(g[0]-(top+(bottom-top)*fy));if(d>worst)worst=d;
++   CHECK(d<=1e-6f,"linear comparison matches the reference");hash=fnv1a64(g,sizeof g,hash);}}
++ printf("linear compare gather=%d hash %016llx worst %g\n",gather,(unsigned long long)hash,worst);}
+ int main(void){@autoreleasepool{
+  s_dev=MTLCreateSystemDefaultDevice();if(!s_dev)return 2;s_queue=[s_dev newCommandQueue];vm_base=calloc(1,4096);
+  rsx_test_fp_instr(vm_base+256,RSX_TEST_FP_OPC(0x18)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_INSRC_TC0|RSX_TEST_FP_END,RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);
+@@ -20,8 +56,9 @@ int main(void){@autoreleasepool{
+  for(unsigned mode=0;mode<8;mode++)for(int refindex=0;refindex<4;refindex++){
+   float tc[4]={refindex==3?1.0f:.5f,refindex==3?1.0f:.5f,refindex==0?.25f:refindex==1?.5f:refindex==2?.75f:1.5f,refindex==3?2.0f:1.0f};st.textures[0].address=(mode<<28)|0x30303;
+   int slot=fp_slot_for(&st,&uc,0);CHECK(slot>=0,"guest TXP compilation");if(slot<0)continue;MTLRenderPipelineDescriptor*pd=[MTLRenderPipelineDescriptor new];pd.vertexFunction=[vl newFunctionWithName:@"vs"];pd.fragmentFunction=s_fp_cache[slot].fn;pd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA32Float;id<MTLRenderPipelineState>pipe=[s_dev newRenderPipelineStateWithDescriptor:pd error:&err];CHECK(pipe!=nil,"actual translated fragment pipeline");if(!pipe)return 2;
+-  MTLRenderPassDescriptor*rp=[MTLRenderPassDescriptor renderPassDescriptor];rp.colorAttachments[0].texture=out;rp.colorAttachments[0].loadAction=MTLLoadActionClear;rp.colorAttachments[0].storeAction=MTLStoreActionStore;id<MTLCommandBuffer>cb=[s_queue commandBuffer];id<MTLRenderCommandEncoder>e=[cb renderCommandEncoderWithDescriptor:rp];[e setRenderPipelineState:pipe];[e setVertexBytes:tc length:sizeof(tc) atIndex:0];[e setFragmentTexture:depth atIndex:0];[e setFragmentSamplerState:sampler atIndex:0];[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[e endEncoding];[cb commit];[cb waitUntilCompleted];CHECK(cb.status==MTLCommandBufferStatusCompleted&&!cb.error,"GPU draw completes");float pixel[4]={0};[out getBytes:pixel bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];float want=expected(mode,tc[2]/tc[3],d);CHECK(fabsf(pixel[0]-want)<1e-6,"stored-depth-to-reference compare or raw endpoint bypass");printf("mode%u reference%g stored%g actual%g expected%g\n",mode,tc[2]/tc[3],d,pixel[0],want);
++  MTLRenderPassDescriptor*rp=[MTLRenderPassDescriptor renderPassDescriptor];rp.colorAttachments[0].texture=out;rp.colorAttachments[0].loadAction=MTLLoadActionClear;rp.colorAttachments[0].storeAction=MTLStoreActionStore;id<MTLCommandBuffer>cb=[s_queue commandBuffer];id<MTLRenderCommandEncoder>e=[cb renderCommandEncoderWithDescriptor:rp];[e setRenderPipelineState:pipe];[e setVertexBytes:tc length:sizeof(tc) atIndex:0];for(unsigned u=0;u<16;u++){[e setFragmentTexture:depth atIndex:u];[e setFragmentSamplerState:sampler atIndex:u];}[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[e endEncoding];[cb commit];[cb waitUntilCompleted];CHECK(cb.status==MTLCommandBufferStatusCompleted&&!cb.error,"GPU draw completes");float pixel[4]={0};[out getBytes:pixel bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];float want=expected(mode,tc[2]/tc[3],d);CHECK(fabsf(pixel[0]-want)<1e-6,"stored-depth-to-reference compare or raw endpoint bypass");printf("mode%u reference%g stored%g actual%g expected%g\n",mode,tc[2]/tc[3],d,pixel[0],want);
+  }
++ gather_order([vl newFunctionWithName:@"vs"]);linear_compare([vl newFunctionWithName:@"vs"],st);
+  MtlDraw draw;memset(&draw,0,sizeof draw);
+  st.textures[0].address=(3u<<28)|0x30303;
+  CHECK(guest_programs_for(&st,&draw)==-1,"active comparison cannot fall back on a missing guest VP");
 diff --git a/libs/video/tests/test_surface_seed.c b/libs/video/tests/test_surface_seed.c
 new file mode 100644
 index 00000000..ab3083ee
