@@ -330,6 +330,26 @@ index f0a6fcb3..b7d078b0 100644
              )
              set_source_files_properties(
                  "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/tests/test_vulkan_direct_present.c"
+diff --git a/docs/SHADOW_COMPARISON.md b/docs/SHADOW_COMPARISON.md
+index d872b35d..d10d67fe 100644
+--- a/docs/SHADOW_COMPARISON.md
++++ b/docs/SHADOW_COMPARISON.md
+@@ -23,9 +23,12 @@ than requiring a native depth texture and comparison sampler. UN coordinates
+ use the bound texture's dimensions. Only referenced active units add shader
+ helpers and cache identity, avoiding unused texture bindings/readbacks.
+ 
+-Supported comparison scope is 2D D24_D8 or D16, one mip level, TEX/TXP and
+-matching nearest or linear min/mag filtering. Active float-depth formats,
+-cubes/other dimensions, multiple mip levels, mismatched filters and
++Supported comparison scope is 2D D24_D8 or D16, TEX/TXP and matching nearest
++or linear min/mag filtering. A linear lookup reads level 0 only: with one mip
++level it is one `Gather` (`RSX_METAL_SHADOW_GATHER=0` turns that off, and iOS
++defaults to off), with more levels always four `SampleLevel` calls. Active
++float-depth formats, cubes/other dimensions, nearest filtering with multiple
++mip levels, mismatched filters and
+ TXB/TXL/TXD/TEXBEM/TXPBEM reject translation with a bounded diagnostic. The
+ engine drops failed pipelines; the legacy Metal path also rejects these
+ failures instead of its ordinary built-in shader fallback. Other standalone
 diff --git a/include/ps3emu/guest_read_sync.h b/include/ps3emu/guest_read_sync.h
 new file mode 100644
 index 00000000..f2d6791b
@@ -17740,10 +17760,20 @@ index 5b3d235b..088cc145 100644
  void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32 h);
  
 diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
-index c2c760e8..fc4e2c37 100644
+index c2c760e8..d3368198 100644
 --- a/libs/video/rsx_fp_decompiler.c
 +++ b/libs/video/rsx_fp_decompiler.c
-@@ -127,7 +127,8 @@ u32 rsx_fp_program_size(const u8* ucode, u32 max_bytes)
+@@ -15,6 +15,9 @@
+ #include <string.h>
+ #include "ps3emu/log_first.h"
+ #include "ps3emu/ps3_env_once.h"
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
+ 
+ /* ---- DWORD 0 (OPDEST) --------------------------------------------------- */
+ #define FP_END              (1u << 0)
+@@ -127,7 +130,8 @@ u32 rsx_fp_program_size(const u8* ucode, u32 max_bytes)
          if (((w1 & FP_REG_TYPE_MASK) >> FP_REG_TYPE_SHIFT) == FP_REG_TYPE_CONST ||
              ((w2 & FP_REG_TYPE_MASK) >> FP_REG_TYPE_SHIFT) == FP_REG_TYPE_CONST ||
              ((w3 & FP_REG_TYPE_MASK) >> FP_REG_TYPE_SHIFT) == FP_REG_TYPE_CONST) {
@@ -17753,7 +17783,7 @@ index c2c760e8..fc4e2c37 100644
          }
          if (w0 & FP_END) return off;
      }
-@@ -161,8 +162,8 @@ u32 rsx_fp_sanitize_constant_word(u32 w)
+@@ -161,8 +165,8 @@ u32 rsx_fp_sanitize_constant_word(u32 w)
      return 0;
  }
  
@@ -17764,7 +17794,7 @@ index c2c760e8..fc4e2c37 100644
  {
      if (!ucode || !out)
          return -1;
-@@ -179,6 +180,7 @@ int rsx_fp_collect_constants(
+@@ -179,6 +183,7 @@ int rsx_fp_collect_constants(
              if (off + 16 > max_bytes ||
                  out->count >= RSX_FP_MAX_INLINE_CONSTANTS)
                  return -1;
@@ -17772,7 +17802,7 @@ index c2c760e8..fc4e2c37 100644
              for (u32 component = 0; component < 4; ++component)
                  out->values[out->count][component] =
                      rsx_fp_sanitize_constant_word(
-@@ -192,6 +194,12 @@ int rsx_fp_collect_constants(
+@@ -192,6 +197,12 @@ int rsx_fp_collect_constants(
      return -1;
  }
  
@@ -17785,7 +17815,7 @@ index c2c760e8..fc4e2c37 100644
  static u64 fp_hash_bytes(const void* data, u32 size, u64 hash)
  {
      const u8* bytes = (const u8*)data;
-@@ -237,6 +245,90 @@ u64 rsx_fp_structural_hash(const u8* ucode, u32 max_bytes, u64 seed)
+@@ -237,6 +248,90 @@ u64 rsx_fp_structural_hash(const u8* ucode, u32 max_bytes, u64 seed)
      return 0;
  }
  
@@ -17876,7 +17906,7 @@ index c2c760e8..fc4e2c37 100644
  u64 rsx_fp_literal_source_hash(
      const u8* ucode, u32 max_bytes, u64 seed)
  {
-@@ -309,6 +401,44 @@ static void out_puts(Out* o, const char* s)
+@@ -309,6 +404,44 @@ static void out_puts(Out* o, const char* s)
      o->p[o->len] = '\0';
  }
  
@@ -17921,15 +17951,35 @@ index c2c760e8..fc4e2c37 100644
  /* Decoded view of one source word. */
  typedef struct {
      u32 type;       /* FP_REG_TYPE_* */
-@@ -546,11 +676,24 @@ static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
+@@ -484,11 +617,12 @@ void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
+     const u32 minf = (filter >> 16) & 7u, magf = (filter >> 24) & 7u;
+     const int minlin = minf == 2 || minf == 4 || minf == 6;
+     const int maglin = magf == 2;
+-    out->enabled = (base == 0x91 || base == 0x93 || func > 7 || dimension != 2 || cube || mips > 1 ||
++    out->enabled = (base == 0x91 || base == 0x93 || func > 7 || dimension != 2 || cube || (mips > 1 && !minlin) ||
+         minf < 1 || minf > 6 || magf < 1 || magf > 2 || minlin != maglin) ? 2 : 1;
+     out->func = (u8)func;
+     out->linear = (u8)minlin;
+     out->unnormalized = (u8)((format & 0x40u) != 0);
++    out->gather = (u8)(minlin && mips <= 1);
+ }
+ 
+ u32 rsx_fp_texture_units(const u8* ucode, u32 max_bytes)
+@@ -546,11 +680,30 @@ static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
      }
      out_puts(p, "    float2 position = uv * size - 0.5;\n"
          "    float2 base = floor(position); float2 fraction = position - base;\n");
 -    for (u32 tap = 0; tap < 4; tap++) {
 +    /* One Gather at the corner the four texels share reads the same level-0 values.
-+     * Only single-level 2D units get here (rsx_fp_shadow_desc_from_texture). */
++     * Textures with more levels always take the four explicit level-0 samples.
++     * Measured on macOS only, so iOS keeps the four samples unless asked. */
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++    const int gather_default = 0;
++#else
++    const int gather_default = 1;
++#endif
 +    const char* gather = ps3_env_once("RSX_METAL_SHADOW_GATHER");
-+    const int use_gather = !gather || atoi(gather);
++    const int use_gather = d->gather && (gather ? atoi(gather) : gather_default);
 +    if (use_gather) {
          snprintf(text, sizeof text,
 -            "    float d%u = %s.SampleLevel(rsx_samp[%u], (base + float2(%s, %s)) / size, 0.0).r;\n"
@@ -17950,7 +18000,7 @@ index c2c760e8..fc4e2c37 100644
          out_puts(p, text);
      }
      out_puts(p, "    return (float4)lerp(lerp(c0, c1, fraction.x), lerp(c2, c3, fraction.x), fraction.y);\n}\n");
-@@ -1184,13 +1327,13 @@ static int rsx_fp_decompile_internal(
+@@ -1184,13 +1337,13 @@ static int rsx_fp_decompile_internal(
               * results (DPx/RCP/...) replicate, which is also the hardware
               * behavior. */
              if (has_dest && is_uncond && !set_cond) {
@@ -17966,7 +18016,7 @@ index c2c760e8..fc4e2c37 100644
              } else {
                  /* Predicated and/or CC-writing instruction. */
                  char buf[1200];
-@@ -1220,6 +1363,8 @@ static int rsx_fp_decompile_internal(
+@@ -1220,6 +1373,8 @@ static int rsx_fp_decompile_internal(
                                   reg, dst_idx, m, m, m, reg, dst_idx, m);
                      }
                      out_puts(&o, buf);
@@ -17976,10 +18026,18 @@ index c2c760e8..fc4e2c37 100644
                  if (set_cond) {
                      /* CC receives the destination value (post-select), masked;
 diff --git a/libs/video/rsx_fp_decompiler.h b/libs/video/rsx_fp_decompiler.h
-index b6bf0704..1a902e0d 100644
+index b6bf0704..2e8072c8 100644
 --- a/libs/video/rsx_fp_decompiler.h
 +++ b/libs/video/rsx_fp_decompiler.h
-@@ -159,11 +159,36 @@ int rsx_fp_decompile_buffered_shadow_ex(
+@@ -144,6 +144,7 @@ int rsx_fp_decompile_buffered_ex(
+  * paths retain their existing behavior until they adopt the metadata API. */
+ typedef struct rsx_fp_shadow_desc {
+     u8 enabled, func, linear, unnormalized;
++    u8 gather; /* linear and single-level: one Gather may replace the four samples */
+ } rsx_fp_shadow_desc;
+ void rsx_fp_shadow_desc_from_texture(rsx_fp_shadow_desc* out, u32 format,
+     u32 dimension, u32 cube, u32 mips, u32 filter, u32 address, u32 control0);
+@@ -159,11 +160,36 @@ int rsx_fp_decompile_buffered_shadow_ex(
  int rsx_fp_collect_constants(
      const u8* ucode, u32 max_bytes, rsx_fp_constant_block* out);
  
@@ -37965,10 +38023,10 @@ index ce9d4420..68d21dc9 100644
      if (path[0]) {
          FILE* f = fopen(path, "r+b");
 diff --git a/libs/video/tests/test_shadow_compare_metal.m b/libs/video/tests/test_shadow_compare_metal.m
-index 6e70daa5..8a32dfb4 100644
+index 6e70daa5..646ba2aa 100644
 --- a/libs/video/tests/test_shadow_compare_metal.m
 +++ b/libs/video/tests/test_shadow_compare_metal.m
-@@ -5,9 +5,45 @@
+@@ -5,9 +5,46 @@
  #include <math.h>
  u8* vm_base;
  u32 cellGcmResolveLocated(int local,u32 off){(void)local;return off;}
@@ -37998,33 +38056,61 @@ index 6e70daa5..8a32dfb4 100644
 +  id<MTLFunction>f=compile_guest_function(s_msl,"gather order");CHECK(f&&draw_pixel(vs,f,tc,g),"gather draw");
 +  CHECK(g[3]==texel(x,y)&&g[2]==texel(x+1,y)&&g[0]==texel(x,y+1)&&g[1]==texel(x+1,y+1),"Gather component order, level 0, clamp to edge");
 +  if(!x&&!y)printf("gather at the centre: w%g z%g x%g y%g, texels %g %g %g %g\n",g[3],g[2],g[0],g[1],s_texel[0],s_texel[1],s_texel[2],s_texel[3]);}}
-+/* The guest linear comparison against a CPU reference; RSX_METAL_SHADOW_GATHER picks the path, and both must print one hash. */
-+static void linear_compare(id<MTLFunction>vs,rsx_state st){
-+ const char*env=getenv("RSX_METAL_SHADOW_GATHER");const int gather=!env||atoi(env);const u8*uc=NULL;u64 hash=0xcbf29ce484222325ull;float worst=0;
-+ st.textures[0].filter=0x02020000;st.textures[0].image_rect=0x20002;
++/* The guest linear comparison against a CPU reference; RSX_METAL_SHADOW_GATHER picks the path, and both must print one hash.
++ * With more than one level every mode takes four samples, and level 1 (.99) must never show. */
++static u64 linear_compare(id<MTLFunction>vs,rsx_state st,u32 mips){
++ const char*env=getenv("RSX_METAL_SHADOW_GATHER");const int gather=mips<2&&(!env||atoi(env));const u8*uc=NULL;u64 hash=0xcbf29ce484222325ull;float worst=0;
++ st.textures[0].filter=0x02020000;st.textures[0].image_rect=0x20002;st.textures[0].format=(0xB0u<<8)|(mips<<16)|(2u<<4)|1u;
 + for(unsigned mode=1;mode<7;mode++){
 +  st.textures[0].address=(mode<<28)|0x30303;int slot=fp_slot_for(&st,&uc,0);CHECK(slot>=0,"linear comparison compiles");if(slot<0)continue;
-+  CHECK(count(s_msl,"gather(")==gather&&count(s_msl,".sample(")==(gather?0:4),"one gather replaces four samples");
++  CHECK(count(s_msl,"gather(")==gather&&count(s_msl,".sample(")==(gather?0:4),"one gather, or four samples");
 +  for(int r=0;r<5;r++)for(int j=-5;j<=21;j+=2)for(int i=-5;i<=21;i+=2){
 +   const float ref=(const float[]){.05f,.3f,.45f,.7f,.95f}[r],tc[4]={i/16.f,j/16.f,ref,1};float g[4]={0};CHECK(draw_pixel(vs,s_fp_cache[slot].fn,tc,g),"comparison draw");
 +   const float px=tc[0]*2-.5f,py=tc[1]*2-.5f,bx=floorf(px),by=floorf(py),fx=px-bx,fy=py-by;float c[4];for(int t=0;t<4;t++)c[t]=expected(mode,ref,texel((int)bx+(t&1),(int)by+(t>>1)));
 +   const float top=c[0]+(c[1]-c[0])*fx,bottom=c[2]+(c[3]-c[2])*fx,d=fabsf(g[0]-(top+(bottom-top)*fy));if(d>worst)worst=d;
 +   CHECK(d<=1e-6f,"linear comparison matches the reference");hash=fnv1a64(g,sizeof g,hash);}}
-+ printf("linear compare gather=%d hash %016llx worst %g\n",gather,(unsigned long long)hash,worst);}
++ printf("linear compare mips=%u gather=%d hash %016llx worst %g\n",mips,gather,(unsigned long long)hash,worst);return hash;}
  int main(void){@autoreleasepool{
   s_dev=MTLCreateSystemDefaultDevice();if(!s_dev)return 2;s_queue=[s_dev newCommandQueue];vm_base=calloc(1,4096);
   rsx_test_fp_instr(vm_base+256,RSX_TEST_FP_OPC(0x18)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_INSRC_TC0|RSX_TEST_FP_END,RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);
-@@ -20,8 +56,9 @@ int main(void){@autoreleasepool{
+@@ -20,13 +57,18 @@ int main(void){@autoreleasepool{
   for(unsigned mode=0;mode<8;mode++)for(int refindex=0;refindex<4;refindex++){
    float tc[4]={refindex==3?1.0f:.5f,refindex==3?1.0f:.5f,refindex==0?.25f:refindex==1?.5f:refindex==2?.75f:1.5f,refindex==3?2.0f:1.0f};st.textures[0].address=(mode<<28)|0x30303;
    int slot=fp_slot_for(&st,&uc,0);CHECK(slot>=0,"guest TXP compilation");if(slot<0)continue;MTLRenderPipelineDescriptor*pd=[MTLRenderPipelineDescriptor new];pd.vertexFunction=[vl newFunctionWithName:@"vs"];pd.fragmentFunction=s_fp_cache[slot].fn;pd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA32Float;id<MTLRenderPipelineState>pipe=[s_dev newRenderPipelineStateWithDescriptor:pd error:&err];CHECK(pipe!=nil,"actual translated fragment pipeline");if(!pipe)return 2;
 -  MTLRenderPassDescriptor*rp=[MTLRenderPassDescriptor renderPassDescriptor];rp.colorAttachments[0].texture=out;rp.colorAttachments[0].loadAction=MTLLoadActionClear;rp.colorAttachments[0].storeAction=MTLStoreActionStore;id<MTLCommandBuffer>cb=[s_queue commandBuffer];id<MTLRenderCommandEncoder>e=[cb renderCommandEncoderWithDescriptor:rp];[e setRenderPipelineState:pipe];[e setVertexBytes:tc length:sizeof(tc) atIndex:0];[e setFragmentTexture:depth atIndex:0];[e setFragmentSamplerState:sampler atIndex:0];[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[e endEncoding];[cb commit];[cb waitUntilCompleted];CHECK(cb.status==MTLCommandBufferStatusCompleted&&!cb.error,"GPU draw completes");float pixel[4]={0};[out getBytes:pixel bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];float want=expected(mode,tc[2]/tc[3],d);CHECK(fabsf(pixel[0]-want)<1e-6,"stored-depth-to-reference compare or raw endpoint bypass");printf("mode%u reference%g stored%g actual%g expected%g\n",mode,tc[2]/tc[3],d,pixel[0],want);
 +  MTLRenderPassDescriptor*rp=[MTLRenderPassDescriptor renderPassDescriptor];rp.colorAttachments[0].texture=out;rp.colorAttachments[0].loadAction=MTLLoadActionClear;rp.colorAttachments[0].storeAction=MTLStoreActionStore;id<MTLCommandBuffer>cb=[s_queue commandBuffer];id<MTLRenderCommandEncoder>e=[cb renderCommandEncoderWithDescriptor:rp];[e setRenderPipelineState:pipe];[e setVertexBytes:tc length:sizeof(tc) atIndex:0];for(unsigned u=0;u<16;u++){[e setFragmentTexture:depth atIndex:u];[e setFragmentSamplerState:sampler atIndex:u];}[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];[e endEncoding];[cb commit];[cb waitUntilCompleted];CHECK(cb.status==MTLCommandBufferStatusCompleted&&!cb.error,"GPU draw completes");float pixel[4]={0};[out getBytes:pixel bytesPerRow:16 fromRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0];float want=expected(mode,tc[2]/tc[3],d);CHECK(fabsf(pixel[0]-want)<1e-6,"stored-depth-to-reference compare or raw endpoint bypass");printf("mode%u reference%g stored%g actual%g expected%g\n",mode,tc[2]/tc[3],d,pixel[0],want);
   }
-+ gather_order([vl newFunctionWithName:@"vs"]);linear_compare([vl newFunctionWithName:@"vs"],st);
++ gather_order([vl newFunctionWithName:@"vs"]);
++ /* Level 1 is readable and differs, so a lookup that strayed there would change the hash. */
++ float center[4]={.5f,.5f,0,1},level1[4]={0};const char*l1="Texture2D rsx_tex : register(t0);\nSamplerState rsx_samp : register(s0);\nfloat4 main() : SV_Target0 { return rsx_tex.SampleLevel(rsx_samp, float2(0.5, 0.5), 1.0); }\n";
++ CHECK(!rsx_hlsl_to_msl(l1,RSX_SHADER_STAGE_FRAGMENT,s_msl,sizeof s_msl,s_log,sizeof s_log)&&draw_pixel([vl newFunctionWithName:@"vs"],compile_guest_function(s_msl,"level 1"),center,level1)&&level1[0]==.99f,"level 1 is distinct");
++ const u64 single=linear_compare([vl newFunctionWithName:@"vs"],st,1);CHECK(linear_compare([vl newFunctionWithName:@"vs"],st,2)==single,"multi-level lookup equals the single-level one");
   MtlDraw draw;memset(&draw,0,sizeof draw);
   st.textures[0].address=(3u<<28)|0x30303;
   CHECK(guest_programs_for(&st,&draw)==-1,"active comparison cannot fall back on a missing guest VP");
+  st.textures[0].format=(0xB0u<<8)|(2u<<16)|(2u<<4)|1u;
+- CHECK(fp_slot_for(&st,&uc,0)==-2,"unsupported mip layout rejects legacy shader");
++ CHECK(fp_slot_for(&st,&uc,0)==-2,"nearest mip layout rejects legacy shader");
+  CHECK(fp_slot_for(&st,&uc,0)==-2,"cached unsupported layout still rejects legacy shader");
+  CHECK(guest_programs_for(&st,&draw)==-1,"unsupported comparison rejects legacy draw");
+  printf("Projected depth compare: %d checks, %d failures\n",checks,failures);free(vm_base);return failures?1:0;
+diff --git a/libs/video/tests/test_shadow_metadata.c b/libs/video/tests/test_shadow_metadata.c
+index 6152dd0d..d6cb3b2d 100644
+--- a/libs/video/tests/test_shadow_metadata.c
++++ b/libs/video/tests/test_shadow_metadata.c
+@@ -12,6 +12,12 @@ int main(void){u8 uc[512]={0};char old[65536],now[65536];rsx_fp_shadow_desc d[16
+  rsx_fp_shadow_desc_from_texture(d,0xB0,2,0,1,0x01010000,3u<<28,0x80000004);CHECK(!d[0].enabled,"alpha-kill bypass");rsx_fp_shadow_desc_from_texture(d,0xA5,2,0,1,0x01010000,3u<<28,0x80000000);CHECK(!d[0].enabled,"ordinary color bypass");rsx_fp_shadow_desc_from_texture(d,0xB0,2,0,1,0x01010000,3u<<28,0);CHECK(!d[0].enabled,"disabled unit bypass");
+  const u32 bad[6][6]={{0xB1,2,0,1,0x01010000,3},{0xB3,2,0,1,0x01010000,3},{0xB0,2,1,1,0x01010000,3},{0xB0,1,0,1,0x01010000,3},{0xB0,2,0,2,0x01010000,3},{0xB0,2,0,1,0x01010000,8}};
+  for(int i=0;i<6;i++){rsx_fp_shadow_desc_from_texture(d,bad[i][0],bad[i][1],bad[i][2],bad[i][3],bad[i][4],bad[i][5]<<28,0x80000000);CHECK(d[0].enabled==2,"unsupported metadata flagged");CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)<0,"unsupported active translation rejected");}
++ /* More than one level: linear keeps four level-0 samples (never Gather); the other limits still reject. */
++ rsx_fp_shadow_desc_from_texture(d,0xB0,2,0,1,0x02020000,3u<<28,0x80000000);CHECK(d[0].enabled==1&&d[0].gather==1,"single-level linear may gather");
++ for(u32 minf=2;minf<=6;minf+=2){rsx_fp_shadow_desc_from_texture(d,0xB0,2,0,2,0x02000000|minf<<16,3u<<28,0x80000000);CHECK(d[0].enabled==1&&d[0].linear==1&&d[0].gather==0,"multi-level linear supported without gather");
++  CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)>0,"multi-level linear translates");int n=0;for(const char*s=now;(s=strstr(s,".SampleLevel("));s++)n++;CHECK(n==4&&!strstr(now,"Gather("),"four level-0 samples");}
++ const u32 badmip[4][3]={{0xB1,2,0},{0xB3,2,0},{0xB0,2,1},{0xB0,3,0}};
++ for(int i=0;i<4;i++){rsx_fp_shadow_desc_from_texture(d,badmip[i][0],badmip[i][1],badmip[i][2],2,0x02020000,3u<<28,0x80000000);CHECK(d[0].enabled==2&&rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)<0,"multi-level float, cube and volume still reject");}
+  const u32 ops[5]={0x19,0x2F,0x31,0x33,0x34};rsx_fp_shadow_desc_from_texture(d,0xB0,2,0,1,0x01010000,3u<<28,0x80000000);
+  for(int i=0;i<5;i++){rsx_test_fp_instr(uc,RSX_TEST_FP_OPC(ops[i])|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_INSRC_TC0|RSX_TEST_FP_END,RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);CHECK(rsx_fp_texture_units(uc,16)==1,"unsupported texture fetch still participates in activation");CHECK(rsx_fp_decompile_buffered_shadow_ex(uc,16,64,0,d,now,sizeof now,&nc)<0,"unsupported fetch rejected");}
+  for(u32 u=0;u<16;u++){rsx_test_fp_instr(uc+u*16,RSX_TEST_FP_OPC(0x17)|RSX_TEST_FP_TEXU(u)|RSX_TEST_FP_MASK_XYZW|RSX_TEST_FP_INSRC_TC0|(u==15?RSX_TEST_FP_END:0),RSX_TEST_FP_SRC_INPUT|RSX_TEST_FP_SWZ_IDENT);rsx_fp_shadow_desc_from_texture(&d[u],0xB0,2,0,1,0x02020000,3u<<28,0x80000000);}
 diff --git a/libs/video/tests/test_surface_seed.c b/libs/video/tests/test_surface_seed.c
 new file mode 100644
 index 00000000..ab3083ee
