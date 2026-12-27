@@ -17740,7 +17740,7 @@ index 5b3d235b..088cc145 100644
  void rsx_draw_engine_guest_wrote(u32 location, u32 offset, u32 pitch, u32 w, u32 h);
  
 diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
-index c2c760e8..e56493b6 100644
+index c2c760e8..fc4e2c37 100644
 --- a/libs/video/rsx_fp_decompiler.c
 +++ b/libs/video/rsx_fp_decompiler.c
 @@ -127,7 +127,8 @@ u32 rsx_fp_program_size(const u8* ucode, u32 max_bytes)
@@ -17929,7 +17929,7 @@ index c2c760e8..e56493b6 100644
 +    /* One Gather at the corner the four texels share reads the same level-0 values.
 +     * Only single-level 2D units get here (rsx_fp_shadow_desc_from_texture). */
 +    const char* gather = ps3_env_once("RSX_METAL_SHADOW_GATHER");
-+    const int use_gather = gather && atoi(gather);
++    const int use_gather = !gather || atoi(gather);
 +    if (use_gather) {
          snprintf(text, sizeof text,
 -            "    float d%u = %s.SampleLevel(rsx_samp[%u], (base + float2(%s, %s)) / size, 0.0).r;\n"
@@ -37965,7 +37965,7 @@ index ce9d4420..68d21dc9 100644
      if (path[0]) {
          FILE* f = fopen(path, "r+b");
 diff --git a/libs/video/tests/test_shadow_compare_metal.m b/libs/video/tests/test_shadow_compare_metal.m
-index 6e70daa5..4525b9ab 100644
+index 6e70daa5..8a32dfb4 100644
 --- a/libs/video/tests/test_shadow_compare_metal.m
 +++ b/libs/video/tests/test_shadow_compare_metal.m
 @@ -5,9 +5,45 @@
@@ -38000,7 +38000,7 @@ index 6e70daa5..4525b9ab 100644
 +  if(!x&&!y)printf("gather at the centre: w%g z%g x%g y%g, texels %g %g %g %g\n",g[3],g[2],g[0],g[1],s_texel[0],s_texel[1],s_texel[2],s_texel[3]);}}
 +/* The guest linear comparison against a CPU reference; RSX_METAL_SHADOW_GATHER picks the path, and both must print one hash. */
 +static void linear_compare(id<MTLFunction>vs,rsx_state st){
-+ const char*env=getenv("RSX_METAL_SHADOW_GATHER");const int gather=env&&atoi(env);const u8*uc=NULL;u64 hash=0xcbf29ce484222325ull;float worst=0;
++ const char*env=getenv("RSX_METAL_SHADOW_GATHER");const int gather=!env||atoi(env);const u8*uc=NULL;u64 hash=0xcbf29ce484222325ull;float worst=0;
 + st.textures[0].filter=0x02020000;st.textures[0].image_rect=0x20002;
 + for(unsigned mode=1;mode<7;mode++){
 +  st.textures[0].address=(mode<<28)|0x30303;int slot=fp_slot_for(&st,&uc,0);CHECK(slot>=0,"linear comparison compiles");if(slot<0)continue;

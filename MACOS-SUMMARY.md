@@ -283,6 +283,7 @@ installed `4121f7e` game does not have them yet.
 | `RSX_METAL_PARTICLE_MAX_SCALE=1.5\|2\|3` | particle chain scale cap (4K: 1920x1080, 2560x1440 + bilateral, native) | native through 4K |
 | `RSX_METAL_SNAPSHOT_POOL=0` | new texture per snapshot, no pool (#219) | on |
 | `RSX_METAL_HUD_RAMP_SKIP=0` | boost-gauge ramp and mask upscaled as before (#181) | on |
+| `RSX_METAL_SHADOW_GATHER=0` | four samples per linear shadow lookup instead of one Gather (4K 85.4 vs 93.5 FPS) | on |
 | `RSX_METAL_HOIST_SNAPSHOTS=0` | no cube snapshot hoist (2.4) | on |
 | `RSX_METAL_EARLY_ANYWHERE=1` | old early command-buffer cut (2.4) | off |
 | `RSX_METAL_FINE_NOISE=0` | coarse noise tile as before (B4) | on |
