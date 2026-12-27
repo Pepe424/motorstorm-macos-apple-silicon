@@ -1,5 +1,7 @@
 # MotorStorm on Apple Silicon (macOS)
 
+> **Gameplay video:** [Watch MotorStorm on Apple Silicon (Google Drive)](https://drive.google.com/file/d/1OhZ87mgCp_gsj59b0NE8EmY8tGHqKR7r/view?usp=drivesdk)
+
 The standalone Apple Silicon macOS port of **MotorStorm Complete Edition**
 (PS3, `BCES00006` v03.10). The game's PowerPC (PPU) and SPU code is statically
 recompiled to ARM64 and rendered with Metal. It is built on
