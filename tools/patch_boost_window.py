@@ -4,7 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from patch_frame_step_scale import find_function, locals_form, replace_step
+from patch_frame_step_scale import INCLUDE, find_function, locals_form, macos_only, replace_step
 
 DECLARATIONS = (
     'extern "C" void motorstorm_boost_window_store(uint32_t vehicle, uint32_t rate_num, uint32_t rate_den);\n'
@@ -59,7 +59,20 @@ SITES = {
 }
 
 
+def restore(source, unit):
+    source = source.replace(INCLUDE + macos_only(DECLARATIONS), "").replace(DECLARATIONS, "")
+    for address, (_, edits) in SITES[unit].items():
+        match = find_function(source, address)
+        body = match[0]
+        for _, original, replacement in edits:
+            original, replacement = (locals_form(t, body) for t in (original, replacement))
+            body = body.replace(macos_only(replacement, original), original).replace(replacement, original)
+        source = source[:match.start()] + body + source[match.end():]
+    return source
+
+
 def patch(source, unit):
+    source = restore(source, unit)
     sites = SITES[unit]
     matches = {address: find_function(source, address) for address in sites}
     parts = []
@@ -70,15 +83,13 @@ def patch(source, unit):
         body = match[0]
         edits = [(label, locals_form(original, body), locals_form(replacement, body))
                  for label, original, replacement in edits]
-        for _, original, replacement in edits:  # idempotent: start from the reviewed lift
-            body = body.replace(replacement, original)
         if hashlib.sha256(body.encode()).hexdigest() not in digests:
             raise ValueError(f"func_{address} changed; review its +0x450 accesses")
         for label, original, replacement in edits:
-            body = replace_step(body, original, replacement, address, label)
+            body = replace_step(body, original, macos_only(replacement, original), address, label)
         parts.append(source[end:match.start()])
-        if not end and DECLARATIONS not in source:
-            parts.append(DECLARATIONS)
+        if not end:
+            parts.append(INCLUDE + macos_only(DECLARATIONS))
         parts.append(body)
         end = match.end()
     parts.append(source[end:])

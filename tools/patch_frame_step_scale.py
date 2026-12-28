@@ -46,6 +46,20 @@ SITES = {
 }
 
 
+INCLUDE = "#include <TargetConditionals.h>\n"
+MACOS = "#if !TARGET_OS_IPHONE\n"
+RETAIL = "#else\n"
+END_GUARD = "#endif\n"
+
+
+def macos_only(patched, retail=""):
+    return MACOS + patched + (RETAIL + retail if retail else "") + END_GUARD
+
+
+def declaration(hook):
+    return f'extern "C" float {hook}(void);\n'
+
+
 def scale_hook(address):
     # The flyby and race slew use a 1/30 s step. The other sites use 1/60 s.
     return "motorstorm_frame_step_scale_30" if address in ("006E58A4", "0021DB4C") else "motorstorm_frame_step_scale"
@@ -100,7 +114,20 @@ def replace_step(body, original, replacement, address, label=None):
     return body[:start] + block.replace(original, replacement, 1) + body[end:]
 
 
+def restore(source, unit):
+    for address, (registers, *_) in SITES[unit].items():
+        hook = declaration(scale_hook(address))
+        source = source.replace(INCLUDE + macos_only(hook), "").replace(hook, "")
+        match = find_function(source, address)
+        body = match[0]
+        original, scaled = (locals_form(t, body) for t in step_lines(registers, address=address))
+        restored = body.replace(macos_only(scaled, original), original).replace(scaled, original)
+        source = source[:match.start()] + restored + source[match.end():]
+    return source
+
+
 def patch(source, unit):
+    source = restore(source, unit)
     declared = set()
     sites = SITES[unit]
     matches = {address: find_function(source, address) for address in sites}
@@ -116,9 +143,9 @@ def patch(source, unit):
         parts.append(source[end:match.start()])
         hook = scale_hook(address)
         if hook not in declared:
-            parts.append(f'extern "C" float {hook}(void);\n')
+            parts.append(INCLUDE + macos_only(declaration(hook)))
             declared.add(hook)
-        parts.append(replace_step(body, original, scaled, address, *label))
+        parts.append(replace_step(body, original, macos_only(scaled, original), address, *label))
         end = match.end()
     parts.append(source[end:])
     return "".join(parts)

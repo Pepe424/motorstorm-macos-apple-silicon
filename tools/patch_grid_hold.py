@@ -5,9 +5,10 @@ import hashlib
 from pathlib import Path
 import re
 
-from patch_frame_step_scale import find_function, locals_form
+from patch_frame_step_scale import END_GUARD, INCLUDE as TARGET_INCLUDE, RETAIL, find_function, locals_form, macos_only
 
-INCLUDE = '#include "physics_support.h"\n'
+LEGACY_INCLUDE = '#include "physics_support.h"\n'
+INCLUDE = TARGET_INCLUDE + macos_only(LEGACY_INCLUDE)
 SETTER = "void func_0007F734(ppu_context* ctx) {\n"
 KEEP_SETTER = "static void func_0007F734_keep(ppu_context* ctx, float motorstorm_keep) {\n"
 WRAPPER = "void func_0007F734(ppu_context* ctx) {\n    func_0007F734_keep(ctx, 0.0f);\n}\n"
@@ -64,9 +65,31 @@ def patch_hold(body):
     return replace_one(body, CALL, call)
 
 
+def guard_hold(body):
+    hold = patch_hold(body)
+    save = locals_form(SAVE, body)
+    hold = replace_one(hold, STEP, macos_only(STEP))
+    hold = replace_one(hold, save, macos_only(save))
+    retail = re.search(rf"^.*{re.escape(CALL)}.*\n", body, re.M)[0]
+    call = locals_form(KEEP_CALL, body)
+    return replace_one(hold, retail.replace(CALL, call), macos_only(retail.replace(CALL, call), retail))
+
+
 def restore(source):
     """Undo an earlier run, in either lift form, so patching starts from the reviewed lift."""
-    source = source.replace(INCLUDE, "").replace(WRAPPER, "").replace(KEEP_SETTER, SETTER)
+    if RETAIL + SETTER in source:
+        start = source.index(RETAIL + SETTER) + len(RETAIL)
+        retail = find_function(source[start:], "0007F734")[0]
+        source = source.replace(macos_only(patch_setter(retail), retail), retail)
+        match = find_function(source, "0008BBF8")
+        hold = match[0]
+        call = locals_form(KEEP_CALL, hold)
+        retail = re.search(rf"^{RETAIL}([^\n]*{re.escape(CALL)}[^\n]*\n){END_GUARD}", hold, re.M)[1]
+        hold = hold.replace(macos_only(retail.replace(CALL, call), retail), retail)
+        for text in (STEP, locals_form(SAVE, hold)):
+            hold = hold.replace(macos_only(text), "")
+        source = source[:match.start()] + hold + source[match.end():]
+    source = source.replace(INCLUDE, "").replace(LEGACY_INCLUDE, "").replace(WRAPPER, "").replace(KEEP_SETTER, SETTER)
     for original, replacement in ((SKIP, KEEP_SKIP), ("", KEEP_Y), ("", STEP), ("", SAVE), (CALL, KEEP_CALL)):
         for text in (replacement, re.sub(r"ctx->([gf])pr\[(\d+)\]", lambda m: "rf"[m[1] == "f"] + m[2], replacement)):
             source = source.replace(text, original)
@@ -75,13 +98,15 @@ def restore(source):
 
 def patch(source):
     source = restore(source)
-    for address, edit in (("0007F734", patch_setter), ("0008BBF8", patch_hold)):
+    for address, edit in (("0007F734", patch_setter), ("0008BBF8", guard_hold)):
         match = find_function(source, address)
         if hashlib.sha256(match[0].encode()).hexdigest() not in DIGESTS[address]:
             raise ValueError(f"func_{address} changed; review its grid hold")
-        source = source[:match.start()] + edit(match[0]) + source[match.end():]
-    entry = source.index(KEEP_SETTER)
-    return source[:entry] + INCLUDE + source[entry:]
+        replacement = edit(match[0])
+        if address == "0007F734":
+            replacement = INCLUDE + macos_only(replacement, match[0])
+        source = source[:match.start()] + replacement + source[match.end():]
+    return source
 
 
 def main():

@@ -127,8 +127,17 @@ def check_grid_hold(source, spell):
     patched = check_physics_patcher(patch_grid_hold, source, ('func_0007F734', 'func_0008BBF8'))
     grid = patch_grid_hold
     assert grid.restore(patched) == source
+    setter = grid.find_function(source, "0007F734")[0]
+    hold = grid.find_function(source, "0008BBF8")[0]
+    legacy = source.replace(setter, grid.LEGACY_INCLUDE + grid.patch_setter(setter))
+    legacy = legacy.replace(hold, grid.patch_hold(hold))
+    assert grid.restore(legacy) == source
+    assert grid.patch(legacy) == patched
+    assert f"#else\n{setter}#endif\n" in patched
+    retail_call = next(line for line in hold.splitlines(True) if grid.CALL in line)
+    assert f"#else\n{retail_call}#endif\n" in patched
     for text in (grid.KEEP_SETTER, grid.WRAPPER, grid.KEEP_SKIP, grid.STEP,
-                 *(spell(t) for t in (grid.KEEP_Y, grid.SAVE + grid.ADD, grid.KEEP_CALL))):
+                 spell(grid.KEEP_Y), grid.macos_only(spell(grid.SAVE)) + spell(grid.ADD), spell(grid.KEEP_CALL)):
         assert patched.count(text) == 1, text
 
 
