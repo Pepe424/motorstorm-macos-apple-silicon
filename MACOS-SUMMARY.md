@@ -159,6 +159,12 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 
 "Unlimited" below is `MOTORSTORM_VBLANK_HZ=240` (120 FPS ceiling, VSync off), what `bench.sh` still runs; since #105 that is the 120 FPS preset and menu Unlimited is 500 FPS.
 
+For #424, alternating 720p menu runs on a 120 Hz ProMotion display measured
+103.53 to 119.40 display FPS at the 120 FPS cap and 103.07 to 119.63 at the
+144 FPS cap with VSync off. Metal presentation pacing applies to visible
+windows at those caps and above. At the 144 FPS cap, guest FPS fell from
+142.81 to 119.63 as drawable availability paced the guest.
+
 | Config | FPS | Limit |
 |---|---|---|
 | 1440p, 60 cap, no PGO, combined runtime | 59.5 (min 55.9) | cap |

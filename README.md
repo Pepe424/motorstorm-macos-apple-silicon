@@ -97,6 +97,10 @@ values fall back to the default (details:
 | 10-bit output (restart) | `PS3_10BIT` | **off**, on |
 | Window size | `PS3RECOMP_METAL_WINDOW` | e.g. `1280x720` |
 
+With VSync off and a cap of 120 FPS or higher, visible windowed mode on a
+120 Hz display spaces Metal presents at least one refresh interval apart.
+Drawable availability can also limit guest FPS in this mode.
+
 Menus run in real time at any frame rate (`MOTORSTORM_MENU_REALTIME=0` restores
 60 FPS menu pacing). Planned options (MetalFX Temporal, frame interpolation,
 HDR) and how they combine are in `MACOS-TODO.md`.

@@ -136,6 +136,15 @@ static void test_graphics_quality_options(void)
         assert(rsx_metal_fps_cap_display_sync(cap, 1) == 1);
         assert(rsx_metal_fps_cap_display_sync(cap, 0) == (cap == RSX_FPS_CAP_DISPLAY));
     }
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_120, 0, 120, 1) == 120);
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_144, 0, 120, 1) == 120);
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_UNLIMITED, 0, 120, 1) == 120);
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_90, 0, 120, 1) == 0);
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_DISPLAY, 0, 120, 1) == 0);
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_120, 1, 120, 1) == 0);
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_120, 0, 120, 0) == 0);
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_240, 0, 144, 1) == 0);
+    assert(rsx_metal_fps_cap_unsynced_display_fps(RSX_FPS_CAP_120, 0, 0, 1) == 0);
     // MOTORSTORM_VBLANK_HZ wins and maps to the nearest fixed preset (never Match Display).
     assert(rsx_metal_resolve_fps_cap("59.94", "unlimited", &from_env) == RSX_FPS_CAP_30 && from_env == 1);
     assert(rsx_metal_resolve_fps_cap("119.88", "30", &from_env) == RSX_FPS_CAP_60 && from_env == 1);
