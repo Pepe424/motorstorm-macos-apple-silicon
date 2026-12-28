@@ -654,17 +654,24 @@ if(MOTORSTORM_SPU_4BE0_NATIVE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IO
    CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
     set(E1540_MODULE "jobmod_aeb1309d94e0_e1540")
     set(E1540_ORIGINAL "${SPU_DIR}/${E1540_MODULE}/spu_recomp.c")
-    if(E1540_ORIGINAL IN_LIST SPU_SOURCES)
+    set(E1540_INPUT "${E1540_ORIGINAL}")
+    if(MOTORSTORM_SPU_BI_FUSION AND BI_FUSION_OUTPUT IN_LIST SPU_SOURCES)
+        set(E1540_INPUT "${BI_FUSION_OUTPUT}")
+        set(E1540_BI_ARGS --bi-original "${E1540_ORIGINAL}" --bi-registry "${SPU_DIR}/jobmods_register.c")
+        set(E1540_BI_DEPS "${E1540_ORIGINAL}" "${SPU_DIR}/jobmods_register.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py")
+    endif()
+    if(E1540_INPUT IN_LIST SPU_SOURCES)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
         set(E1540_SPECIALIZED "${CMAKE_CURRENT_BINARY_DIR}/spu_e1540_4be0.c")
         add_custom_command(OUTPUT "${E1540_SPECIALIZED}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1540_4be0.py"
-                --input "${E1540_ORIGINAL}" --output "${E1540_SPECIALIZED}"
-            DEPENDS "${E1540_ORIGINAL}" "${CMAKE_CURRENT_SOURCE_DIR}/spu_e1540_4be0.h"
+                --input "${E1540_INPUT}" --output "${E1540_SPECIALIZED}" ${E1540_BI_ARGS}
+            DEPENDS "${E1540_INPUT}" ${E1540_BI_DEPS} "${CMAKE_CURRENT_SOURCE_DIR}/spu_e1540_4be0.h"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1540_4be0.py"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_lift_compat.py"
             VERBATIM)
-        list(REMOVE_ITEM SPU_SOURCES "${E1540_ORIGINAL}")
+        list(REMOVE_ITEM SPU_SOURCES "${E1540_INPUT}")
         list(APPEND SPU_SOURCES "${E1540_SPECIALIZED}")
     endif()
 endif()

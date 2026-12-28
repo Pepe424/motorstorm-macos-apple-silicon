@@ -9,6 +9,7 @@ import hashlib
 from pathlib import Path
 import re
 
+import specialize_spu_bi
 from spu_lift_compat import old_form
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,9 +54,17 @@ def checked_source(path=None):
     return check_source(source_path.read_text())
 
 
-def generate(source, original_path=None):
+def generate(source, original_path=None, *, bi_original=None, bi_registry=None):
     del original_path
-    check_source(source)
+    if (bi_original is None) != (bi_registry is None):
+        raise ValueError('BI original and registry must be supplied together')
+    if bi_original is None:
+        check_source(source)
+    else:
+        check_source(bi_original)
+        expected_bi, _ = specialize_spu_bi.generate(bi_original, bi_registry)
+        if source != expected_bi:
+            raise ValueError('BI-fused e1540 does not match regenerated source')
     bodies = functions(source)
     if ENTRY_PC not in bodies or 0x4BE0 not in bodies or 0x4D28 not in bodies:
         raise ValueError('Missing expected 0x4CC4/0x4BE0/0x4D28 entry in e1540')
@@ -80,10 +89,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--bi-original', type=Path)
+    parser.add_argument('--bi-registry', type=Path)
     args = parser.parse_args()
+    if (args.bi_original is None) != (args.bi_registry is None):
+        parser.error('--bi-original and --bi-registry must be supplied together')
     if args.output.resolve() == args.input.resolve():
         parser.error('Refusing to overwrite input')
-    out = generate(args.input.read_text())
+    if args.bi_original is None:
+        out = generate(args.input.read_text())
+    else:
+        out = generate(args.input.read_bytes().decode('utf-8'),
+                       bi_original=args.bi_original.read_text(),
+                       bi_registry=args.bi_registry.read_text())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(out)
     print('Native e1540 4CC4/4BE0: NEON hierarchy fast path installed; original retained')

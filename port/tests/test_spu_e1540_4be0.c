@@ -22,12 +22,25 @@ int ms_e1540_4be0_test_enabled;
 
 void spu_ls_watch_slow(uint32_t lsa, int write, const uint8_t* p, uint32_t pc, uint32_t lr)
 { (void)lsa; (void)write; (void)p; (void)pc; (void)lr; }
-void spu_indirect_branch(spu_context* ctx) { (void)ctx; abort(); }
+void spu_indirect_branch(spu_context* ctx)
+{ fprintf(stderr, "Unexpected indirect branch to 0x%X\n", (unsigned)ctx->pc); abort(); }
 
+#if defined(MOTORSTORM_SPU_4BE0_FULL_MODULE)
+void jobmod_aeb1309d94e0_e1540_spu_func_00004BE0(spu_context* ctx);
+void jobmod_aeb1309d94e0_e1540_spu_func_00004CC4(spu_context* ctx);
+void jobmod_aeb1309d94e0_e1540_spu_func_00004D28(spu_context* ctx);
+/* Keep the continuation outside the replay window even when reached inside a fused region. */
+int ms_job_merge_test_hop(spu_context* ctx) { return ctx->pc != 0x4D28; }
+u128 spu_rdch(spu_context* ctx, uint32_t channel)
+{ fprintf(stderr, "Unexpected channel read %u at 0x%X\n", channel, (unsigned)ctx->pc); abort(); }
+void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
+{ (void)value; fprintf(stderr, "Unexpected channel write %u at 0x%X\n", channel, (unsigned)ctx->pc); abort(); }
+#else
 /* Stub target for 0x4D28 so the dispatch loop stops cleanly at loop exit. */
 void jobmod_aeb1309d94e0_e1540_spu_func_00004D28(spu_context* ctx) { (void)ctx; }
 
 #include "e1540_4be0.inc"
+#endif
 
 static uint64_t rng_state = 0x9e3779b97f4a7c15ull;
 static uint32_t rand32(void)
