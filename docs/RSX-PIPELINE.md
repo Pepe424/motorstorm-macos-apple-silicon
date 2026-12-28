@@ -198,16 +198,22 @@ older engine, so upstream fixes were missing. Ported (2026-12-12):
   single-level 2D shadow texture reads its 2x2 texels with one `Gather` instead
   of four `SampleLevel` calls (16 -> 4 in the lit main-scene shaders). Textures
   with more levels always take the four level-0 samples, and a comparing unit's
-  sampler is pinned to level 0 whatever the guest's LOD range. Measured identical, not
-  proven for every input: 0 of 688,513,872 race lookups differed, and one race
-  at render scale 1 that drew each Gather pass of the same recorded frame both ways had 0
-  differing colour or depth samples (max difference 0). Speed, 4 pairs each:
-  the final binary (with the level-0 pin) at 4K 87.7 -> 90.6 FPS (+2.8, 95% CI
-  -2.4..+8.1) and GPU time -0.348 ms/frame (-0.709..+0.014), faster in 3 of 4
-  pairs but not proven; `cpu` mode 100.2 -> 101.4 FPS (+1.2, -13.6..+16.1), no
-  measurable change. The binary before the pin measured 4K +8.0 FPS
-  (+1.0..+15.0) and QHD GPU time -0.324 ms/frame (-0.532..-0.116) with no
-  measurable FPS change.
+  sampler is pinned to level 0 whatever the guest's LOD range. Measurements by build:
+  - **Pre-pin parity** (builds before the level-0 pin; not proven for every
+    input): 0 of 688,513,872 race lookups differed. A scratch replay in one race
+    at render scale 1 drew each Gather pass both ways from identical recorded
+    inputs: 0 of 29,458,378,432 colour samples differed, and no depth samples.
+  - **Final pinned implementation**: a race with the toggle unset and
+    `MTL_DEBUG_LAYER=1` passed the HUD check at 00:56.40 with 0 Metal or shader
+    errors. `test_shadow_compare_metal` reported 306,531 checks with 0 failures
+    in each of unset, `0` and `1`. The pre-pin replay was not repeated.
+  - **Final binary speed** (AC power, 4 pairs each): at 4K, GPU time -0.348
+    ms/frame (95% CI -0.709..+0.014), lower in 4 of 4 pairs, and 87.7 -> 90.6
+    FPS (+2.8, -2.4..+8.1), higher in 3 of 4; both intervals include zero.
+    `cpu` mode 100.2 -> 101.4 FPS (+1.2, -13.6..+16.1), no measurable change.
+  - **Earlier-build speed** (before the pin, 4 pairs each): 4K +8.0 FPS
+    (+1.0..+15.0); QHD GPU time -0.324 ms/frame (-0.532..-0.116), lower in 4 of
+    4 pairs, with no measurable FPS change.
 
 ### 3.7 8-bit sky banding: per-render-pixel dither (B12)
 
