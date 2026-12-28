@@ -1123,6 +1123,14 @@ if(COUNTING_WAIT_SOURCE)
     endforeach()
 endif()
 
+# macOS: store the SPU trampoline pointer in spu_context to avoid _tlv_get_addr.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if(SPU_SOURCES)
+        set_property(SOURCE ${SPU_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_SPU_CTX_TRAMPOLINE=1")
+    endif()
+    target_compile_definitions(ps3recomp_runtime PRIVATE MOTORSTORM_SPU_CTX_TRAMPOLINE=1)
+endif()
+
 # macOS: Selective ThinLTO over ps3recomp_runtime + hot SPU + top 25 hot PPU units
 # and -mno-outline on lifted units so hot inline helpers never get outlined.
 if(MOTORSTORM_MACOS_HOT_THINLTO)
@@ -1137,9 +1145,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
     set_property(SOURCE "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp" APPEND PROPERTY COMPILE_OPTIONS "-mno-outline")
     if(SPU_SOURCES)
         set_property(SOURCE ${SPU_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "-mno-outline")
-        set_property(SOURCE ${SPU_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_SPU_CTX_TRAMPOLINE=1")
     endif()
-    target_compile_definitions(ps3recomp_runtime PRIVATE MOTORSTORM_SPU_CTX_TRAMPOLINE=1)
     foreach(hot_src IN ITEMS
         "${CMAKE_CURRENT_SOURCE_DIR}/spu_thread_rtz.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/wws_native_chain.c"
