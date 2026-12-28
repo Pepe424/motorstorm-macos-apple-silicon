@@ -153,10 +153,14 @@ path uses physical texel spacing. The particle depth stays on the GPU
 
 When the promoted chain is physically smaller than the scene, the composite
 automatically uses packed scene depth and seeded particle depth to filter four
-particle taps. It drops taps at a device-depth difference of 0.001 or greater,
-renormalizes premultiplied RGBA together, and contributes zero if all taps
-are rejected. Guest-size and equal-size composites use the original sampling
-path.
+particle taps. It returns zero before reading depth when all four alphas are
+zero. Equal guide depths inside the 0.001 device-depth cutoff use a single
+level-zero bilinear colour sample. Other pixels drop taps at a difference of
+0.001 or greater and renormalize premultiplied RGBA together. If the total
+weight is zero, the closest-depth tap contributes only when its depth is at
+or in front of the scene depth. A closest tap behind the scene contributes
+zero, and a transparent closest tap stays transparent. Guest-size and
+equal-size composites use the original sampling path.
 
 ### 3.5 Draw-engine state the backend must honour (B16)
 

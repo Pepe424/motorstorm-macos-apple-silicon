@@ -10251,7 +10251,7 @@ index c4e4d849..83e878cf 100644
   * 1 = local, 2 = main). Returns the byte offset, *location gets RSX_LOCATION_*. */
  u32 rsx_dsp_fragment_program(const rsx_dispatch* rsx, u32* location);
 diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
-index f8a97a62..4382e5a7 100644
+index f8a97a62..7f2bf371 100644
 --- a/libs/video/rsx_draw_engine.c
 +++ b/libs/video/rsx_draw_engine.c
 @@ -1,3 +1,7 @@
@@ -13984,13 +13984,13 @@ index f8a97a62..4382e5a7 100644
 +        if (g.reuse_stats_enabled) ++g.reuse_stats[ENG_REUSE_LAYOUT].hits;
 +        *layout = dc.layout;
 +        return;
-+    }
+     }
+-    rsx_vertex_layout_plan_init(layout, mask);
 +    if (g.reuse_stats_enabled) ++g.reuse_stats[ENG_REUSE_LAYOUT].misses;
 +    if (guest_program) {
 +        const eng_vertex_metadata* meta=eng_vertex_metadata_get(uc,instrs);
 +        mask = meta ? meta->input_mask : rsx_prework_input_mask(uc, instrs);
-     }
--    rsx_vertex_layout_plan_init(layout, mask);
++    }
 +    rsx_prework_layout(&dc, mask, guest_program);
 +    *layout = dc.layout;
  }
@@ -14181,6 +14181,12 @@ index f8a97a62..4382e5a7 100644
 +    for (u32 i = 0; i < 64; ++i) {
 +        if (g.fp_meta[i].address == address) { slot = i; break; }
 +        if (g.fp_meta[i].used < g.fp_meta[slot].used) slot = i;
++    }
++    rsx_fp_metadata* meta = g.fp_meta[slot].meta;
++    if (!meta) {
++        meta = (rsx_fp_metadata*)calloc(1,sizeof(*meta));
++        if (!meta) return NULL;
++        g.fp_meta[slot].meta = meta;
      }
 -    const int same_size = z->dbz_copy && z->dbz_w == z->w && z->dbz_h == z->h;
 -    const int current = same_size &&
@@ -14212,12 +14218,6 @@ index f8a97a62..4382e5a7 100644
 -    *out_fixed = 1;
 -    *out_tex_used = 0;
 -    *out_fp_hash = 0;
-+    rsx_fp_metadata* meta = g.fp_meta[slot].meta;
-+    if (!meta) {
-+        meta = (rsx_fp_metadata*)calloc(1,sizeof(*meta));
-+        if (!meta) return NULL;
-+        g.fp_meta[slot].meta = meta;
-+    }
 +    g.fp_meta[slot].used = ++g.fp_meta_serial;
 +    if (g.fp_meta[slot].address == address && rsx_fp_metadata_matches(meta,code,bytes))
 +        g.fp_meta_hits++;
@@ -15847,7 +15847,7 @@ index f8a97a62..4382e5a7 100644
                      if (snap) textures[u] = snap;
                      break;
                  }
-@@ -3160,12 +4978,91 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
+@@ -3160,12 +4978,95 @@ static u32 sink_bind_textures(const u32* target_slots, u32 n_targets,
          }
          textures[u] = eng_texture_slot(t.location, t.offset, t.format,
                                         t.width, t.height, t.mipmaps, t.pitch,
@@ -15901,7 +15901,7 @@ index f8a97a62..4382e5a7 100644
 +/* Use ordered snapshots from the scene and seed passes. The packed scene is
 + * portrait with two consecutive X texels per native MSAA pixel. */
 +static int eng_particle_composite(u32 output, u32 packed, u32 current_zslot,
-+                                  u32 textures[RSX_BE_MAX_TEXTURES])
++                                  u32 textures[RSX_BE_MAX_TEXTURES], u32 filter_size[4])
 +{
 +    u32 chain[2], out[2], size[2];
 +    rsx_dsp_texture t;
@@ -15933,6 +15933,10 @@ index f8a97a62..4382e5a7 100644
 +        return 0;
 +    textures[8] = scene_tex;
 +    textures[9] = guide_tex;
++    filter_size[0] = chain[0];
++    filter_size[1] = chain[1];
++    filter_size[2] = out[1];
++    filter_size[3] = out[0];
 +    return 1;
 +}
 +#endif
@@ -15940,7 +15944,7 @@ index f8a97a62..4382e5a7 100644
  static u32 sink_bind_vertex_textures(
      u32 vtex_mask, u32 textures[RSX_BE_MAX_VERTEX_TEXTURES],
      rsx_be_sampler_desc samplers[RSX_BE_MAX_VERTEX_TEXTURES])
-@@ -3176,7 +5073,6 @@ static u32 sink_bind_vertex_textures(
+@@ -3176,7 +5077,6 @@ static u32 sink_bind_vertex_textures(
          rsx_dsp_vertex_texture vt;
          rsx_dsp_get_vertex_texture(&g.rsx, u, &vt);
          eng_decode_sampler(vt.filter, vt.wrap, vt.control0, &samplers[u]);
@@ -15948,7 +15952,7 @@ index f8a97a62..4382e5a7 100644
          /* A vertex unit has no crossbar, so its remap is the identity. */
          textures[u] = eng_texture_slot(vt.location, vt.offset, vt.format,
                                         vt.width, vt.height, vt.mipmaps,
-@@ -3195,7 +5091,8 @@ static u32 sink_bind_vertex_textures(
+@@ -3195,7 +5095,8 @@ static u32 sink_bind_vertex_textures(
   *
   * A pass is a run of draws and clears into one target set and zeta. When the
   * set changes, each colour target of the pass that ended is read back to
@@ -15958,7 +15962,7 @@ index f8a97a62..4382e5a7 100644
   * smallest to its largest value), and <dir>/passes.txt gets one line: the
   * targets, the zeta and its depth range, the draw and clear counts, each
   * clear's scissor, and the first draw's state and textures. Each texture
-@@ -3205,17 +5102,23 @@ static u32 sink_bind_vertex_textures(
+@@ -3205,17 +5106,23 @@ static u32 sink_bind_vertex_textures(
   * named after the pass count, and the capture runs on across presents until
   * RSX_ENGINE_PASS_DUMP_MAX passes (default 64). RSX_ENGINE_PASS_DUMP_DRAWS=1
   * also writes one line per draw to <dir>/draws.txt: its pipeline, colour
@@ -15983,7 +15987,7 @@ index f8a97a62..4382e5a7 100644
      FILE* index;
      FILE* draws_log;        /* RSX_ENGINE_PASS_DUMP_DRAWS: one line a draw */
      u32 pass;
-@@ -3231,7 +5134,7 @@ static int pd_open_index(void)
+@@ -3231,7 +5138,7 @@ static int pd_open_index(void)
      snprintf(path, sizeof path, "%s/passes.txt", s_pd.dir);
      s_pd.index = fopen(path, "w");
      if (!s_pd.index) { s_pd.state = 3; return 0; }
@@ -15992,7 +15996,7 @@ index f8a97a62..4382e5a7 100644
          snprintf(path, sizeof path, "%s/draws.txt", s_pd.dir);
          s_pd.draws_log = fopen(path, "w");
      }
-@@ -3240,10 +5143,22 @@ static int pd_open_index(void)
+@@ -3240,10 +5147,22 @@ static int pd_open_index(void)
      return 1;
  }
  
@@ -16016,7 +16020,7 @@ index f8a97a62..4382e5a7 100644
          const char* m = getenv("RSX_ENGINE_PASS_DUMP_MINDRAWS");
          s_pd.min_draws = m ? (u32)strtoul(m, NULL, 0) : 1u;
          const char* a = getenv("RSX_ENGINE_PASS_DUMP_AFTER");
-@@ -3251,9 +5166,36 @@ static int pd_capturing(void)
+@@ -3251,9 +5170,36 @@ static int pd_capturing(void)
          const char* x = getenv("RSX_ENGINE_PASS_DUMP_MAX");
          s_pd.max_passes = x ? (u32)strtoul(x, NULL, 0) : 64u;
          s_pd.start = time(NULL);
@@ -16054,7 +16058,7 @@ index f8a97a62..4382e5a7 100644
          difftime(time(NULL), s_pd.start) >= (double)s_pd.after_s && pd_open_index())
          fprintf(s_pd.index, "from a draw of frame %u, %u s in\n", g.frames, s_pd.after_s);
      return s_pd.state == 2;
-@@ -3280,7 +5222,7 @@ static u8 pd_unit(float v)
+@@ -3280,7 +5226,7 @@ static u8 pd_unit(float v)
      return (u8)(v * 255.0f + 0.5f);
  }
  
@@ -16063,7 +16067,7 @@ index f8a97a62..4382e5a7 100644
  static void pd_write_surface(u32 slot, const char* path)
  {
      const eng_surface* s = &g.surfaces[slot];
-@@ -3323,6 +5265,18 @@ static void pd_write_surface(u32 slot, const char* path)
+@@ -3323,6 +5269,18 @@ static void pd_write_surface(u32 slot, const char* path)
          fprintf(f, "P6\n%u %u\n255\n", s->w, s->h);
          fwrite(rgb, 1, (size_t)s->w * s->h * 3u, f);
          fclose(f);
@@ -16082,7 +16086,7 @@ index f8a97a62..4382e5a7 100644
      }
      free(raw);
      free(rgb);
-@@ -3391,24 +5345,12 @@ static void pd_close_pass(void)
+@@ -3391,24 +5349,12 @@ static void pd_close_pass(void)
          fclose(s_pd.index);
          s_pd.index = NULL;
          if (s_pd.draws_log) { fclose(s_pd.draws_log); s_pd.draws_log = NULL; }
@@ -16108,7 +16112,7 @@ index f8a97a62..4382e5a7 100644
  /* A draw (or, with rs NULL, a clear) into this target set: close the pass
   * when the set changed, and describe the first draw of a new one. */
  static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
-@@ -3438,25 +5380,30 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3438,25 +5384,30 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
      }
      if (s_pd.draws_log) {
          fprintf(s_pd.draws_log, "pass %03u draw %u: pipe %u cmask %08X blend %u %X/%X"
@@ -16152,7 +16156,7 @@ index f8a97a62..4382e5a7 100644
      }
      if (s_pd.draws++) return;
  
-@@ -3475,7 +5422,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3475,7 +5426,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
      for (u32 u = 0; u < RSX_BE_MAX_TEXTURES && at < sizeof s_pd.first; u++) {
          if (!(tex_mask & (1u << u))) continue;
          rsx_dsp_texture t;
@@ -16161,7 +16165,7 @@ index f8a97a62..4382e5a7 100644
          /* S<n> a colour surface, Z<n> a depth target, each with the serial
           * of its last write: the newer one is what the binding sampled. */
          char src[48] = "G";
-@@ -3496,7 +5443,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3496,7 +5447,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
          at += (size_t)snprintf(s_pd.first + at, sizeof s_pd.first - at,
              " t%u %u:0x%08X f%02X %ux%u p%u%s r%04X zf%u %s", u, t.location, t.offset,
              t.format & 0xFFu, t.width, t.height, t.pitch, t.cubemap ? " cube" : "",
@@ -16170,7 +16174,7 @@ index f8a97a62..4382e5a7 100644
      }
  }
  
-@@ -3506,7 +5453,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
+@@ -3506,7 +5457,7 @@ static void pd_note(const u32* targets, u32 n_targets, u32 zslot,
  static void pd_present(u32 presented)
  {
      if (s_pd.state == 0) pd_capturing();
@@ -16179,7 +16183,7 @@ index f8a97a62..4382e5a7 100644
          if (pd_open_index())
              fprintf(s_pd.index, "frame %u (after a frame of %u guest draws)\n",
                      g.frames + 1, g.guest_draws);
-@@ -3524,107 +5471,232 @@ static void pd_present(u32 presented)
+@@ -3524,107 +5475,232 @@ static void pd_present(u32 presented)
      }
  }
  
@@ -16502,7 +16506,7 @@ index f8a97a62..4382e5a7 100644
  
      const u32 prim = g.rsx.current_primitive;
      /* Everything that becomes triangles -- lists, strips, fans, quads, quad
-@@ -3637,102 +5709,73 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3637,102 +5713,73 @@ static void sink_end(void* user, const rsx_dispatch* r)
       * than drawn as something else. */
      rsx_topology topology = RSX_TOPOLOGY_TRIANGLES;
      int scratch = 0;
@@ -16643,7 +16647,7 @@ index f8a97a62..4382e5a7 100644
  
      /* The transform constant block, then the viewport epilogue the vertex
       * program's tail multiplies by: RSX window coordinates mapped into the
-@@ -3752,40 +5795,121 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3752,40 +5799,133 @@ static void sink_end(void* user, const rsx_dispatch* r)
          xf[5] = -((vp.translate[1] - Hv * 0.5f) / (Hv * 0.5f));
          xf[6] = vp.translate[2];
      }
@@ -16672,6 +16676,7 @@ index f8a97a62..4382e5a7 100644
 +
 +    enum rsx_particle_shader particle_shader = RSX_PARTICLE_GUEST;
 +    u32 pack_size[2] = {0};
++    u32 filter_size[4];
 +    if (n_targets == 1 && g.be->texture_size && g.be->particle_texture_size) {
 +        u32 size[2];
 +        const u32 color = g.surfaces[target].handle;
@@ -16687,8 +16692,12 @@ index f8a97a62..4382e5a7 100644
 +            particle_shader = RSX_PARTICLE_PACK;
 +        } else if (entry->fp_hash == RSX_PARTICLE_COMPOSITE_FP &&
 +                   !(tex_mask & 0x300u) &&
-+                   eng_particle_composite(color, textures[4], zslot, textures)) {
++                   eng_particle_composite(color, textures[4], zslot, textures, filter_size)) {
 +            particle_shader = RSX_PARTICLE_BILATERAL;
++            /* The filter needs clamp-to-edge, level-zero bilinear independently of the guest sampler. */
++            samplers[8] = (rsx_be_sampler_desc){.min_linear = 1, .mag_linear = 1,
++                                              .wrap_s = 3, .wrap_t = 3, .wrap_r = 3};
++            samplers[9] = (rsx_be_sampler_desc){0};
 +            tex_mask |= 0x300u;
 +        }
 +    }
@@ -16749,7 +16758,12 @@ index f8a97a62..4382e5a7 100644
      const u32 nslots = g.fp_constants.count ? g.fp_constants.count : 1u;
 -    /* + fp_dbounds after fp_alpha for a depth-bounded draw. */
 -    const u32 fp_bytes = (nslots + (s_dbz.unit ? 2u : 1u)) * 16u;
-+    const u32 fp_bytes = (nslots + 1u) * 16u;
++    const u32 fp_base_bytes = (nslots + 1u) * 16u;
++    u32 fp_bytes = fp_base_bytes;
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
++    if (particle_shader == RSX_PARTICLE_BILATERAL)
++        fp_bytes += sizeof filter_size;
++#endif
      if (g.fp_cb_cap < fp_bytes) {
          u8* n = (u8*)realloc(g.fp_cb, fp_bytes);
 -        if (!n) return;
@@ -16778,12 +16792,14 @@ index f8a97a62..4382e5a7 100644
 +#if defined(__APPLE__) && !TARGET_OS_IPHONE
 +    if (particle_shader == RSX_PARTICLE_PACK)
 +        rsx_particle_pack_constants((u32 (*)[4])g.fp_cb, pack_size);
++    if (particle_shader == RSX_PARTICLE_BILATERAL)
++        memcpy(g.fp_cb + fp_base_bytes, filter_size, sizeof filter_size);
 +#endif
 +    pd_note(targets, n_targets, zslot, &rs, entry->handle, tex_mask);
  
      /* The depth attachment is cleared the first time it is bound, so a title
       * that never clears its shadow zeta still tests against something. */
-@@ -3798,21 +5922,44 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3798,21 +5938,44 @@ static void sink_end(void* user, const rsx_dispatch* r)
          g.zdepths[zslot].had_write = 0;
      }
  
@@ -16835,7 +16851,7 @@ index f8a97a62..4382e5a7 100644
      /* Dynamic, and deliberately outside the pipeline key. */
      g.be->set_stencil_ref(g.be->user,
                            rsx_dsp_reg(&g.rsx, M_STENCIL_FUNC_REF) & 0xFFu);
-@@ -3826,77 +5973,100 @@ static void sink_end(void* user, const rsx_dispatch* r)
+@@ -3826,77 +5989,100 @@ static void sink_end(void* user, const rsx_dispatch* r)
          memcpy(&fmax, &hi, sizeof fmax);
          g.be->set_depth_bounds(g.be->user, fmin, fmax);
      }
@@ -16982,7 +16998,7 @@ index f8a97a62..4382e5a7 100644
      if (mask & (RSX_CLEAR_COLOR_R | RSX_CLEAR_COLOR_G |
                  RSX_CLEAR_COLOR_B | RSX_CLEAR_COLOR_A)) {
          const u32 c = rsx_dsp_clear_color(&g.rsx);
-@@ -3908,40 +6078,27 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3908,40 +6094,27 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
          };
          /* Every target the set names, not only A: a deferred pass clears its
           * whole G-buffer in one CLEAR_SURFACE, and B, C and D would otherwise
@@ -17038,7 +17054,7 @@ index f8a97a62..4382e5a7 100644
          u32 flags = 0;
          if (mask & RSX_CLEAR_DEPTH)   flags |= RSX_BE_CLEAR_DEPTH;
          if (mask & RSX_CLEAR_STENCIL) flags |= RSX_BE_CLEAR_STENCIL;
-@@ -3950,36 +6107,18 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3950,36 +6123,18 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
           * field 1). Read as Z24S8, a Z16 surface's 0xFFFF -- its far plane --
           * would clear it to 255/16777215, nearly the near plane, and every
           * LESS or LEQUAL draw into it would then fail. The nv40 reset
@@ -17080,7 +17096,7 @@ index f8a97a62..4382e5a7 100644
              g.zdepths[zslot].snapshot_valid = 0;
              eng_zdepth_wrote(zslot, &sf);
          }
-@@ -3992,33 +6131,66 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
+@@ -3992,33 +6147,66 @@ static void sink_clear(void* user, const rsx_dispatch* r, u32 mask)
   * scene's draws having executed (rsx_live_draw.c:7557-7570). */
  static u32 eng_present_surface(u32 buffer_id)
  {
@@ -17163,7 +17179,7 @@ index f8a97a62..4382e5a7 100644
      const u32 target = eng_present_surface(buffer_id);
      if (target == ENG_INVALID) return;
      g.surfaces[target].last_use = g.frames;
-@@ -4033,43 +6205,124 @@ static void eng_present(u32 buffer_id)
+@@ -4033,43 +6221,124 @@ static void eng_present(u32 buffer_id)
      }
      pd_present(target);
      g.last_present_surface = target;
@@ -17315,7 +17331,7 @@ index f8a97a62..4382e5a7 100644
  }
  
  /* ---- public API ---------------------------------------------------------- */
-@@ -4103,24 +6356,115 @@ int rsx_draw_engine_enabled(void)
+@@ -4103,24 +6372,115 @@ int rsx_draw_engine_enabled(void)
      return cached;
  }
  
@@ -17438,7 +17454,7 @@ index f8a97a62..4382e5a7 100644
      rsx_dispatch_sink sink;
      memset(&sink, 0, sizeof sink);
      sink.clear            = sink_clear;
-@@ -4132,10 +6476,14 @@ int rsx_draw_engine_init(u32 width, u32 height)
+@@ -4132,10 +6492,14 @@ int rsx_draw_engine_init(u32 width, u32 height)
      sink.immediate_vertex = sink_immediate_vertex;
      sink.flip             = sink_flip;
      rsx_dispatch_init(&g.rsx, &sink);
@@ -17454,7 +17470,7 @@ index f8a97a62..4382e5a7 100644
      fprintf(stderr, "[rsx engine] register-file draw engine up (%ux%u)\n",
              g.width, g.height);
      return 0;
-@@ -4153,51 +6501,102 @@ void rsx_draw_engine_shutdown(void)
+@@ -4153,51 +6517,102 @@ void rsx_draw_engine_shutdown(void)
      for (u32 i = 0; i < g.n_pipelines; i++)
          if (g.pipelines[i].handle) g.be->pipeline_release(g.be->user, g.pipelines[i].handle);
      for (u32 i = 0; i < g.n_surfaces; i++) {
@@ -17578,7 +17594,7 @@ index f8a97a62..4382e5a7 100644
  }
  
  void rsx_draw_engine_flush(void)
-@@ -4213,29 +6612,19 @@ void rsx_draw_engine_present(void)
+@@ -4213,29 +6628,19 @@ void rsx_draw_engine_present(void)
       * a runner that both consumes 0xE944 and calls here would otherwise
       * re-present a double-buffered title's OTHER scanout. Presenting twice is
       * harmless either way -- the engine never clears the surface, so a second
@@ -28307,10 +28323,10 @@ index 00000000..df66ee2b
 +#endif
 diff --git a/libs/video/rsx_particle.h b/libs/video/rsx_particle.h
 new file mode 100644
-index 00000000..4800a45b
+index 00000000..04e23df3
 --- /dev/null
 +++ b/libs/video/rsx_particle.h
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,144 @@
 +#ifndef RSX_PARTICLE_H
 +#define RSX_PARTICLE_H
 +
@@ -28371,34 +28387,51 @@ index 00000000..4800a45b
 +    if (shader == RSX_PARTICLE_GUEST) return 0;
 +    static const char depth[] =
 +        "float rsx_particle_d24(float4 z) { return dot(z.arg, float3(0.996094, 0.00389099, 1.52588e-05)); }\n"
-+        "float4 rsx_particle_pair(Texture2D tex, float2 uv) {\n"
-+        "    uint w, h; tex.GetDimensions(w, h);\n"
-+        "    int2 size = int2(w / 2, h);\n"
++        "float4 rsx_particle_pair(Texture2D tex, float2 uv, int2 size) {\n"
 +        "    int2 p = clamp(int2(floor(uv * size)), int2(0, 0), size - 1);\n"
 +        "    p.x *= 2;\n"
 +        "    float4 a = tex.Load(int3(p, 0));\n"
 +        "    float4 b = tex.Load(int3(p + int2(1, 0), 0));\n"
 +        "    return rsx_particle_d24(a) <= rsx_particle_d24(b) ? a : b;\n"
 +        "}\n";
++    static const char seed[] =
++        "float4 rsx_particle_seed(float2 uv) {\n"
++        "    uint w, h; rsx_tex[0].GetDimensions(w, h);\n"
++        "    return rsx_particle_pair(rsx_tex[0], uv, int2(w / 2, h));\n"
++        "}\n";
 +    static const char bilateral[] =
 +        "float4 rsx_particle_filter(float2 uv, float2 scene_uv) {\n"
-+        "    uint w, h; rsx_tex[4].GetDimensions(w, h);\n"
-+        "    int2 size = int2(w, h);\n"
-+        "    float scene = rsx_particle_d24(rsx_particle_pair(rsx_tex[8], scene_uv));\n"
++        "    int2 size = int2(fp_particle_size.xy);\n"
 +        "    float2 pos = uv * size - 0.5;\n"
-+        "    float2 f = frac(pos);\n"
 +        "    int2 base = int2(floor(pos));\n"
-+        "    float4 sum = 0; float total = 0;\n"
++        "    int2 taps[4]; float4 color[4]; float4 alpha;\n"
 +        "    [unroll] for (int i = 0; i < 4; ++i) {\n"
 +        "        int2 d = int2(i & 1, i >> 1);\n"
-+        "        int2 p = clamp(base + d, int2(0, 0), size - 1);\n"
-+        "        float2 coverage = lerp(1.0 - f, f, float2(d));\n"
-+        "        float z = rsx_particle_d24(rsx_tex[9].Load(int3(p, 0)));\n"
-+        "        float weight = coverage.x * coverage.y * saturate(1.0 - abs(z - scene) * 1000.0);\n"
-+        "        sum += weight * rsx_tex[4].Load(int3(p, 0));\n"
-+        "        total += weight;\n"
++        "        taps[i] = clamp(base + d, int2(0, 0), size - 1);\n"
++        "        color[i] = rsx_tex[4].Load(int3(taps[i], 0));\n"
++        "        alpha[i] = color[i].a;\n"
 +        "    }\n"
-+        "    return total > 0.0 ? sum / total : float4(0, 0, 0, 0);\n"
++        "    [branch] if (all(alpha == 0.0)) return 0;\n"
++        "    float scene = rsx_particle_d24(rsx_particle_pair(rsx_tex[8], scene_uv, int2(fp_particle_size.zw)));\n"
++        "    float4 z;\n"
++        "    [unroll] for (int j = 0; j < 4; ++j)\n"
++        "        z[j] = rsx_particle_d24(rsx_tex[9].Load(int3(taps[j], 0)));\n"
++        "    float4 diff = abs(z - scene);\n"
++        "    float4 depth_weight = saturate(1.0 - diff * 1000.0);\n"
++        "    [branch] if (depth_weight.x > 0.0 && all(z == z.x))\n"
++        "        return rsx_tex[4].SampleLevel(rsx_samp[8], uv, 0);\n"
++        "    float2 f = frac(pos);\n"
++        "    float4 weight = float4(1.0-f.x, f.x, 1.0-f.x, f.x) *\n"
++        "                    float4(1.0-f.y, 1.0-f.y, f.y, f.y) * depth_weight;\n"
++        "    float total = weight.x + weight.y + weight.z + weight.w;\n"
++        "    if (total > 0.0)\n"
++        "        return (weight.x * color[0] + weight.y * color[1] +\n"
++        "                weight.z * color[2] + weight.w * color[3]) / total;\n"
++        "    int nearest = 0;\n"
++        "    [unroll] for (int k = 1; k < 4; ++k)\n"
++        "        if (diff[k] < diff[nearest] || (diff[k] == diff[nearest] && z[k] < z[nearest])) nearest = k;\n"
++        "    // A rejected tap behind the scene must not paint foreground geometry.\n"
++        "    return z[nearest] <= scene ? color[nearest] : float4(0, 0, 0, 0);\n"
 +        "}\n";
 +    const int composite = shader == RSX_PARTICLE_BILATERAL;
 +    const int pack = shader == RSX_PARTICLE_PACK;
@@ -28409,20 +28442,30 @@ index 00000000..4800a45b
 +        pack ? "rsx_tex[0].Sample(rsx_samp[0], "
 +               "abs(h[1].z + fp_constants[5].x) != fp_constants[7].x "
 +               "? h[2].zw : input.tc0.xy)); h[0].xyzw" :
-+               "rsx_particle_pair(rsx_tex[0], input.tc0.zw)";
++               "rsx_particle_seed(input.tc0.zw)";
++    static const char alpha_field[] = "    float4 fp_alpha;\n";
++    static const char size_field[] = "    uint4 fp_particle_size;\n";
 +    char* main = strstr(hlsl, "PSOutput main(");
 +    char* match = main ? strstr(main, tap) : NULL;
++    char* alpha = composite ? strstr(hlsl, alpha_field) : NULL;
 +    const size_t old_len = strlen(tap), new_len = strlen(replacement);
-+    const size_t helpers = pack ? 0 : sizeof depth - 1 + (composite ? sizeof bilateral - 1 : 0);
++    const size_t filter_len = composite ? sizeof bilateral - 1 : sizeof seed - 1;
++    const size_t helpers = pack ? 0 : sizeof depth - 1 + filter_len;
 +    if (!match || strstr(match + old_len, tap) ||
-+        strlen(hlsl) - old_len + new_len + helpers >= capacity)
++        (composite && (!alpha || alpha >= main)) ||
++        strlen(hlsl) - old_len + new_len + helpers + (composite ? sizeof size_field - 1 : 0) >= capacity)
 +        return -1;
 +    memmove(match + new_len, match + old_len, strlen(match + old_len) + 1);
 +    memcpy(match, replacement, new_len);
 +    if (helpers) {
 +        memmove(main + helpers, main, strlen(main) + 1);
 +        memcpy(main, depth, sizeof depth - 1);
-+        if (composite) memcpy(main + sizeof depth - 1, bilateral, sizeof bilateral - 1);
++        memcpy(main + sizeof depth - 1, composite ? bilateral : seed, filter_len);
++    }
++    if (composite) {
++        char* field = alpha + sizeof alpha_field - 1;
++        memmove(field + sizeof size_field - 1, field, strlen(field) + 1);
++        memcpy(field, size_field, sizeof size_field - 1);
 +    }
 +    return 0;
 +}
@@ -34117,10 +34160,10 @@ index 00000000..4a60aee1
 +} }
 diff --git a/libs/video/tests/test_metal_particle.m b/libs/video/tests/test_metal_particle.m
 new file mode 100644
-index 00000000..8bd9b14f
+index 00000000..32036022
 --- /dev/null
 +++ b/libs/video/tests/test_metal_particle.m
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,313 @@
 +#import <Metal/Metal.h>
 +#include "../rsx_particle.h"
 +#include "../rsx_shader_msl.h"
@@ -34212,18 +34255,39 @@ index 00000000..8bd9b14f
 +    return t;
 +}
 +
++static int bilinear(const uint8_t* ink, unsigned w, unsigned h,
++                    unsigned x, unsigned y, unsigned out_w, unsigned out_h, unsigned channel)
++{
++    const double px = (x + 0.5) * w / out_w - 0.5, py = (y + 0.5) * h / out_h - 0.5;
++    const int bx = (int)floor(px), by = (int)floor(py);
++    const double fx = px - bx, fy = py - by;
++    double sum = 0;
++    for (int dy = 0; dy < 2; dy++) {
++        for (int dx = 0; dx < 2; dx++) {
++            const int tx = (int)fmin(fmax(bx + dx, 0), w - 1);
++            const int ty = (int)fmin(fmax(by + dy, 0), h - 1);
++            sum += (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * ink[4 * (ty * w + tx) + channel];
++        }
++    }
++    return (int)lrint(sum);
++}
++
 +static void test_shader(id<MTLDevice> device, enum rsx_particle_shader shader)
 +{
 +    static const char declarations[] =
 +        "Texture2D rsx_tex[16] : register(t0);\n"
 +        "SamplerState rsx_samp[16] : register(s0);\n"
++        "cbuffer PSConstants : register(b1) {\n"
++        "    float4 fp_constants[1];\n"
++        "    float4 fp_alpha;\n"
++        "};\n"
 +        "struct PSInput { float4 position : SV_Position; };\n"
 +        "struct PSOutput { float4 color : SV_Target0; };\n";
 +    const char* sample = shader == RSX_PARTICLE_SEED ? RSX_PARTICLE_SEED_TAP : RSX_PARTICLE_COMPOSITE_TAP;
 +    char hlsl[8192], msl[65536], before[65536], log[2048];
 +    snprintf(hlsl, sizeof hlsl,
 +        "%s PSOutput main(PSInput raster) {\n"
-+        "    float2 uv = raster.position.xy / float2(4, 2);\n"
++        "    float2 uv = raster.position.xy / fp_constants[0].xy;\n"
 +        "    struct { float4 tc0; } input;\n"
 +        "    input.tc0 = float4(uv, 1.0 - uv.y, uv.x);\n"
 +        "    float4 h[2]; h[1] = input.tc0;\n"
@@ -34241,22 +34305,24 @@ index 00000000..8bd9b14f
 +        fprintf(stderr, "%s\n", log);
 +        abort();
 +    }
-+    assert(strcmp(before, msl));
++    assert((strcmp(before, msl) == 0) == (shader == RSX_PARTICLE_GUEST));
 +    if (shader == RSX_PARTICLE_SEED) {
 +        assert(strstr(msl, "[[texture(0)]]"));
-+    } else {
++    } else if (shader == RSX_PARTICLE_BILATERAL) {
 +        assert(strstr(msl, "rsx_tex [[texture(0)]]"));
 +        assert(strstr(msl, "rsx_tex[4]"));
 +        assert(strstr(msl, "rsx_tex[8]"));
 +        assert(strstr(msl, "rsx_tex[9]"));
++        assert(strstr(msl, "fp_particle_size") && strstr(msl, "[[buffer(1)]]"));
++        assert(strstr(msl, "rsx_samp[8]") && !strstr(msl, ".get_width(") && !strstr(msl, ".get_height("));
 +    }
 +    RsxMslCacheStats stats;
 +    rsx_hlsl_to_msl_cache_stats(&stats);
-+    assert(stats.translations == 2 && stats.memory_hits == 0);
++    assert(stats.translations == (shader == RSX_PARTICLE_GUEST ? 1 : 2));
++    assert(stats.memory_hits == (shader == RSX_PARTICLE_GUEST ? 1 : 0));
 +
 +    if (!device) {
-+        puts(shader == RSX_PARTICLE_SEED ? "PASS seed translation, binding and cache" :
-+                                         "PASS bilateral translation, bindings and cache");
++        printf("PASS particle variant %d translation, bindings and cache\n", shader);
 +        return;
 +    }
 +
@@ -34282,7 +34348,7 @@ index 00000000..8bd9b14f
 +     * landscape top. In mixed pairs, foreground appears in either sample. */
 +    #define NEAR 0, 0, 0, 64
 +    #define FAR 0, 0, 0, 192
-+    #define OTHER 0, 0, 0, 128
++    #define OTHER 0, 0, 0, 112
 +    const uint8_t packed[] = {
 +        FAR, NEAR, NEAR, FAR,
 +        NEAR, FAR, FAR, FAR,
@@ -34290,34 +34356,69 @@ index 00000000..8bd9b14f
 +        FAR, FAR, FAR, FAR
 +    };
 +    const uint8_t guide[] = {NEAR, FAR};
++    const uint8_t behind[] = {FAR, FAR};
 +    #undef NEAR
 +    #undef FAR
 +    #undef OTHER
 +    const uint8_t ink[] = {48, 0, 0, 64, 0, 96, 0, 128};
-+    id<MTLTexture> zeta = texture(device, 4, 4, packed);
++    const uint8_t clear_nearest[] = {0, 0, 0, 0, 0, 96, 0, 128};
++    const uint8_t empty[] = {48, 0, 0, 0, 0, 96, 0, 0};
++    const uint8_t gradient[] = {17, 0, 25, 30, 42, 87, 21, 100, 0, 0, 0, 0,
++                                9, 60, 33, 75, 186, 16, 10, 222, 29, 1, 200, 202};
++    const uint8_t native[] = {0, 0, 0, 0, 14, 0, 1, 16, 72, 81, 11, 92, 0, 7, 0, 9,
++                              9, 60, 33, 75, 15, 16, 35, 44, 29, 1, 5, 68, 0, 0, 0, 0};
 +    id<MTLCommandQueue> queue = [device newCommandQueue];
-+    const unsigned cases = shader == RSX_PARTICLE_SEED ? 1 : 2;
-+    for (unsigned flat = 0; flat < cases; flat++) {
-+        id<MTLTexture> output = texture(device, 4, 2, NULL);
++    MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
++    sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
++    sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
++    id<MTLSamplerState> sampler = [device newSamplerStateWithDescriptor:sd];
++    enum { MIXED, FLAT, BEHIND, NEAREST_BEHIND, EMPTY, CLEAR_NEAREST, GRADIENT };
++    const char* names[] = {"silhouette fallback", "uniform depth", "foreground rejection",
++                           "nearest behind scene", "zero alpha", "transparent nearest", "2D uniform depth"};
++    const unsigned cases = shader == RSX_PARTICLE_BILATERAL ? sizeof names / sizeof names[0] : 1;
++    for (unsigned c = 0; c < cases; c++) {
++        const unsigned w = c == GRADIENT ? 17 : 4, h = c == GRADIENT ? 11 : 2;
++        const unsigned cw = c == GRADIENT ? 3 : 2, ch = c == GRADIENT ? 2 : 1;
++        id<MTLTexture> output = texture(device, w, h, NULL);
 +        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
 +        pass.colorAttachments[0].texture = output;
 +        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
 +        id<MTLCommandBuffer> cb = [queue commandBuffer];
 +        id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
 +        [enc setRenderPipelineState:pipeline];
-+        id<MTLTexture> scene = zeta;
-+        id<MTLTexture> guide_tex = texture(device, 2, 1, guide);
-+        if (flat) {
-+            uint8_t plane[sizeof packed] = {0};
++        const int uniform = c == FLAT || c == GRADIENT;
++        uint8_t plane[2 * h * w * 4];
++        if (uniform) {
++            memset(plane, 0, sizeof plane);
 +            for (unsigned i = 3; i < sizeof plane; i += 4) plane[i] = 192;
-+            scene = texture(device, 4, 4, plane);
-+            guide_tex = texture(device, 2, 1, plane);
++        } else {
++            memcpy(plane, packed, sizeof packed);
++            /* The upper pixel at x=2 now has its closest rejected tap behind it. */
++            if (c == NEAREST_BEHIND) {
++                plane[4 * (2 * 4 + 2) + 3] = 160;
++                plane[4 * (2 * 4 + 3) + 3] = 160;
++            }
 +        }
-+        for (unsigned i = 0; i < 16; i++) [enc setFragmentTexture:zeta atIndex:i];
++        id<MTLTexture> scene = texture(device, 2 * h, w, plane);
++        const uint8_t* colors = c == EMPTY ? empty : c == CLEAR_NEAREST ? clear_nearest :
++                                c == GRADIENT ? gradient : ink;
++        const struct {
++            float raster[4], alpha[4];
++            uint32_t sizes[4];
++        } constants = {{w, h}, {0}, {cw, ch, h, w}};
++        const NSUInteger constants_size = shader == RSX_PARTICLE_BILATERAL ? sizeof constants : 32;
++        [enc setFragmentBytes:&constants length:constants_size atIndex:1];
++        for (unsigned i = 0; i < 16; i++) {
++            [enc setFragmentTexture:scene atIndex:i];
++            [enc setFragmentSamplerState:sampler atIndex:i];
++        }
 +        if (shader == RSX_PARTICLE_BILATERAL) {
-+            [enc setFragmentTexture:texture(device, 2, 1, ink) atIndex:4];
++            [enc setFragmentTexture:texture(device, cw, ch, colors) atIndex:4];
 +            [enc setFragmentTexture:scene atIndex:8];
-+            [enc setFragmentTexture:guide_tex atIndex:9];
++            [enc setFragmentTexture:texture(device, cw, ch, uniform ? plane : c == BEHIND ? behind : guide)
++                            atIndex:9];
++        } else if (shader == RSX_PARTICLE_GUEST) {
++            [enc setFragmentTexture:texture(device, w, h, native) atIndex:4];
 +        }
 +        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +        [enc endEncoding];
@@ -34325,24 +34426,40 @@ index 00000000..8bd9b14f
 +        [cb waitUntilCompleted];
 +        assert(cb.status == MTLCommandBufferStatusCompleted);
 +
-+        uint8_t result[32];
-+        [output getBytes:result bytesPerRow:16 fromRegion:MTLRegionMake2D(0, 0, 4, 2) mipmapLevel:0];
-+        const uint8_t depth[] = {64, 192, 128, 192, 64, 64, 192, 192};
-+        const int color[] = {0, 1, -1, 1, 0, 0, 1, 1};
-+        const uint8_t zero[4] = {0};
-+        const uint8_t linear[] = {48, 0, 0, 64, 36, 24, 0, 80, 12, 72, 0, 112, 0, 96, 0, 128};
-+        for (unsigned i = 0; i < 8; i++) {
++        uint8_t result[4 * w * h];
++        [output getBytes:result bytesPerRow:4 * w fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
++        const uint8_t depth[] = {64, 192, 112, 192, 64, 64, 192, 192};
++        const int color[] = {0, 1, 0, 1, 0, 0, 1, 1};
++        unsigned different = 0;
++        int max_error = 0;
++        for (unsigned i = 0; i < w * h; i++) {
 +            if (shader == RSX_PARTICLE_SEED) {
 +                assert(result[4 * i + 3] == depth[i]);
-+            } else {
-+                const uint8_t* expected = flat ? linear + 4 * (i % 4) :
-+                                          color[i] < 0 ? zero : ink + 4 * color[i];
-+                assert(!memcmp(result + 4 * i, expected, 4));
++                continue;
 +            }
++            int pixel_error = 0;
++            for (unsigned channel = 0; channel < 4; channel++) {
++                int expected = 0;
++                if (shader == RSX_PARTICLE_GUEST)
++                    expected = native[4 * i + channel];
++                else if (uniform)
++                    expected = bilinear(colors, cw, ch, i % w, i / w, w, h, channel);
++                else if (c == BEHIND && depth[i] == 192)
++                    expected = bilinear(colors, cw, ch, i % w, i / w, w, h, channel);
++                else if (c == MIXED || c == CLEAR_NEAREST || (c == NEAREST_BEHIND && i != 2))
++                    expected = colors[4 * color[i] + channel];
++                const int error = abs(result[4 * i + channel] - expected);
++                if (error > pixel_error) pixel_error = error;
++            }
++            if (pixel_error) different++;
++            if (pixel_error > max_error) max_error = pixel_error;
 +        }
++        const char* name = shader == RSX_PARTICLE_SEED ? "seed depth pair" :
++                           shader == RSX_PARTICLE_GUEST ? "native composite" : names[c];
++        assert(max_error <= (c == GRADIENT ? 1 : 0));
++        printf("PASS %s: %u pixels, %u differ, max channel error %d/255\n",
++               name, w * h, different, max_error);
 +    }
-+    puts(shader == RSX_PARTICLE_SEED ? "PASS seed sample pair, transpose and cache" :
-+                                     "PASS bilateral depth rejection, RGBA normalization, fallback and cache");
 +}
 +
 +int main(void)
@@ -34353,6 +34470,7 @@ index 00000000..8bd9b14f
 +        test_pack_rewrite();
 +        test_shader(device, RSX_PARTICLE_SEED);
 +        test_shader(device, RSX_PARTICLE_BILATERAL);
++        test_shader(device, RSX_PARTICLE_GUEST);
 +        if (!device) {
 +            puts("SKIP GPU particle raster checks: no Metal device");
 +        }
@@ -38788,7 +38906,7 @@ index ce9d4420..68d21dc9 100644
      if (path[0]) {
          FILE* f = fopen(path, "r+b");
 diff --git a/libs/video/tests/test_shadow_compare_metal.m b/libs/video/tests/test_shadow_compare_metal.m
-index 6e70daa5..fe22ac7e 100644
+index 6e70daa5..d8ebf8dc 100644
 --- a/libs/video/tests/test_shadow_compare_metal.m
 +++ b/libs/video/tests/test_shadow_compare_metal.m
 @@ -1,15 +1,91 @@
@@ -38857,7 +38975,7 @@ index 6e70daa5..fe22ac7e 100644
 + const rsx_texture_state*t=&st->textures[0];
 + if(path!=ENGINE){rsx_state s=*st;if(path==LEGACY_VERTEX)s.vertex_textures[0]=*t;MtlDraw d;memset(&d,0,sizeof d);textures_for(&s,&d);const int slot=path==LEGACY?d.samp[0]:d.vsamp[0];CHECK(slot>=0,"legacy sampler");return slot<0?nil:s_samp_cache[slot].samp;}
 + const u32 regs[7]={t->offset,t->format,t->address,t->control0,t->control1,t->filter,t->image_rect};for(u32 i=0;i<7;i++)rsx_draw_engine_method(0x1A00+i*4,regs[i]);rsx_draw_engine_method(0x1840,t->control3);
-+ u32 tex[RSX_BE_MAX_TEXTURES]={0};rsx_be_sampler_desc desc[RSX_BE_MAX_TEXTURES];memset(desc,0,sizeof desc);CHECK(sink_bind_textures(NULL,0,ENG_INVALID,1,tex,desc,NULL)==1,"engine binds unit 0");
++ const eng_pipeline pipeline={.tex_used=1};u32 tex[RSX_BE_MAX_TEXTURES]={0};rsx_be_sampler_desc desc[RSX_BE_MAX_TEXTURES];memset(desc,0,sizeof desc);CHECK(sink_bind_textures(NULL,0,ENG_INVALID,&pipeline,tex,desc,NULL)==1,"engine binds unit 0");
 + const int slot=eng_sampler_slot(&desc[0]);CHECK(slot>=0,"engine sampler");return slot<0?nil:s_eng_samp[slot].samp;}
 +/* Metal clamps an explicit LOD to the sampler's range, so a guest minimum LOD of 1 or more moves every level-0 lookup to
 + * level 1 unless the comparison sampler is pinned. Only comparisons are pinned; every other unit keeps the guest's range. */
