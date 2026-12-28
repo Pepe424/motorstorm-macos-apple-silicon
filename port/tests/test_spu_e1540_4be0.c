@@ -1,0 +1,433 @@
+/* Complete-state differential test and microbenchmark for the native ARM64 NEON
+ * fast path of jobmod_aeb1309d94e0_e1540 (0x4CC4 / 0x4BE0).
+ *
+ * Compares the lifted 0x4CC4/0x4BE0 loop against the native NEON path across
+ * >= 1,000 randomized and edge-case skeletal hierarchies, verifying bit-exact
+ * 256 KB LS, all 128 GPRs, PC, trampoline target, step count, and FPCR. */
+#include "spu_helpers.h"
+#include "spu_e1540_4be0.h"
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+int g_spu_ls_watch_n, g_spu_hop_fast = 1;
+void* volatile g_pm_flow_ctx;
+SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+int ms_e1540_4be0_test_enabled;
+
+void spu_ls_watch_slow(uint32_t lsa, int write, const uint8_t* p, uint32_t pc, uint32_t lr)
+{ (void)lsa; (void)write; (void)p; (void)pc; (void)lr; }
+void spu_indirect_branch(spu_context* ctx) { (void)ctx; abort(); }
+
+/* Stub target for 0x4D28 so the dispatch loop stops cleanly at loop exit. */
+void jobmod_aeb1309d94e0_e1540_spu_func_00004D28(spu_context* ctx) { (void)ctx; }
+
+#include "e1540_4be0.inc"
+
+static uint64_t rng_state = 0x9e3779b97f4a7c15ull;
+static uint32_t rand32(void)
+{
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 7;
+    rng_state ^= rng_state << 17;
+    return (uint32_t)rng_state;
+}
+
+static uint64_t read_fpcr(void)
+{
+    uint64_t r;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(r));
+    return r;
+}
+
+static void write_fpcr(uint64_t v)
+{
+    __asm__ volatile("msr fpcr, %0" :: "r"(v) : "memory");
+}
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static uint32_t rand_affine_f32(void)
+{
+    /* Realistic skeletal transform entries in [-1.0, 1.0] (or +0.0) so deep
+     * hierarchies stay well within [2^-30, 2^30) and exercise the NEON fast path. */
+    uint32_t r = rand32();
+    if ((r & 7u) == 0u) return 0u;
+    float f = ((float)(int32_t)(r >> 8) / (float)(1 << 23)) * 0.5f;
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    return (u & 0x7fffffffu) < 0x30800000u ? 0u : u;
+}
+
+static uint32_t rand_in_range_f32(void)
+{
+    /* +0 or normal float in [2^-12, 2^12) (well inside [2^-30, 2^30)). */
+    uint32_t r = rand32();
+    if ((r & 15u) == 0u) return 0u;
+    uint32_t sign = r & 0x80000000u;
+    uint32_t exp = 115u + (rand32() % 24u);
+    uint32_t frac = rand32() & 0x7fffffu;
+    return sign | (exp << 23) | frac;
+}
+
+static uint32_t rand_edge_f32(void)
+{
+    static const uint32_t table[] = {
+        0x00000000u, /* +0.0 */
+        0x80000000u, /* -0.0 */
+        0x00000001u, /* min +subnormal */
+        0x80000001u, /* min -subnormal */
+        0x007fffffu, /* max +subnormal */
+        0x807fffffu, /* max -subnormal */
+        0x00800000u, /* min +normal (2^-126) */
+        0x307fffffu, /* just below 2^-30 */
+        0x30800000u, /* 2^-30 */
+        0x3f800000u, /* +1.0 */
+        0xbf800000u, /* -1.0 */
+        0x4e7fffffu, /* just below 2^30 */
+        0x4e800000u, /* 2^30 */
+        0x7f7fffffu, /* max IEEE normal */
+        0x7f800000u, /* SPU extended exp 255 */
+        0xff800000u, /* -exp 255 */
+        0x7fffffffu, /* max SPU extended */
+        0xffffffffu, /* -max SPU extended */
+    };
+    uint32_t r = rand32();
+    if ((r & 3u) != 0u) return table[r % (sizeof(table) / sizeof(table[0]))];
+    return rand_in_range_f32();
+}
+
+static void run_4cc4_loop(spu_context* ctx)
+{
+    g_spu_trampoline_fn = NULL;
+    ctx->pc = 0x4CC4;
+    jobmod_aeb1309d94e0_e1540_spu_func_00004CC4(ctx);
+    while (g_spu_trampoline_fn &&
+           g_spu_trampoline_fn != jobmod_aeb1309d94e0_e1540_spu_func_00004D28) {
+        void (*fn)(spu_context*) = g_spu_trampoline_fn;
+        g_spu_trampoline_fn = NULL;
+        ++ctx->steps;
+        fn(ctx);
+    }
+}
+
+typedef enum {
+    HIER_RANDOM = 0,
+    HIER_ROOT_ONLY,
+    HIER_DEEP_CHAIN,
+    HIER_MULTI_ROOT_TAIL,
+    HIER_EDGE_FLOATS,
+    HIER_CANCEL_ZERO,
+    HIER_LS_WRAP,
+    HIER_AFFINE_REALISTIC,
+} hier_kind_t;
+
+static void setup_case(spu_context* ctx, uint8_t* ls, uint32_t nbones,
+                       hier_kind_t kind, uint32_t seed_tag)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->ls = ls;
+    ctx->status = SPU_STATUS_RUNNING;
+    ctx->policy_mode = 1;
+    ctx->image_id = 209;
+    ctx->steps = 100u + seed_tag;
+
+    /* Fill LS with deterministic non-zero pattern so any unintended write shows up. */
+    for (uint32_t i = 0; i < SPU_LS_SIZE; i += 4) {
+        uint32_t v = rand32();
+        memcpy(ls + i, &v, 4);
+    }
+    /* Randomize all GPRs first (including upper lanes) so untouched regs are tested. */
+    for (unsigned r = 0; r < 128; ++r) {
+        for (unsigned l = 0; l < 4; ++l) ctx->gpr[r]._u32[l] = rand32();
+    }
+
+    uint32_t par_base = 0x02000u + ((rand32() & 0x3fu) << 2);
+    uint32_t rtr_base = 0x06000u + ((rand32() & 0x3fu) << 4);
+    uint32_t src_base = 0x10000u + ((rand32() & 0x3fu) << 4);
+    uint32_t dst_base = 0x20000u + ((rand32() & 0x3fu) << 4);
+
+    if (kind == HIER_LS_WRAP) {
+        /* Place arrays across the 256 KB LS wrap boundary (0x3FFE0 -> 0x00000). */
+        par_base = 0x3FFF0u;
+        rtr_base = 0x3FFD0u;
+        src_base = 0x3FF80u;
+        dst_base = 0x3FF00u;
+    }
+
+    /* Setup 0x4B98 invariants. */
+    ctx->gpr[29] = spu_splat_u32(0x00010203u);
+    ctx->gpr[28] = spu_splat_u32(0x04050607u);
+    ctx->gpr[27] = spu_splat_u32(0x08090A0Bu);
+    ctx->gpr[26] = spu_splat_u32(0x0C0D0E0Fu);
+    ctx->gpr[38] = (u128){._u32 = {0u, 0u, 0u, 0x3f800000u}};
+    ctx->gpr[39] = spu_splat_u32(0u);
+    ctx->gpr[40] = spu_cwd(ctx->gpr[1], 12);
+
+    ctx->gpr[20]._u32[0] = dst_base;
+    ctx->gpr[21]._u32[0] = src_base;
+    ctx->gpr[23]._u32[0] = par_base;
+    ctx->gpr[24]._u32[0] = rtr_base;
+    ctx->gpr[25]._u32[0] = 0u;
+    ctx->gpr[31]._u32[0] = nbones;
+    ctx->gpr[32]._u32[0] = dst_base;
+
+    for (uint32_t i = 0; i < nbones; ++i) {
+        uint32_t parent;
+        if (i == 0 || kind == HIER_ROOT_ONLY) {
+            parent = i;
+        } else if (kind == HIER_DEEP_CHAIN) {
+            parent = i - 1u;
+        } else if (kind == HIER_MULTI_ROOT_TAIL) {
+            /* Force child bones followed by root bones, including root as final bone. */
+            if (i + 1u == nbones || (i % 5u) == 0u) parent = i;
+            else parent = rand32() % i;
+        } else {
+            /* Mostly child bones with occasional secondary roots. */
+            parent = ((rand32() & 15u) == 0u) ? i : (rand32() % i);
+        }
+        spu_ls_write32(ctx, par_base + i * 4u, parent);
+
+        for (uint32_t row = 0; row < 4; ++row) {
+            u128 v;
+            for (uint32_t col = 0; col < 4; ++col) {
+                if (kind == HIER_EDGE_FLOATS) {
+                    v._u32[col] = rand_edge_f32();
+                } else if (kind == HIER_CANCEL_ZERO) {
+                    /* Force exact cancellation and signed-zero products. */
+                    static const uint32_t cz[] = {
+                        0x00000000u, 0x3f800000u, 0xbf800000u, 0x40000000u, 0xc0000000u
+                    };
+                    v._u32[col] = cz[rand32() % 5u];
+                } else if (kind == HIER_AFFINE_REALISTIC) {
+                    if (col == 3) {
+                        v._u32[col] = (row == 3) ? 0x3f800000u : 0u;
+                    } else if (row == 3) {
+                        /* Translation in [-64, 64] */
+                        float t = ((float)(int32_t)(rand32() >> 8) / (float)(1 << 23)) * 64.0f;
+                        uint32_t u;
+                        memcpy(&u, &t, 4);
+                        v._u32[col] = (u & 0x7fffffffu) < 0x30800000u ? 0u : u;
+                    } else {
+                        v._u32[col] = rand_affine_f32();
+                    }
+                } else {
+                    v._u32[col] = rand_in_range_f32();
+                }
+            }
+            spu_ls_write128(ctx, src_base + i * 64u + row * 16u, v);
+        }
+    }
+}
+
+static void verify_case(spu_context* ref, spu_context* got,
+                        uint8_t* ls_init, uint8_t* ls_ref, uint8_t* ls_got,
+                        uint32_t nbones, hier_kind_t kind, uint32_t case_id)
+{
+    setup_case(ref, ls_init, nbones, kind, case_id);
+    memcpy(got, ref, sizeof(*got));
+    memcpy(ls_ref, ls_init, SPU_LS_SIZE);
+    memcpy(ls_got, ls_init, SPU_LS_SIZE);
+    ref->ls = ls_ref;
+    got->ls = ls_got;
+
+    const uint64_t rtz = (read_fpcr() & ~0x9f02ull) | 0xc00000ull;
+
+    write_fpcr(rtz);
+    ms_e1540_4be0_test_enabled = 0;
+    run_4cc4_loop(ref);
+    void (*ref_tramp)(spu_context*) = g_spu_trampoline_fn;
+    const uint64_t ref_fpcr = read_fpcr();
+
+    write_fpcr(rtz);
+    ms_e1540_4be0_test_enabled = 1;
+    run_4cc4_loop(got);
+    void (*got_tramp)(spu_context*) = g_spu_trampoline_fn;
+    const uint64_t got_fpcr = read_fpcr();
+
+    if (ref_tramp != got_tramp || ref_tramp != jobmod_aeb1309d94e0_e1540_spu_func_00004D28) {
+        fprintf(stderr, "FAIL case=%u nbones=%u kind=%d trampoline mismatch\n", case_id, nbones, kind);
+        abort();
+    }
+    if (ref->pc != got->pc || ref->pc != 0x4D28) {
+        fprintf(stderr, "FAIL case=%u nbones=%u kind=%d pc=0x%x vs 0x%x\n",
+                case_id, nbones, kind, (unsigned)ref->pc, (unsigned)got->pc);
+        abort();
+    }
+    if (ref->steps != got->steps) {
+        fprintf(stderr, "FAIL case=%u nbones=%u kind=%d steps=%llu vs %llu\n",
+                case_id, nbones, kind, (unsigned long long)ref->steps, (unsigned long long)got->steps);
+        abort();
+    }
+    if (ref_fpcr != got_fpcr || got_fpcr != rtz) {
+        fprintf(stderr, "FAIL case=%u nbones=%u kind=%d fpcr mismatch\n", case_id, nbones, kind);
+        abort();
+    }
+    for (unsigned r = 0; r < 128; ++r) {
+        if (memcmp(&ref->gpr[r], &got->gpr[r], sizeof(u128)) != 0) {
+            fprintf(stderr, "FAIL case=%u nbones=%u kind=%d gpr[%u] mismatch:\n"
+                    "  ref: %08x %08x %08x %08x\n"
+                    "  got: %08x %08x %08x %08x\n",
+                    case_id, nbones, kind, r,
+                    ref->gpr[r]._u32[0], ref->gpr[r]._u32[1], ref->gpr[r]._u32[2], ref->gpr[r]._u32[3],
+                    got->gpr[r]._u32[0], got->gpr[r]._u32[1], got->gpr[r]._u32[2], got->gpr[r]._u32[3]);
+            abort();
+        }
+    }
+    if (memcmp(ls_ref, ls_got, SPU_LS_SIZE) != 0) {
+        for (uint32_t a = 0; a < SPU_LS_SIZE; a += 16) {
+            if (memcmp(ls_ref + a, ls_got + a, 16) != 0) {
+                fprintf(stderr, "FAIL case=%u nbones=%u kind=%d LS mismatch at 0x%05x\n",
+                        case_id, nbones, kind, a);
+                abort();
+            }
+        }
+    }
+}
+
+static void check_guard_declines(spu_context* ctx, uint8_t* ls, uint8_t* ls_snap)
+{
+    spu_context snap;
+    const uint64_t rtz = (read_fpcr() & ~0x9f02ull) | 0xc00000ull;
+    const uint64_t rne = read_fpcr() & ~0xc09f02ull;
+
+    /* 0 bones: must decline cleanly without mutating state. */
+    setup_case(ctx, ls, 0, HIER_RANDOM, 9999);
+    memcpy(&snap, ctx, sizeof(snap));
+    memcpy(ls_snap, ls, SPU_LS_SIZE);
+    write_fpcr(rtz);
+    assert(ms_e1540_4cc4_native(ctx) == 0);
+    assert(memcmp(&snap, ctx, sizeof(snap)) == 0 && memcmp(ls_snap, ls, SPU_LS_SIZE) == 0);
+
+    /* Non-RTZ FPCR: must decline. */
+    setup_case(ctx, ls, 8, HIER_RANDOM, 9998);
+    write_fpcr(rne);
+    assert(ms_e1540_4cc4_native(ctx) == 0);
+
+    /* policy_mode == 0: must decline. */
+    write_fpcr(rtz);
+    ctx->policy_mode = 0;
+    assert(ms_e1540_4cc4_native(ctx) == 0);
+    ctx->policy_mode = 1;
+
+    /* Pending interrupt: must decline. */
+    ctx->int_enable = 1; ctx->event_status = 1; ctx->event_mask = 1;
+    assert(ms_e1540_4cc4_native(ctx) == 0);
+    ctx->int_enable = 0;
+
+    /* Misaligned parent pointer: must decline. */
+    ctx->gpr[23]._u32[0] += 1u;
+    assert(ms_e1540_4cc4_native(ctx) == 0);
+    ctx->gpr[23]._u32[0] -= 1u;
+
+    /* Altered shuffle mask: must decline. */
+    ctx->gpr[28]._u32[2] ^= 1u;
+    assert(ms_e1540_4cc4_native(ctx) == 0);
+}
+
+static void run_microbench(spu_context* ctx, uint8_t* ls, uint32_t nbones, uint32_t iters)
+{
+    const uint64_t rtz = (read_fpcr() & ~0x9f02ull) | 0xc00000ull;
+    setup_case(ctx, ls, nbones, HIER_AFFINE_REALISTIC, 12345);
+    /* Force realistic single-root tree (bone 0 = root, bones 1..N-1 = children). */
+    const uint32_t par_base = ctx->gpr[23]._u32[0];
+    spu_ls_write32(ctx, par_base, 0u);
+    for (uint32_t i = 1; i < nbones; ++i) {
+        spu_ls_write32(ctx, par_base + i * 4u, (i - 1u) / 2u);
+    }
+    const u128 g20 = ctx->gpr[20], g21 = ctx->gpr[21], g23 = ctx->gpr[23];
+    const u128 g24 = ctx->gpr[24], g25 = ctx->gpr[25];
+
+    /* Warmup */
+    write_fpcr(rtz);
+    for (uint32_t i = 0; i < 128; ++i) {
+        ctx->gpr[20] = g20; ctx->gpr[21] = g21; ctx->gpr[23] = g23;
+        ctx->gpr[24] = g24; ctx->gpr[25] = g25; ctx->steps = 0;
+        ms_e1540_4be0_test_enabled = 0; run_4cc4_loop(ctx);
+        ctx->gpr[20] = g20; ctx->gpr[21] = g21; ctx->gpr[23] = g23;
+        ctx->gpr[24] = g24; ctx->gpr[25] = g25; ctx->steps = 0;
+        ms_e1540_4be0_test_enabled = 1; run_4cc4_loop(ctx);
+    }
+
+    uint64_t t0 = now_ns();
+    ms_e1540_4be0_test_enabled = 0;
+    for (uint32_t i = 0; i < iters; ++i) {
+        ctx->gpr[20] = g20; ctx->gpr[21] = g21; ctx->gpr[23] = g23;
+        ctx->gpr[24] = g24; ctx->gpr[25] = g25; ctx->steps = 0;
+        run_4cc4_loop(ctx);
+    }
+    uint64_t t1 = now_ns();
+
+    ms_e1540_4be0_test_enabled = 1;
+    uint64_t t2 = now_ns();
+    for (uint32_t i = 0; i < iters; ++i) {
+        ctx->gpr[20] = g20; ctx->gpr[21] = g21; ctx->gpr[23] = g23;
+        ctx->gpr[24] = g24; ctx->gpr[25] = g25; ctx->steps = 0;
+        run_4cc4_loop(ctx);
+    }
+    uint64_t t3 = now_ns();
+
+    double lifted_ns = (double)(t1 - t0) / (double)iters;
+    double native_ns = (double)(t3 - t2) / (double)iters;
+    printf("BENCH %3u bones (%u iters): lifted = %7.1f ns/iter (%5.2f ns/bone), "
+           "native = %6.1f ns/iter (%5.2f ns/bone), speedup = %.2fx\n",
+           nbones, iters, lifted_ns, lifted_ns / nbones,
+           native_ns, native_ns / nbones, lifted_ns / native_ns);
+}
+
+int main(void)
+{
+    spu_context* ref = calloc(1, sizeof(*ref));
+    spu_context* got = calloc(1, sizeof(*got));
+    uint8_t* ls_init = malloc(SPU_LS_SIZE);
+    uint8_t* ls_ref  = malloc(SPU_LS_SIZE);
+    uint8_t* ls_got  = malloc(SPU_LS_SIZE);
+    assert(ref && got && ls_init && ls_ref && ls_got);
+
+    const uint64_t saved_fpcr = read_fpcr();
+    check_guard_declines(ref, ls_init, ls_ref);
+
+    uint32_t total = 0;
+    const uint32_t sizes[] = {1, 2, 4, 16, 64, 128, 256};
+
+    /* Structured edge-case matrix across all sizes and kinds. */
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); ++s) {
+        for (int k = 0; k <= HIER_AFFINE_REALISTIC; ++k) {
+            uint32_t nb = sizes[s];
+            /* For LS wrap, keep bone count bounded so par/rtr/src/dst wrap cleanly. */
+            if (k == HIER_LS_WRAP && nb > 64) nb = 64;
+            for (uint32_t rep = 0; rep < 10; ++rep) {
+                verify_case(ref, got, ls_init, ls_ref, ls_got, nb, (hier_kind_t)k, total++);
+            }
+        }
+    }
+
+    /* Randomized hierarchies up to 1,200 total cases. */
+    while (total < 1200) {
+        uint32_t nb = 1u + (rand32() % 256u);
+        hier_kind_t k = (hier_kind_t)(rand32() % (HIER_AFFINE_REALISTIC + 1));
+        if (k == HIER_LS_WRAP && nb > 64) nb = 64;
+        verify_case(ref, got, ls_init, ls_ref, ls_got, nb, k, total++);
+    }
+
+    printf("PASS %u differential cases (0/1/2/4/16/64/128/256 bones, root-only, deep chains, "
+           "multi-root, edge/subnormal/exp255 floats, zero cancellation, LS wrapping, guard declines): "
+           "100%% bit-exact LS + GPR[0..127] + PC + trampoline + steps + FPCR\n",
+           total);
+
+    run_microbench(ref, ls_init, 16,  50000);
+    run_microbench(ref, ls_init, 64,  20000);
+    run_microbench(ref, ls_init, 256,  5000);
+
+    write_fpcr(saved_fpcr);
+    free(ref); free(got); free(ls_init); free(ls_ref); free(ls_got);
+    return 0;
+}

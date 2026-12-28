@@ -649,6 +649,26 @@ if(APPLE AND MOTORSTORM_NATIVE_GEOMETRY)
     list(APPEND SPU_SOURCES "${WWS_CHAIN_OUTPUT}" "${CMAKE_CURRENT_SOURCE_DIR}/wws_native_chain.c")
 endif()
 
+option(MOTORSTORM_SPU_4BE0_NATIVE "Native ARM64 NEON fast path for e1540 4CC4/4BE0 on macOS" ON)
+if(MOTORSTORM_SPU_4BE0_NATIVE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IOS AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    set(E1540_MODULE "jobmod_aeb1309d94e0_e1540")
+    set(E1540_ORIGINAL "${SPU_DIR}/${E1540_MODULE}/spu_recomp.c")
+    if(E1540_ORIGINAL IN_LIST SPU_SOURCES)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        set(E1540_SPECIALIZED "${CMAKE_CURRENT_BINARY_DIR}/spu_e1540_4be0.c")
+        add_custom_command(OUTPUT "${E1540_SPECIALIZED}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1540_4be0.py"
+                --input "${E1540_ORIGINAL}" --output "${E1540_SPECIALIZED}"
+            DEPENDS "${E1540_ORIGINAL}" "${CMAKE_CURRENT_SOURCE_DIR}/spu_e1540_4be0.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1540_4be0.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_lift_compat.py"
+            VERBATIM)
+        list(REMOVE_ITEM SPU_SOURCES "${E1540_ORIGINAL}")
+        list(APPEND SPU_SOURCES "${E1540_SPECIALIZED}")
+    endif()
+endif()
+
 add_library(${PROJECT_NAME} STATIC
     main.cpp
     gpu_read_sync.cpp
@@ -759,6 +779,13 @@ endif()
 if(WWS_CHAIN_OUTPUT)
     set_property(SOURCE "${WWS_CHAIN_OUTPUT}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${GEOMETRY_MODULE}")
+endif()
+
+if(E1540_SPECIALIZED)
+    set_property(SOURCE "${E1540_SPECIALIZED}" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${E1540_MODULE}")
+    set_property(SOURCE "${E1540_SPECIALIZED}" APPEND PROPERTY
+        COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Only the measured audio image and its checked DSP overlays use these exact
@@ -1163,6 +1190,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
         "${SPU_DIR}/jobmod_cf284ea1fded_e1CD90/spu_recomp.c"
         "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c"
         "${BI_FUSION_OUTPUT}"
+        "${E1540_SPECIALIZED}"
         "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
         if(hot_src AND (hot_src IN_LIST SPU_SOURCES OR EXISTS "${hot_src}"))
             set_property(SOURCE "${hot_src}" APPEND PROPERTY COMPILE_OPTIONS "-flto=thin")
