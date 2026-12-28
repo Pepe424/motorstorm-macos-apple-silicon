@@ -31,9 +31,20 @@ def main():
 
     src_path = find_source(args.spu_dir)
     original = spec.checked_source(src_path)
-    changed = spec.generate(original, original_path=src_path)
+    changed = spec.generate(original)
     orig_fns = spec.functions(original)
     new_fns = spec.functions(changed)
+
+    # Verify hash guard validates the in-memory source directly, not a separate disk read.
+    mutated = original.replace('0x4BE0', '0x4BE4', 1)
+    assert mutated != original, 'Expected 0x4BE0 literal in source'
+    for kwargs in ({}, {'original_path': src_path}):
+        try:
+            spec.generate(mutated, **kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'generate() accepted mutated source with kwargs={kwargs}')
 
     # Verify only 0x4CC4 was touched and its original fallback body is verbatim.
     for pc, before in orig_fns.items():

@@ -29,7 +29,7 @@ static inline int ms_e1540_4be0_enabled(void)
     int value = atomic_load_explicit(&cached, memory_order_relaxed);
     if (__builtin_expect(value < 0, 0)) {
         const char* s = getenv("MOTORSTORM_SPU_4BE0_NATIVE");
-        value = (!s || strcmp(s, "0") != 0) ? 1 : 0;
+        value = (s && strcmp(s, "1") == 0) ? 1 : 0;
         if (getenv("SPU_PCHIST") || getenv("SPU_HOST_DEPTH_MAX")) value = 0;
         atomic_store_explicit(&cached, value, memory_order_relaxed);
     }
@@ -324,7 +324,16 @@ static inline int ms_e1540_4cc4_native(spu_context* ctx)
     ctx->gpr[24] = spu__nv_u128(vaddq_u32(vld1q_u32(ctx->gpr[24]._u32), vdupq_n_u32(count * 16u)));
     ctx->gpr[25] = spu__nv_u128(vaddq_u32(vld1q_u32(ctx->gpr[25]._u32), vdupq_n_u32(count)));
     ctx->gpr[2]  = spu_ceq(ctx->gpr[31], ctx->gpr[25]);
-    ctx->steps  += (uint64_t)child_count * 2u - (uint64_t)last_is_child;
+    const uint64_t elided = (uint64_t)child_count * 2u - (uint64_t)last_is_child;
+    ctx->steps += elided;
+    if (elided > 0u) {
+        const unsigned base_n = g_spu_pch_n;
+        const uint64_t start = (elided > 8u) ? (elided - 8u) : 0u;
+        for (uint64_t t = start; t < elided; ++t) {
+            g_spu_pch[(base_n + (unsigned)t) & 7u] = (t & 1u) ? 0x4CC4u : 0x4BE0u;
+        }
+        g_spu_pch_n = base_n + (unsigned)elided;
+    }
     return 1;
 #endif
 }

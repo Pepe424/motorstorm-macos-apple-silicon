@@ -42,16 +42,20 @@ def functions(source):
     return result
 
 
-def checked_source(path=None):
-    source_path = Path(path) if path is not None else (ROOT / 'port/spu' / MODULE / 'spu_recomp.c')
-    source = source_path.read_text()
+def check_source(source):
     if hashlib.sha256(old_form(source).encode()).hexdigest() != SHA256:
         raise ValueError(f'{MODULE} changed; re-audit the native 0x4CC4/0x4BE0 contract')
     return source
 
 
+def checked_source(path=None):
+    source_path = Path(path) if path is not None else (ROOT / 'port/spu' / MODULE / 'spu_recomp.c')
+    return check_source(source_path.read_text())
+
+
 def generate(source, original_path=None):
-    checked_source(original_path)
+    del original_path
+    check_source(source)
     bodies = functions(source)
     if ENTRY_PC not in bodies or 0x4BE0 not in bodies or 0x4D28 not in bodies:
         raise ValueError('Missing expected 0x4CC4/0x4BE0/0x4D28 entry in e1540')
@@ -79,7 +83,7 @@ def main():
     args = parser.parse_args()
     if args.output.resolve() == args.input.resolve():
         parser.error('Refusing to overwrite input')
-    out = generate(args.input.read_text(), original_path=args.input)
+    out = generate(args.input.read_text())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(out)
     print('Native e1540 4CC4/4BE0: NEON hierarchy fast path installed; original retained')

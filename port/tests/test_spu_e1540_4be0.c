@@ -16,6 +16,8 @@
 int g_spu_ls_watch_n, g_spu_hop_fast = 1;
 void* volatile g_pm_flow_ctx;
 SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
+SPU_THREAD_LOCAL unsigned g_spu_pch_n;
 int ms_e1540_4be0_test_enabled;
 
 void spu_ls_watch_slow(uint32_t lsa, int write, const uint8_t* p, uint32_t pc, uint32_t lr)
@@ -115,6 +117,7 @@ static void run_4cc4_loop(spu_context* ctx)
         void (*fn)(spu_context*) = g_spu_trampoline_fn;
         g_spu_trampoline_fn = NULL;
         ++ctx->steps;
+        g_spu_pch[g_spu_pch_n++ & 7u] = (uint32_t)(ctx->pc & SPU_LS_MASK);
         fn(ctx);
     }
 }
@@ -241,13 +244,26 @@ static void verify_case(spu_context* ref, spu_context* got,
 
     const uint64_t rtz = (read_fpcr() & ~0x9f02ull) | 0xc00000ull;
 
+    uint32_t pch_init[8];
+    for (unsigned i = 0; i < 8; ++i) pch_init[i] = rand32();
+    const unsigned pch_n_init = (case_id == 0u) ? 5u
+                              : (case_id == 1u) ? 0xFFFFFFFDu
+                              : (rand32() | 1u);
+
     write_fpcr(rtz);
+    memcpy(g_spu_pch, pch_init, sizeof(pch_init));
+    g_spu_pch_n = pch_n_init;
     ms_e1540_4be0_test_enabled = 0;
     run_4cc4_loop(ref);
     void (*ref_tramp)(spu_context*) = g_spu_trampoline_fn;
     const uint64_t ref_fpcr = read_fpcr();
+    uint32_t ref_pch[8];
+    memcpy(ref_pch, g_spu_pch, sizeof(ref_pch));
+    const unsigned ref_pch_n = g_spu_pch_n;
 
     write_fpcr(rtz);
+    memcpy(g_spu_pch, pch_init, sizeof(pch_init));
+    g_spu_pch_n = pch_n_init;
     ms_e1540_4be0_test_enabled = 1;
     run_4cc4_loop(got);
     void (*got_tramp)(spu_context*) = g_spu_trampoline_fn;
@@ -265,6 +281,11 @@ static void verify_case(spu_context* ref, spu_context* got,
     if (ref->steps != got->steps) {
         fprintf(stderr, "FAIL case=%u nbones=%u kind=%d steps=%llu vs %llu\n",
                 case_id, nbones, kind, (unsigned long long)ref->steps, (unsigned long long)got->steps);
+        abort();
+    }
+    if (ref_pch_n != g_spu_pch_n || memcmp(ref_pch, g_spu_pch, sizeof(ref_pch)) != 0) {
+        fprintf(stderr, "FAIL case=%u nbones=%u kind=%d pch mismatch: n=%u vs %u\n",
+                case_id, nbones, kind, ref_pch_n, g_spu_pch_n);
         abort();
     }
     if (ref_fpcr != got_fpcr || got_fpcr != rtz) {
@@ -299,13 +320,24 @@ static void check_guard_declines(spu_context* ctx, uint8_t* ls, uint8_t* ls_snap
     const uint64_t rtz = (read_fpcr() & ~0x9f02ull) | 0xc00000ull;
     const uint64_t rne = read_fpcr() & ~0xc09f02ull;
 
-    /* 0 bones: must decline cleanly without mutating state. */
+    /* 0 bones: must decline cleanly without mutating state or PC history. */
     setup_case(ctx, ls, 0, HIER_RANDOM, 9999);
     memcpy(&snap, ctx, sizeof(snap));
     memcpy(ls_snap, ls, SPU_LS_SIZE);
+    uint32_t pch_snap[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    memcpy(g_spu_pch, pch_snap, sizeof(pch_snap));
+    g_spu_pch_n = 13u;
     write_fpcr(rtz);
     assert(ms_e1540_4cc4_native(ctx) == 0);
     assert(memcmp(&snap, ctx, sizeof(snap)) == 0 && memcmp(ls_snap, ls, SPU_LS_SIZE) == 0);
+    assert(g_spu_pch_n == 13u && memcmp(g_spu_pch, pch_snap, sizeof(pch_snap)) == 0);
+
+    /* 4097 bones (above 4096 max): must decline cleanly without mutating state. */
+    ctx->gpr[31]._u32[0] = 4097u;
+    memcpy(&snap, ctx, sizeof(snap));
+    assert(ms_e1540_4cc4_native(ctx) == 0);
+    assert(memcmp(&snap, ctx, sizeof(snap)) == 0 && memcmp(ls_snap, ls, SPU_LS_SIZE) == 0);
+    assert(g_spu_pch_n == 13u && memcmp(g_spu_pch, pch_snap, sizeof(pch_snap)) == 0);
 
     /* Non-RTZ FPCR: must decline. */
     setup_case(ctx, ls, 8, HIER_RANDOM, 9998);
@@ -418,9 +450,13 @@ int main(void)
         verify_case(ref, got, ls_init, ls_ref, ls_got, nb, k, total++);
     }
 
-    printf("PASS %u differential cases (0/1/2/4/16/64/128/256 bones, root-only, deep chains, "
+    /* Boundary test at the 4096-bone fast-path maximum. */
+    verify_case(ref, got, ls_init, ls_ref, ls_got, 4096u, HIER_AFFINE_REALISTIC, total++);
+    verify_case(ref, got, ls_init, ls_ref, ls_got, 4096u, HIER_MULTI_ROOT_TAIL, total++);
+
+    printf("PASS %u differential cases (0/1/2/4/16/64/128/256/4096 bones, root-only, deep chains, "
            "multi-root, edge/subnormal/exp255 floats, zero cancellation, LS wrapping, guard declines): "
-           "100%% bit-exact LS + GPR[0..127] + PC + trampoline + steps + FPCR\n",
+           "100%% bit-exact LS + GPR[0..127] + PC + pch[0..7] + trampoline + steps + FPCR\n",
            total);
 
     run_microbench(ref, ls_init, 16,  50000);
