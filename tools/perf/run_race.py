@@ -35,13 +35,13 @@ MENU_SCRIPT = (
 
 
 def extract_clock(ocr_text):
-    # OCR confusions seen in race HUD frames (#119, #478): O for 0, '.' for ':' between minutes
-    # and seconds, and ':' or '„' for the decimal point. Reject adjacent word/dot/colon chars so
-    # embedded dotted or chained numeric tokens cannot match (#479).
-    m = re.search(r'(?<![\w.:])([\dOo]{2})[:.]([\dOo]{2})[.,:„](\d{2})(?![\w.:])', ocr_text)
+    # OCR confusions seen in race HUD frames (#119, #478, #481): O/Q for 0, '.' for ':' between
+    # minutes and seconds, and ':' or '„' for the decimal point. Reject adjacent word/dot/colon
+    # chars so embedded dotted or chained numeric tokens cannot match (#479).
+    m = re.search(r'(?<![\w.:])([\dOoQq]{2})[:.]([\dOoQq]{2})[.,:„](\d{2})(?![\w.:])', ocr_text)
     if not m:
         return None
-    minutes, seconds = (int(g.translate(str.maketrans('Oo', '00'))) for g in (m[1], m[2]))
+    minutes, seconds = (int(g.translate(str.maketrans('OoQq', '0000'))) for g in (m[1], m[2]))
     return None if seconds > 59 else minutes * 60 + seconds + int(m[3]) / 100.0
 
 
