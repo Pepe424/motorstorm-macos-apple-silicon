@@ -209,6 +209,7 @@ def test_menu_probe_guards():
         return (
             source.replace('#include "ppu_recomp.h"', '// include ppu_recomp.h')
             .replace('#include "ppu_locals.h"', '// include ppu_locals.h')
+            .replace('#include "ppu_vmx.h"', '// include ppu_vmx.h')
         )
 
     def preprocess_ios(source):
@@ -349,6 +350,15 @@ def test_menu_probe_guards():
                     assert 'changed; review before adding menu probe' in str(error), error
                 else:
                     raise AssertionError(f'unit {unit} hash mismatch accepted')
+
+    vmx_unit = (
+        '#include "ppu_recomp.h"\n'
+        '#include "ppu_vmx.h"   /* exact VMX semantics (runtime/ppu/ppu_vmx.h) */\n'
+        + fn_051
+    )
+    if ios_sdk:
+        assert preprocess_ios(vmx_unit) == preprocess_ios('#include "ppu_recomp.h"\n' + fn_051)
+    check_macos_syntax(vmx_unit)
 
     with tempfile.TemporaryDirectory(prefix='menu-probe-cli-', dir=ROOT) as folder:
         tmp = Path(folder)
