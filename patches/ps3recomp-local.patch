@@ -35074,7 +35074,7 @@ index 00000000..c30601c8
 +extern "C" void ppu_guest_callstack(const char*) {}
 +uint32_t g_ydkj_real_spurs_ea, g_ydkj_real_taskset_ea;
 diff --git a/libs/video/tests/test_rsx_draw_engine.c b/libs/video/tests/test_rsx_draw_engine.c
-index a5c58e09..d08d0df3 100644
+index a5c58e09..f5cb508c 100644
 --- a/libs/video/tests/test_rsx_draw_engine.c
 +++ b/libs/video/tests/test_rsx_draw_engine.c
 @@ -13,6 +13,30 @@
@@ -35108,7 +35108,7 @@ index a5c58e09..d08d0df3 100644
  #include "rsx_primitives.h"   /* RSX_PRIMITIVE_* */
  #include "rsx_test_programs.h"
  #include "rsx_tiling.c"        /* the engine looks the bound tiles up there */
-@@ -22,6 +46,13 @@
+@@ -22,6 +46,14 @@
  #include <string.h>
  #include <unistd.h>            /* dup/dup2: capture the churn report */
  
@@ -35117,12 +35117,13 @@ index a5c58e09..d08d0df3 100644
 +#include "spu/spu_dma.h"
 +#include <pthread.h>
 +#include <sched.h>
++#include <sys/wait.h>
 +#endif
 +
  static int g_failures;
  
  #define CHECK(cond, ...)                                                      \
-@@ -42,7 +73,7 @@ static int g_failures;
+@@ -42,7 +74,7 @@ static int g_failures;
   * map puts main at the bottom of the buffer and local above it, which is what
   * lets the surface-keying check bind two different objects at one offset.
   */
@@ -35131,7 +35132,7 @@ index a5c58e09..d08d0df3 100644
  #define GUEST_LOCAL_EA  (8u << 20)
  
  u8* vm_base;
-@@ -74,6 +105,13 @@ typedef struct {
+@@ -74,6 +106,13 @@ typedef struct {
  
      int n_texture_create, n_texture_release, n_texture_upload;
      int n_color_create, n_color_release, n_color_seeded;
@@ -35145,7 +35146,7 @@ index a5c58e09..d08d0df3 100644
      int n_depth_create, n_depth_snapshot;
      u32 snapshot_w, snapshot_h;        /* the last depth snapshot request */
      int n_pipeline_create;
-@@ -83,6 +121,7 @@ typedef struct {
+@@ -83,6 +122,7 @@ typedef struct {
  
      /* the last draw's bindings */
      u32 bound_tex[RSX_BE_MAX_TEXTURES];
@@ -35153,7 +35154,7 @@ index a5c58e09..d08d0df3 100644
      u32 bound_mask;
      u32 bound_rt[RSX_BE_MAX_COLOR_TARGETS];
      u32 bound_rt_count;
-@@ -100,8 +139,16 @@ typedef struct {
+@@ -100,8 +140,16 @@ typedef struct {
      u32 last_created_texture, last_created_color;
      u32 last_released;
      float last_clear_depth;
@@ -35170,7 +35171,7 @@ index a5c58e09..d08d0df3 100644
      float vp_xf[8];               /* viewport epilogue after the VS constants */
  } StubState;
  
-@@ -123,8 +170,10 @@ static u32 stub_texture_create(void* u, rsx_be_format f, u32 w, u32 h, u32 mips,
+@@ -123,8 +171,10 @@ static u32 stub_texture_create(void* u, rsx_be_format f, u32 w, u32 h, u32 mips,
                                 u32 faces, u32 remap, u32 rsx_fmt)
  {
      (void)u; (void)f; (void)w; (void)h; (void)mips; (void)faces;
@@ -35182,7 +35183,7 @@ index a5c58e09..d08d0df3 100644
      stub.last_created_texture = stub_handle();
      return stub.last_created_texture;
  }
-@@ -139,6 +188,33 @@ static void stub_texture_upload(void* u, u32 t, u32 face, u32 mip, u32 w, u32 h,
+@@ -139,6 +189,33 @@ static void stub_texture_upload(void* u, u32 t, u32 face, u32 mip, u32 w, u32 h,
      (void)row; (void)rows;
      if (src) memcpy(g_upload_first, src, sizeof g_upload_first);
      stub.n_texture_upload++;
@@ -35216,7 +35217,7 @@ index a5c58e09..d08d0df3 100644
  }
  
  static void stub_release(void* u, u32 handle)
-@@ -157,7 +233,11 @@ static u32 stub_color_create(void* u, rsx_be_format f, u32 w, u32 h,
+@@ -157,7 +234,11 @@ static u32 stub_color_create(void* u, rsx_be_format f, u32 w, u32 h,
      (void)u; (void)f; (void)seed_row;
      stub.n_color_create++;
      stub.color_w = w; stub.color_h = h;
@@ -35229,7 +35230,7 @@ index a5c58e09..d08d0df3 100644
      stub.last_created_color = stub_handle();
      return stub.last_created_color;
  }
-@@ -166,7 +246,27 @@ static void stub_color_release(void* u, u32 handle)
+@@ -166,7 +247,27 @@ static void stub_color_release(void* u, u32 handle)
  { stub.n_color_release++; stub_release(u, handle); }
  
  static u32 stub_surface_view(void* u, u32 surface, u32 remap, u32 fmt)
@@ -35258,7 +35259,7 @@ index a5c58e09..d08d0df3 100644
  
  static u32 stub_depth_create(void* u, u32 w, u32 h)
  { (void)u; (void)w; (void)h; stub.n_depth_create++; return stub_handle(); }
-@@ -212,16 +312,24 @@ static void stub_bind_pipeline(void* u, u32 p) { (void)u; stub.bound_pipeline =
+@@ -212,16 +313,24 @@ static void stub_bind_pipeline(void* u, u32 p) { (void)u; stub.bound_pipeline =
  static void stub_bind_vs(void* u, const void* d, u32 n)
  {
      (void)u;
@@ -35286,7 +35287,7 @@ index a5c58e09..d08d0df3 100644
      stub.bound_mask = mask;
  }
  
-@@ -240,6 +348,10 @@ static void stub_scissor(void* u, u32 x, u32 y, u32 w, u32 h)
+@@ -240,6 +349,10 @@ static void stub_scissor(void* u, u32 x, u32 y, u32 w, u32 h)
  }
  
  static void stub_stencil_ref(void* u, u32 r) { (void)u; stub.stencil_ref = r; }
@@ -35297,7 +35298,7 @@ index a5c58e09..d08d0df3 100644
  static void stub_depth_bounds(void* u, float lo, float hi)
  {
      (void)u;
-@@ -294,6 +406,7 @@ static const u8 g_stub_pixel16[8] = { 0x00, 0x3C, 0x00, 0x40, 0x00, 0x42, 0x00,
+@@ -294,6 +407,7 @@ static const u8 g_stub_pixel16[8] = { 0x00, 0x3C, 0x00, 0x40, 0x00, 0x42, 0x00,
  /* With g_stub_ramp set, pixel (c, r) reads back as R,G,B,A = 4c+1, 4c+2,
   * 4c+3, 0x80+r instead, so every byte of a row is distinct. */
  static int g_stub_ramp;
@@ -35305,7 +35306,7 @@ index a5c58e09..d08d0df3 100644
  
  /* The engine asks for rows packed at the surface's own pixel size, so the
   * pitch tells the two formats apart. */
-@@ -301,6 +414,7 @@ static void stub_readback(void* u, u32 s, u32 x, u32 y, u32 w, u32 h,
+@@ -301,6 +415,7 @@ static void stub_readback(void* u, u32 s, u32 x, u32 y, u32 w, u32 h,
                            void* out, u32 pitch)
  {
      (void)u; (void)s; (void)x; (void)y;
@@ -35313,7 +35314,7 @@ index a5c58e09..d08d0df3 100644
      const u32 bpp = pitch >= w * 8u ? 8u : 4u;
      for (u32 r = 0; r < h; r++)
          for (u32 c = 0; c < w; c++) {
-@@ -353,9 +467,15 @@ static const rsx_draw_backend g_stub_backend = {
+@@ -353,9 +468,15 @@ static const rsx_draw_backend g_stub_backend = {
      .color_target_release = stub_color_release,
      .color_target_write = stub_color_write,
      .surface_view = stub_surface_view,
@@ -35329,7 +35330,7 @@ index a5c58e09..d08d0df3 100644
      .pipeline_create = stub_pipeline_create,
      .pipeline_release = stub_pipeline_release,
      .bind_targets = stub_bind_targets,
-@@ -368,6 +488,8 @@ static const rsx_draw_backend g_stub_backend = {
+@@ -368,6 +489,8 @@ static const rsx_draw_backend g_stub_backend = {
      .set_scissor = stub_scissor,
      .set_stencil_ref = stub_stencil_ref,
      .set_depth_bounds = stub_depth_bounds,
@@ -35338,7 +35339,7 @@ index a5c58e09..d08d0df3 100644
      .draw = stub_draw,
      .clear_color = stub_clear_color,
      .clear_depth_stencil = stub_clear_ds,
-@@ -473,6 +595,7 @@ static void test_surface_set(void)
+@@ -473,6 +596,7 @@ static void test_surface_set(void)
  {
      printf("-- surface set\n");
      engine_up();
@@ -35346,7 +35347,7 @@ index a5c58e09..d08d0df3 100644
  
      m(M_CLEAR_BUFFERS, 0xF0u);
      CHECK(stub.n_color_create == 1 && stub.n_clear_color == 1,
-@@ -825,14 +948,16 @@ static void test_texture_sparse_rehash(void)
+@@ -825,14 +949,16 @@ static void test_texture_sparse_rehash(void)
  #define VOL_SLICES 8
  static struct {
      int n_create, n_upload;
@@ -35364,7 +35365,7 @@ index a5c58e09..d08d0df3 100644
      g_vol.depth = depth;
      return stub_texture_create(u, f, w, h, mips, 1, remap, rsx_fmt);
  }
-@@ -844,15 +969,27 @@ static void stub_texture_upload_3d(void* u, u32 t, u32 z, u32 mip, u32 w, u32 h,
+@@ -844,15 +970,27 @@ static void stub_texture_upload_3d(void* u, u32 t, u32 z, u32 mip, u32 w, u32 h,
      g_vol.n_upload++;
      if (mip >= VOL_MIPS || z >= VOL_SLICES || !src) return;
      g_vol.row_bytes[mip] = row_bytes;
@@ -35398,7 +35399,7 @@ index a5c58e09..d08d0df3 100644
  }
  
  /* Lay level m (w x h blocks, d slices) out at `at` in VTC order (power-of-two
-@@ -868,8 +1005,15 @@ static u32 volume_level(u32 at, u32 m, u32 blocks, u32 d, u32 block_bytes, int v
+@@ -868,8 +1006,15 @@ static u32 volume_level(u32 at, u32 m, u32 blocks, u32 d, u32 block_bytes, int v
                  const u32 group = z < full ? z & ~3u : full, stride = z < full ? 4u : d - full;
                  n = group * blocks + i * stride + (z - group);
              }
@@ -35416,7 +35417,7 @@ index a5c58e09..d08d0df3 100644
          }
      return blocks * d * block_bytes;
  }
-@@ -899,10 +1043,11 @@ static void test_compressed_volume(void)
+@@ -899,10 +1044,11 @@ static void test_compressed_volume(void)
      volume_level(TEX_OFFSET, 0, 4, 6, 16, 1);
      bind_volume(0x88, 8, 8, 6, 1);
      draw_triangle();
@@ -35431,7 +35432,7 @@ index a5c58e09..d08d0df3 100644
                "(%d created, depth %u, %d uploads, row %u)",
            g_vol.n_create, g_vol.depth, g_vol.n_upload, g_vol.row_bytes[0]);
      engine_down();
-@@ -914,10 +1059,11 @@ static void test_compressed_volume(void)
+@@ -914,10 +1060,11 @@ static void test_compressed_volume(void)
      volume_level(TEX_OFFSET, 0, 3, 2, 16, 0);
      bind_volume(0x88, 12, 4, 2, 1);
      draw_triangle();
@@ -35446,7 +35447,7 @@ index a5c58e09..d08d0df3 100644
                "(%d created, %d uploads, row %u)",
            g_vol.n_create, g_vol.n_upload, g_vol.row_bytes[0]);
      engine_down();
-@@ -934,14 +1080,18 @@ static void test_compressed_volume(void)
+@@ -934,14 +1081,18 @@ static void test_compressed_volume(void)
      volume_level(at, 2, 1, 2, 8, 1);
      bind_volume(0x86, 16, 16, 8, 3);
      draw_triangle();
@@ -35471,7 +35472,7 @@ index a5c58e09..d08d0df3 100644
                "(%d created, %d uploads)", g_vol.n_create, g_vol.n_upload);
      engine_down();
  }
-@@ -1013,6 +1163,14 @@ static void test_pipeline_key(void)
+@@ -1013,6 +1164,14 @@ static void test_pipeline_key(void)
            "changing transform constants does not (%d pipelines)",
            stub.n_pipeline_create);
  
@@ -35486,7 +35487,7 @@ index a5c58e09..d08d0df3 100644
      /* The stencil reference is encoder state, not pipeline state. */
      m(M_STENCIL_FUNC_REF, 0x7Fu);
      draw_triangle();
-@@ -1284,6 +1442,10 @@ static void test_scissor(void)
+@@ -1284,6 +1443,10 @@ static void test_scissor(void)
      draw_triangle();
      CHECK(stub.n_draw == before, "a written zero-width scissor draws nothing (%d draws)",
            stub.n_draw - before);
@@ -35497,7 +35498,7 @@ index a5c58e09..d08d0df3 100644
  
      before = stub.n_draw;
      m(M_SCISSOR_H, (64u << 16) | 16u);
-@@ -1467,6 +1629,49 @@ static void test_tiled_main_memory(void)
+@@ -1467,6 +1630,49 @@ static void test_tiled_main_memory(void)
      engine_down();
  }
  
@@ -35547,7 +35548,7 @@ index a5c58e09..d08d0df3 100644
  /* Vertex, index and fragment program fetches out of a tile bound over main memory read through the tiling too:
   * every RSX client sees the region that way. Each byte is put only at its tiled address. */
  static void tile_put_be(u8* p, u32 v, u32 bytes)
-@@ -1591,6 +1796,7 @@ static void test_transfer_rows(void)
+@@ -1591,6 +1797,7 @@ static void test_transfer_rows(void)
  static void test_transfer_reads_fp16(void)
  {
      printf("-- transfer reads an FP16 surface\n");
@@ -35555,7 +35556,7 @@ index a5c58e09..d08d0df3 100644
      engine_up();
      m(M_SURFACE_FORMAT, 0xBu);                 /* F_W16Z16Y16X16 */
      m(M_COLOR_A_PITCH, 2048u);                 /* 256 pixels of 8 bytes */
-@@ -1619,6 +1825,19 @@ static void test_transfer_reads_fp16(void)
+@@ -1619,6 +1826,19 @@ static void test_transfer_reads_fp16(void)
      rsx_draw_engine_guest_read(RSX_LOCATION_LOCAL, row + 255u * 8u, 2048u, 8u, 1u);
      CHECK(memcmp(rd + 2040, px, 8) == 0, "a transfer past the width stops at the surface's edge");
  
@@ -35575,7 +35576,7 @@ index a5c58e09..d08d0df3 100644
      /* Bytes copied INTO an FP16 target are not pushed as A8R8G8B8 rows. */
      memset(&g_written, 0, sizeof g_written);
      rsx_draw_engine_guest_wrote(RSX_LOCATION_LOCAL, row, 2048u, 4u, 1u);
-@@ -1727,77 +1946,98 @@ static void test_custom_guest_mapping(void)
+@@ -1727,77 +1947,98 @@ static void test_custom_guest_mapping(void)
  
  static u32 po_bits(float f) { u32 u; memcpy(&u, &f, 4); return u; }
  
@@ -35704,7 +35705,7 @@ index a5c58e09..d08d0df3 100644
  }
  
  /* NV4097_INLINE_ARRAY: the vertices arrive IN the pushbuffer.
-@@ -1861,6 +2101,10 @@ static void test_depth_clear_value(void)
+@@ -1861,6 +2102,10 @@ static void test_depth_clear_value(void)
      CHECK(stub.n_clear_ds == 1 && stub.last_clear_depth == 1.0f,
            "a Z16 zeta cleared with 0xFFFF clears to 1.0 (%g)", stub.last_clear_depth);
  
@@ -35715,7 +35716,7 @@ index a5c58e09..d08d0df3 100644
      /* Z24S8 (depth field 2): depth24 << 8 | stencil8. */
      m(M_SURFACE_FORMAT, 8u | (2u << 5));
      m(M_ZSTENCIL_CLEAR, 0xFFFFFF00u);
-@@ -1908,7 +2152,11 @@ static void test_antialiased_surface(void)
+@@ -1908,7 +2153,11 @@ static void test_antialiased_surface(void)
          /* The whole 128x64-pixel viewport. */
          mf(M_VIEWPORT_TRANSLATE + 0, 64.0f); mf(M_VIEWPORT_TRANSLATE + 4, 32.0f);
          mf(M_VIEWPORT_SCALE + 0, 64.0f);     mf(M_VIEWPORT_SCALE + 4, -32.0f);
@@ -35727,7 +35728,7 @@ index a5c58e09..d08d0df3 100644
          CHECK(stub.color_w == cases[i].w && stub.color_h == cases[i].h,
                "antialias %u: a 128x64 surface is created at %ux%u (got %ux%u)",
                cases[i].aa, cases[i].w, cases[i].h, stub.color_w, stub.color_h);
-@@ -1923,6 +2171,12 @@ static void test_antialiased_surface(void)
+@@ -1923,6 +2172,12 @@ static void test_antialiased_surface(void)
                "antialias %u: the full-pixel viewport still maps to the whole surface "
                "(scale %g,%g offset %g,%g)", cases[i].aa, stub.vp_xf[0], stub.vp_xf[1],
                stub.vp_xf[4], stub.vp_xf[5]);
@@ -35740,7 +35741,7 @@ index a5c58e09..d08d0df3 100644
          engine_down();
      }
  }
-@@ -1973,6 +2227,124 @@ static u32 wpos_capture_pipeline(void* u, const char* vs, const char* ps,
+@@ -1973,6 +2228,124 @@ static u32 wpos_capture_pipeline(void* u, const char* vs, const char* ps,
      return stub_pipeline_create(u, vs, ps, rs, layout, stride, rt, rt_count);
  }
  
@@ -35865,7 +35866,7 @@ index a5c58e09..d08d0df3 100644
  static void test_antialiased_wpos(void)
  {
      printf("-- WPOS on an antialiased surface\n");
-@@ -2029,6 +2401,35 @@ static void test_antialiased_wpos(void)
+@@ -2029,6 +2402,35 @@ static void test_antialiased_wpos(void)
  
  /* ---- 10. a zeta or a target read in a texture format of its own --------- */
  
@@ -35901,7 +35902,7 @@ index a5c58e09..d08d0df3 100644
  static void test_depth_read_as_color(void)
  {
      printf("-- zeta read as A8R8G8B8\n");
-@@ -2054,8 +2455,17 @@ static void test_depth_read_as_color(void)
+@@ -2054,8 +2456,17 @@ static void test_depth_read_as_color(void)
      m(M_DEPTH_WRITE, 0u);
      m(M_COLOR_A_OFFSET, 0x90000u);
      bind_texture_unit(RSX_LOCATION_LOCAL, ZETA_OFFSET);
@@ -35919,7 +35920,7 @@ index a5c58e09..d08d0df3 100644
      const u8* z = vm_base + GUEST_LOCAL_EA + ZETA_OFFSET;
      CHECK(stub.n_depth_readback == 1, "the depth target was read back (%d)",
            stub.n_depth_readback);
-@@ -2095,6 +2505,7 @@ static u32 sample_depth(void)
+@@ -2095,6 +2506,7 @@ static u32 sample_depth(void)
      m(M_DEPTH_WRITE, 0u);
      bind_texture_unit(RSX_LOCATION_LOCAL, ZETA_OFFSET);
      m(M_TEX_UNIT + 0x04, 1u | (2u << 4) | ((0x90u | 0x20u) << 8) | (1u << 16));
@@ -35927,7 +35928,7 @@ index a5c58e09..d08d0df3 100644
      draw_triangle();
      return stub.bound_tex[0];
  }
-@@ -2176,164 +2587,14 @@ static void test_depth_snapshot_refilled_in_place(void)
+@@ -2176,164 +2588,14 @@ static void test_depth_snapshot_refilled_in_place(void)
      engine_down();
  }
  
@@ -36094,7 +36095,7 @@ index a5c58e09..d08d0df3 100644
      m(M_COLOR_MASK, 0u);
      m(M_DEPTH_TEST, 1u);
      m(M_DEPTH_WRITE, 1u);
-@@ -2343,72 +2604,106 @@ static u32 depth_draw_at(u32 offset)
+@@ -2343,72 +2605,106 @@ static u32 depth_draw_at(u32 offset)
      return stub.bound_depth;
  }
  
@@ -36252,7 +36253,7 @@ index a5c58e09..d08d0df3 100644
      engine_down();
  }
  
-@@ -2664,163 +2959,1484 @@ static void test_immediate_packed_zero_and_inline(void)
+@@ -2664,163 +2960,1484 @@ static void test_immediate_packed_zero_and_inline(void)
      engine_down();
  }
  
@@ -36296,11 +36297,19 @@ index a5c58e09..d08d0df3 100644
 +    CHECK(w == 8 && h == 8 && levels == 4, "B8 allocates the full physical mip chain");
 +    ++b8_map_stub.creates;
 +    return stub_handle();
-+}
-+
+ }
+ 
+-static void stub_clear_ds_rect(void* u, u32 d, u32 f, float z, u8 st,
+-                               u32 x, u32 y, u32 w, u32 h)
 +static int stub_b8_map_update(void* u, u32 map, u32 mip, u32 surface,
 +                              const u32 rect[4], const void* seed, u32 pitch)
-+{
+ {
+-    (void)u; (void)z; (void)st;
+-    g_rect.n_depth++;
+-    g_rect.depth = d;
+-    g_rect.depth_flags = f;
+-    g_rect.depth_rect[0] = x; g_rect.depth_rect[1] = y;
+-    g_rect.depth_rect[2] = w; g_rect.depth_rect[3] = h;
 +    (void)u;
 +    if (mip >= 4 || !stub.alive[map]) return 0;
 +    if (mip == 1 && b8_map_stub.fail_level_one) return 0;
@@ -36354,16 +36363,29 @@ index a5c58e09..d08d0df3 100644
 +{
 +    (void)u; (void)reason;
 +    ++b8_cpu_sync_calls;
-+}
-+
+ }
+ 
+-#define RECT_IS(r, x, y, w, h) ((r)[0] == (x) && (r)[1] == (y) && (r)[2] == (w) && (r)[3] == (h))
 +static u8 b8_push_copy[B8_CPU_HEIGHT][B8_CPU_WIDTH + 16];
 +static u64 b8_push_requested, b8_push_completed;
 +static u32 b8_push_calls, b8_push_ends, b8_push_mirror;
 +static int b8_push_probe_supported = 1;
-+
+ 
+-/* RSX clears what the surface clip and the scissor let through, nothing
+- * else. Resistance's co-op split screen renders both players' views into one
+- * 2x1 antialiased 1280x720 scene target (2560x720 samples): scissor 0,0
+- * 640x720, clear, player 1's view; scissor 640,0 640x720, clear, player 2's.
+- * Cleared whole, the second clear wiped player 1's view and the left half of
+- * the screen was black under the HUD. */
+-static void test_clear_rect(void)
 +static const void* stub_b8_push_snapshot(void* u, u32 surface, u32 mirror, u64 serial,
 +                                         u32* row_bytes, u64* completed)
-+{
+ {
+-    printf("-- clears limited to the clip and the scissor\n");
+-    static rsx_draw_backend be;
+-    be = g_stub_backend;
+-    be.clear_color_rect = stub_clear_color_rect;
+-    be.clear_depth_stencil_rect = stub_clear_ds_rect;
 +    (void)u; (void)surface;
 +    *row_bytes = b8_push_probe_supported ? sizeof b8_push_copy[0] : 0;
 +    if (!serial) return NULL;
@@ -36581,21 +36603,15 @@ index a5c58e09..d08d0df3 100644
 +          stub.color_seed_second == 0xEE && b8_cpu_sync_calls == 1,
 +          "resize seeds from resolved GPU bytes and preserves unwritten bytes");
 +    b8_push_down();
- }
++}
  
--static void stub_clear_ds_rect(void* u, u32 d, u32 f, float z, u8 st,
--                               u32 x, u32 y, u32 w, u32 h)
+-    /* The scissor on the right half of a 256x256 surface: a split-screen
+-     * view's clear leaves the other view alone. */
 +#if defined(RSX_TEST_ENGINE_INTERNALS)
 +/* After any cancel, continuous GPU writes must bring push back, and a newer
 + * producer elsewhere in the surface's span must not block the restart. */
 +static void test_b8_push_recovery(void)
- {
--    (void)u; (void)z; (void)st;
--    g_rect.n_depth++;
--    g_rect.depth = d;
--    g_rect.depth_flags = f;
--    g_rect.depth_rect[0] = x; g_rect.depth_rect[1] = y;
--    g_rect.depth_rect[2] = w; g_rect.depth_rect[3] = h;
++{
 +    printf("-- B8 push recovers under continuous writes\n");
 +    const u32 base = 0x300000u, span = B8_CPU_PITCH * B8_CPU_HEIGHT;
 +    const u32 ea = GUEST_LOCAL_EA + base;
@@ -36647,10 +36663,9 @@ index a5c58e09..d08d0df3 100644
 +        ps3_gpu_sync_mark(ea, span + 16u * B8_CPU_PITCH, 0);
 +        b8_push_down();
 +    }
- }
++}
 +#endif
- 
--#define RECT_IS(r, x, y, w, h) ((r)[0] == (x) && (r)[1] == (y) && (r)[2] == (w) && (r)[3] == (h))
++
 +static void test_b8_push_retries(void)
 +{
 +    printf("-- bounded B8 async retries and slot pressure\n");
@@ -36715,21 +36730,9 @@ index a5c58e09..d08d0df3 100644
 +    ps3_gpu_sync_mark(ea, (RSX_BE_B8_PUSH_SLOTS + 1) * span, 0);
 +    b8_push_down();
 +}
- 
--/* RSX clears what the surface clip and the scissor let through, nothing
-- * else. Resistance's co-op split screen renders both players' views into one
-- * 2x1 antialiased 1280x720 scene target (2560x720 samples): scissor 0,0
-- * 640x720, clear, player 1's view; scissor 640,0 640x720, clear, player 2's.
-- * Cleared whole, the second clear wiped player 1's view and the left half of
-- * the screen was black under the HUD. */
--static void test_clear_rect(void)
++
 +static void test_b8_push_shared_page(int mip_first)
- {
--    printf("-- clears limited to the clip and the scissor\n");
--    static rsx_draw_backend be;
--    be = g_stub_backend;
--    be.clear_color_rect = stub_clear_color_rect;
--    be.clear_depth_stencil_rect = stub_clear_ds_rect;
++{
 +    printf("-- B8 main-memory neighbors share a push page\n");
 +    const u32 base = 0x20BD80u, span = B8_CPU_PITCH * B8_CPU_HEIGHT, mip = base + span;
 +    const u32 first = mip_first ? mip : base, second = mip_first ? base : mip;
@@ -36745,9 +36748,7 @@ index a5c58e09..d08d0df3 100644
 +    b8_push_clear(65, 3, 1);
 +    rsx_draw_engine_present();
 +    b8_push_completed = b8_push_requested;
- 
--    /* The scissor on the right half of a 256x256 surface: a split-screen
--     * view's clear leaves the other view alone. */
++
 +    m(M_COLOR_A_OFFSET, second);
 +    b8_push_clear(65, row, 1);
 +    b8_push_clear(128, row, 1);
@@ -36972,19 +36973,7 @@ index a5c58e09..d08d0df3 100644
 +    b8_push_probe_supported = 0;
 +    m(M_SCISSOR_H, B8_CPU_WIDTH << 16);
 +    m(M_SCISSOR_V, B8_CPU_HEIGHT << 16);
-     m(M_CLEAR_BUFFERS, 0xF0u);
--    CHECK(g_rect.n_color == 1 && stub.n_clear_color == 0 &&
--          RECT_IS(g_rect.color_rect, 128u, 0u, 128u, 256u) &&
--          g_rect.color_surface == stub.last_created_color,
--          "a colour clear under a right-half scissor clears 128,0 128x256 only"
--          " (%d rect, %d whole; %u,%u %ux%u)", g_rect.n_color, stub.n_clear_color,
--          g_rect.color_rect[0], g_rect.color_rect[1], g_rect.color_rect[2],
--          g_rect.color_rect[3]);
--
--    /* A scissor covering the surface, or none, is a whole clear the backend
--     * can fold into the next pass. */
--    m(M_SCISSOR_H, 4096u << 16);
--    m(M_SCISSOR_V, 4096u << 16);
++    m(M_CLEAR_BUFFERS, 0xF0u);
 +    rsx_draw_engine_present();
 +    const u32 mirror = eng_b8_update_mirror(&g.surfaces[0]);
 +    CHECK(mirror, "the push can reuse an existing mirror");
@@ -37348,7 +37337,19 @@ index a5c58e09..d08d0df3 100644
 +    m(M_SURFACE_CLIP_V, B8_CPU_HEIGHT << 16);
 +    m(M_SCISSOR_H, (2u << 16) | 63u);
 +    m(M_SCISSOR_V, (2u << 16) | 3u);
-+    m(M_CLEAR_BUFFERS, 0xF0u);
+     m(M_CLEAR_BUFFERS, 0xF0u);
+-    CHECK(g_rect.n_color == 1 && stub.n_clear_color == 0 &&
+-          RECT_IS(g_rect.color_rect, 128u, 0u, 128u, 256u) &&
+-          g_rect.color_surface == stub.last_created_color,
+-          "a colour clear under a right-half scissor clears 128,0 128x256 only"
+-          " (%d rect, %d whole; %u,%u %ux%u)", g_rect.n_color, stub.n_clear_color,
+-          g_rect.color_rect[0], g_rect.color_rect[1], g_rect.color_rect[2],
+-          g_rect.color_rect[3]);
+-
+-    /* A scissor covering the surface, or none, is a whole clear the backend
+-     * can fold into the next pass. */
+-    m(M_SCISSOR_H, 4096u << 16);
+-    m(M_SCISSOR_V, 4096u << 16);
 +    m(M_SCISSOR_H, (1u << 16) | 129u);
 +    m(M_SCISSOR_V, (1u << 16) | 9u);
      m(M_CLEAR_BUFFERS, 0xF0u);
@@ -37392,10 +37393,7 @@ index a5c58e09..d08d0df3 100644
 +    unsetenv("RSX_ENGINE_ASYNC_READBACK");
 +    unsetenv("RSX_ENGINE_ASYNC_READBACK_SIZES");
 +}
- 
--    /* A scissor entirely outside the surface clears nothing. */
--    m(M_SCISSOR_H, (64u << 16) | 300u);
--    m(M_SCISSOR_V, 64u << 16);
++
 +#endif
 +
 +static void test_b8_cpu_dirty_batch(void)
@@ -37407,7 +37405,10 @@ index a5c58e09..d08d0df3 100644
 +    ps3_gpu_sync_mark(ea, 64, 1);
 +    if (!ps3_gpu_sync_line_dirty(ea)) return;
 +    ps3_gpu_sync_mark(ea, 64, 0);
-+
+ 
+-    /* A scissor entirely outside the surface clears nothing. */
+-    m(M_SCISSOR_H, (64u << 16) | 300u);
+-    m(M_SCISSOR_V, 64u << 16);
 +    rsx_draw_backend be = g_stub_backend;
 +    be.clear_b8_rect = stub_b8_clear_rect;
 +    be.readback_async = stub_b8_cpu_snapshot;
@@ -37432,7 +37433,10 @@ index a5c58e09..d08d0df3 100644
 +    m(M_CLEAR_BUFFERS, 0xF0u);
 +    m(M_SCISSOR_H, (1u << 16) | 129u);
 +    m(M_SCISSOR_V, (1u << 16) | 9u);
-+    m(M_CLEAR_BUFFERS, 0xF0u);
+     m(M_CLEAR_BUFFERS, 0xF0u);
+-    CHECK(g_rect.n_color == 1 && stub.n_clear_color == 1,
+-          "a scissor outside the surface clears nothing (%d rect, %d whole)",
+-          g_rect.n_color, stub.n_clear_color);
 +    const u32 row3 = 3u * B8_CPU_PITCH, row4 = 4u * B8_CPU_PITCH, row9 = 9u * B8_CPU_PITCH;
 +    CHECK(ps3_gpu_sync_line_dirty(ea + row3) && ps3_gpu_sync_line_dirty(ea + row3 + 127) &&
 +          ps3_gpu_sync_line_dirty(ea + row4 + 64) && ps3_gpu_sync_line_dirty(ea + row9 + 128) &&
@@ -37472,10 +37476,7 @@ index a5c58e09..d08d0df3 100644
 +    m(M_COLOR_A_OFFSET, base + row9);
 +    m(M_SURFACE_CLIP_V, 1u << 16);
 +    m(M_SCISSOR_V, 1u << 16);
-     m(M_CLEAR_BUFFERS, 0xF0u);
--    CHECK(g_rect.n_color == 1 && stub.n_clear_color == 1,
--          "a scissor outside the surface clears nothing (%d rect, %d whole)",
--          g_rect.n_color, stub.n_clear_color);
++    m(M_CLEAR_BUFFERS, 0xF0u);
 +    b8_cpu_copy_ready = 1;
 +    guest[row9 + 129] = 0xEC;
 +    rsx_draw_engine_cpu_read(ea + row4 + 64, 1);
@@ -37504,12 +37505,12 @@ index a5c58e09..d08d0df3 100644
 +    m(M_SURFACE_CLIP_V, B8_CPU_HEIGHT << 16);
 +    m(M_SCISSOR_H, (1u << 16) | 64u);
 +    m(M_SCISSOR_V, (1u << 16) | 2u);
-+    m(M_CLEAR_BUFFERS, 0xF0u);
-+    m(M_SCISSOR_V, (1u << 16) | 9u);
      m(M_CLEAR_BUFFERS, 0xF0u);
 -    CHECK(g_rect.n_color == 1 && stub.n_clear_color == 1,
 -          "a written zero-width scissor clears nothing (%d rect, %d whole)",
 -          g_rect.n_color, stub.n_clear_color);
++    m(M_SCISSOR_V, (1u << 16) | 9u);
++    m(M_CLEAR_BUFFERS, 0xF0u);
 +    CHECK(ps3_gpu_sync_line_dirty(a) && ps3_gpu_sync_line_dirty(b) &&
 +          !ps3_gpu_sync_line_dirty(untouched), "B8 tiled bounds mark the corresponding physical lines");
 +    b8_cpu_async_calls = 0;
@@ -37790,7 +37791,8 @@ index a5c58e09..d08d0df3 100644
 +        const u32 stale = stub.last_created_color;
 +        rsx_draw_engine_present();
 +        rsx_draw_engine_present();
-+
+ 
+-    /* A backend without the rectangle hooks keeps the whole-target clear. */
 +        m(M_COLOR_A_OFFSET, 0x40000u);
 +        bind_texture_unit(RSX_LOCATION_LOCAL, base);
 +        m(M_TEX_UNIT + 4, 1u | (2u << 4) |
@@ -37819,8 +37821,7 @@ index a5c58e09..d08d0df3 100644
 +        engine_down();
 +    }
 +}
- 
--    /* A backend without the rectangle hooks keeps the whole-target clear. */
++
 +/* ---- clears limited to the clip and the scissor ---------------------------- */
 +
 +static void test_scissored_clear(void)
@@ -37863,7 +37864,7 @@ index a5c58e09..d08d0df3 100644
  }
  
  /* ---- one own-target copy a pass ------------------------------------------ */
-@@ -2971,10 +4587,76 @@ static void capture_stderr(void (*body)(void), char* out, size_t cap)
+@@ -2971,10 +4588,89 @@ static void capture_stderr(void (*body)(void), char* out, size_t cap)
      fclose(tmp);
  }
  
@@ -37916,7 +37917,6 @@ index a5c58e09..d08d0df3 100644
 +    engine_down();
 +}
 +
-+/* The counter is static: no earlier test may cancel with the log enabled. */
 +static void test_b8_cancel_log(void)
 +{
 +    char log[4096], logged[64] = "";
@@ -37928,6 +37928,20 @@ index a5c58e09..d08d0df3 100644
 +    }
 +    CHECK(!strcmp(logged, "1 2 4 8 "),
 +          "nine B8 push cancels log only counts 1, 2, 4 and 8 (got %s)", logged);
++}
++
++/* The counter is static, and a plain fork would copy it: start the binary again. */
++static void test_b8_cancel_log_fresh(char* self)
++{
++    int status = -1;
++    fflush(NULL);
++    const pid_t pid = fork();
++    if (pid == 0) {
++        execvp(self, (char*[]){ self, "b8-cancel-log", NULL });
++        _exit(127);
++    }
++    CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && status == 0,
++          "the B8 cancel log check passes in a fresh process (status %d)", status);
 +}
 +#endif
 +
@@ -37941,7 +37955,7 @@ index a5c58e09..d08d0df3 100644
      for (int i = 0; i < 3; i++) {              /* size flips back and forth */
          m(M_SURFACE_CLIP_H, 512u << 16);
          m(M_SURFACE_CLIP_V, 512u << 16);
-@@ -2983,6 +4665,7 @@ static void churn_body(void)
+@@ -2983,6 +4679,7 @@ static void churn_body(void)
          m(M_SURFACE_CLIP_V, 256u << 16);
          m(M_CLEAR_BUFFERS, 0xF0u);
      }
@@ -37949,7 +37963,7 @@ index a5c58e09..d08d0df3 100644
      engine_down();                             /* the final report */
  }
  
-@@ -2994,17 +4677,22 @@ static void test_target_churn(void)
+@@ -2994,17 +4691,22 @@ static void test_target_churn(void)
      unsetenv("PS3RECOMP_RSX_TARGET_CHURN");
      capture_stderr(churn_body, log, sizeof log);
      CHECK(!strstr(log, "[target churn]"), "off by default: no churn report");
@@ -37978,7 +37992,20 @@ index a5c58e09..d08d0df3 100644
      CHECK(strstr(log, "color 0:0x00040000 new -> ") != NULL,
            "the first target at the address is reported as new\n%s", log);
      CHECK(strstr(log, "256x256 -> fmt") && strstr(log, "512x512 -> fmt"),
-@@ -3060,6 +4748,10 @@ int main(int argc, char** argv)
+@@ -3052,6 +4754,12 @@ int main(int argc, char** argv)
+         printf("%s\n", g_failures ? "FAIL" : "PASS single present");
+         return g_failures ? 1 : 0;
+     }
++#if defined(RSX_TEST_ENGINE_INTERNALS)
++    if (argc > 1 && !strcmp(argv[1], "b8-cancel-log")) {
++        test_b8_cancel_log();
++        return g_failures ? 1 : 0;
++    }
++#endif
+     test_surface_set();
+     test_surface_aliasing();
+     test_mrt_set();
+@@ -3060,6 +4768,10 @@ int main(int argc, char** argv)
      test_texture_sparse_rehash();
      test_compressed_volume();
      test_pipeline_key();
@@ -37989,7 +38016,7 @@ index a5c58e09..d08d0df3 100644
      test_restart_expansion();
      test_indexed_runs();
      test_indexed_draws();
-@@ -3070,6 +4762,7 @@ int main(int argc, char** argv)
+@@ -3070,6 +4782,7 @@ int main(int argc, char** argv)
      test_queued_flip_buffer();
      test_transfer_coherence();
      test_tiled_main_memory();
@@ -37997,7 +38024,7 @@ index a5c58e09..d08d0df3 100644
      test_tiled_fetches();
      test_transfer_rows();
      test_transfer_reads_fp16();
-@@ -3081,16 +4774,50 @@ int main(int argc, char** argv)
+@@ -3081,16 +4794,50 @@ int main(int argc, char** argv)
      test_depth_read_as_color();
      test_depth_snapshot_release();
      test_depth_snapshot_refilled_in_place();
@@ -38046,7 +38073,7 @@ index a5c58e09..d08d0df3 100644
      test_target_churn();
 +    test_reuse_stats();
 +#if defined(RSX_TEST_ENGINE_INTERNALS)
-+    test_b8_cancel_log();
++    test_b8_cancel_log_fresh(argv[0]);
 +#endif
  
      free(vm_base);
