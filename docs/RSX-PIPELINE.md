@@ -138,12 +138,17 @@ hash (`eng_particle_eligible()`):
 | `0xc9c93465ffd0e041` | accumulation target, paired with its own depth |
 | `0xaa4067fc4ebc4612` | packed target |
 
-When the target is exactly 1/4 of the 1280x720 output and render scale is not
-1, colour and depth are recreated at native scene resolution through 4K
-(render scale 3). Above scale 3, the chain defaults to half the scene width
-and height. `RSX_METAL_PARTICLE_MAX_SCALE=<f>` overrides that default with
-the smaller of `f` and the render scale.
-Setting `RSX_METAL_PARTICLE_FULLRES=0` disables promotion.
+When the target is exactly 1/4 of the 1280x720 output and render scale differs
+from 1, the Metal backend promotes the colour and depth targets. View →
+Particle Quality applies on restart. Auto uses the scene render scale up to
+2× (1440p) and caps higher scales, including 4K, at 2×. The 1080p and 1440p
+presets cap the chain at 1.5× and 2×, respectively. All caps clamp to the scene
+render scale, including when MetalFX renders below the display resolution.
+Native uses the full scene render scale.
+
+`RSX_METAL_PARTICLE_MAX_SCALE=<f>` takes precedence over the saved preset.
+Numeric overrides have a minimum cap of 0.25×. An invalid, non-empty override
+uses Auto. Setting `RSX_METAL_PARTICLE_FULLRES=0` disables promotion.
 
 The promoted seed reads both packed samples of the same scene pixel and
 keeps the closer depth. The promoted pack samples the accumulation grid at

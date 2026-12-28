@@ -33,6 +33,7 @@ back) and logs one line per change.
 | Anisotropic filtering | `PS3_ANISO` | 8x | live |
 | FXAA | `PS3_AA` | off | live |
 | Shadow map | `PS3_SHADOW_SCALE` (1, 2, 4) | High (2048) | restart |
+| Particle Quality | `RSX_METAL_PARTICLE_MAX_SCALE` | Auto (up to 2×) | restart |
 | Detail Distance | `MOTORSTORM_DETAIL_DISTANCE` | Original (1x) | restart |
 | Motion Blur | `PS3_MOTION_BLUR`, `MOTORSTORM_MOTION_BLUR` | 100% | live |
 | Field of View | `PS3_FOV`, `MOTORSTORM_FOV` | 63° (Default) | live |

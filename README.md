@@ -88,6 +88,7 @@ values fall back to the default (details:
 | FXAA | `PS3_AA` | **0**, 1 |
 | Anisotropic filtering | `PS3_ANISO` | off, 2-16, **8** |
 | Shadow quality (restart) | `PS3_SHADOW_SCALE` | 1 (1024), **2 (2048)**, 4 (4096) |
+| Particle Quality (restart) | `RSX_METAL_PARTICLE_MAX_SCALE` | **Auto** (up to 2×), 1080p (up to 1.5×), 1440p (up to 2×), Native (uncapped) |
 | Detail Distance (restart) | `MOTORSTORM_DETAIL_DISTANCE` | **1 (Original)**, 1.5 (Extended), 2 (Far) |
 | Motion Blur (live) | `PS3_MOTION_BLUR`, `MOTORSTORM_MOTION_BLUR` | 0 (Off) to 200% in 25% steps, **100%** |
 | Field of View (live) | `PS3_FOV`, `MOTORSTORM_FOV` | **0 = 63° (Default)**, presets 50°-120°, custom 50-130 |
