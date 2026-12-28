@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise tooling without a game binary or retail lift."""
+import contextlib
 import hashlib
+import io
 import os
 import select
 from pathlib import Path
@@ -12,7 +14,9 @@ import tempfile
 from unittest.mock import patch
 
 import lift_motorstorm_jobs
+import patch_frame_step_scale
 import patch_grid_hold
+import patch_menu_probe
 import patch_spu_support
 import specialize_ppu_locals
 
@@ -177,11 +181,239 @@ def test_physics_patchers():
     print('PASS #358 physics patchers on the real lift')
 
 
+def find_ios_sdk():
+    try:
+        sdk = subprocess.check_output(
+            ['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'],
+            stderr=subprocess.DEVNULL, text=True, timeout=10,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return sdk or None
+
+
+def test_menu_probe_guards():
+    ios_sdk = find_ios_sdk()
+    stub_header = (
+        '#include <cstdint>\n'
+        'struct ppu_context { uint64_t gpr[32]; double fpr[32]; uint64_t lr; };\n'
+        'double ppu_fadd(double a, double b);\n'
+        'double ppu_fp_single(double a);\n'
+        'uint8_t vm_read8(uint64_t addr);\n'
+        'uint64_t vm_read64(uint64_t addr);\n'
+        'void target_fn(ppu_context* ctx);\n'
+        '#define PPU_MM_SNAP\n'
+    )
+
+    def sanitize_includes(source):
+        return (
+            source.replace('#include "ppu_recomp.h"', '// include ppu_recomp.h')
+            .replace('#include "ppu_locals.h"', '// include ppu_locals.h')
+        )
+
+    def preprocess_ios(source):
+        result = subprocess.run(
+            ['clang', '-E', '-P', '-x', 'c++', '-target', 'arm64-apple-ios17.0', '-isysroot', ios_sdk, '-'],
+            input=sanitize_includes(source), capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+        return [line for line in result.stdout.splitlines() if line.strip()]
+
+    def check_macos_syntax(source):
+        result = subprocess.run(
+            ['clang', '-fsyntax-only', '-x', 'c++', '-'],
+            input=stub_header + sanitize_includes(source), capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
+
+    def private(text):
+        return re.sub(r'ctx->([gf])pr\[(\d+)\]', lambda m: ('r' if m[1] == 'g' else 'f') + m[2], text)
+
+    def locals_prologue(body):
+        gprs = sorted({int(m) for m in re.findall(r'ctx->gpr\[(\d+)\]', body)})
+        fprs = sorted({int(m) for m in re.findall(r'ctx->fpr\[(\d+)\]', body)})
+        decls = ''.join(f'    uint64_t r{n} = ctx->gpr[{n}];\n' for n in gprs)
+        decls += ''.join(f'    double f{n} = ctx->fpr[{n}];\n' for n in fprs)
+        head, rest = body.split('\n', 1)
+        if rest.startswith('    PPU_MM_SNAP\n'):
+            return head + '\n    PPU_MM_SNAP\n' + decls + private(rest[len('    PPU_MM_SNAP\n'):])
+        return head + '\n' + decls + private(rest)
+
+    digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
+    frame_step = patch_frame_step_scale
+    menu_probe = patch_menu_probe
+    guarded_decls = menu_probe.INCLUDE + menu_probe.macos_only(menu_probe.DECLARATIONS)
+
+    step_fixtures = {}
+    step_sites = {}
+    for unit, sites in frame_step.SITES.items():
+        raw_funcs, loc_funcs = [], []
+        unit_sites = {}
+        for address, (registers, _, *label) in sites.items():
+            original, _ = frame_step.step_lines(registers, address=address)
+            if label:
+                raw = (f'void func_{address}(ppu_context* ctx) {{\n'
+                       f'{label[0]}:\n{original}'
+                       f'loc_00223A00:\n{original}'
+                       '}\n')
+            else:
+                raw = f'void func_{address}(ppu_context* ctx) {{\n{original}}}\n'
+            loc = locals_prologue(raw)
+            raw_funcs.append(raw)
+            loc_funcs.append(loc)
+            unit_sites[address] = (registers, (digest(raw), digest(loc)), *label)
+        step_fixtures[unit] = (''.join(raw_funcs), ''.join(loc_funcs))
+        step_sites[unit] = unit_sites
+
+    fn_051 = (
+        'void func_0056C0B0(ppu_context* ctx) {\n'
+        '        ctx->gpr[0] = vm_read8(ctx->gpr[9] + 0xCC);\n'
+        '        ctx->lr = 0x0056C148; target_fn(ctx);\n'
+        '}\n'
+    )
+    fn_058 = (
+        'void func_006F5808(ppu_context* ctx) {\n'
+        '    PPU_MM_SNAP\n'
+        '    ctx->gpr[3] = vm_read64((uint32_t)ctx->gpr[3] + 0x10);\n'
+        '}\n'
+    )
+    fn_051_loc = locals_prologue(fn_051)
+    fn_058_loc = locals_prologue(fn_058)
+    unscaled_sites = {
+        '051': {'0056C0B0': (digest(fn_051), digest(fn_051_loc))},
+        '058': {'006F5808': (digest(fn_058), digest(fn_058_loc))},
+    }
+    fixtures = {
+        unit: (
+            '#include "ppu_recomp.h"\n' + raw,
+            '#include "ppu_recomp.h"\n#include "ppu_locals.h"\n' + loc,
+        )
+        for unit, (raw, loc) in {
+            **step_fixtures,
+            '051': (fn_051, fn_051_loc),
+            '058': (step_fixtures['058'][0] + fn_058, step_fixtures['058'][1] + fn_058_loc),
+        }.items()
+    }
+
+    with patch.object(frame_step, 'SITES', step_sites), \
+            patch.object(menu_probe, 'STEP_SITES', step_sites), \
+            patch.object(menu_probe, 'UNSCALED_SITES', unscaled_sites):
+        for unit in sorted(fixtures):
+            for retail in fixtures[unit]:
+                base = frame_step.patch(retail, unit) if unit in step_sites else retail
+                probed = menu_probe.patch(base, unit)
+                assert probed.count(guarded_decls) == 1, unit
+                assert menu_probe.patch(probed, unit) == probed, unit
+                assert menu_probe.restore(probed, unit) == base, unit
+                if unit in step_sites:
+                    assert frame_step.restore(base, unit) == retail, unit
+                    legacy_step = probed.replace(guarded_decls, menu_probe.DECLARATIONS)
+                    unguarded_base = base
+                    for address, (registers, *_) in step_sites[unit].items():
+                        body = frame_step.find_function(probed, address)[0]
+                        orig, sc = (frame_step.locals_form(t, body)
+                                    for t in frame_step.step_lines(registers, address=address))
+                        _, pr = (frame_step.locals_form(t, body)
+                                 for t in frame_step.step_lines(registers, menu_probe.step_probe(address), address))
+                        legacy_step = legacy_step.replace(menu_probe.macos_only(pr, orig), pr)
+                        unguarded_base = unguarded_base.replace(menu_probe.macos_only(sc, orig), sc)
+                    assert menu_probe.restore(legacy_step, unit) == unguarded_base, unit
+                    assert menu_probe.patch(legacy_step, unit) == probed, unit
+                legacy = probed.replace(guarded_decls, menu_probe.DECLARATIONS)
+                for address in unscaled_sites.get(unit, ()):
+                    body = frame_step.find_function(probed, address)[0]
+                    snippets = (
+                        (menu_probe.FLAG_DECL, menu_probe.FLAG_SAVE, menu_probe.FLAG_PROBE)
+                        if address == '0056C0B0' else (menu_probe.CLOCK_PROBE,)
+                    )
+                    for snippet in snippets:
+                        text = frame_step.locals_form(snippet, body) if address == '0056C0B0' else snippet
+                        guarded = menu_probe.macos_only(text)
+                        assert body.count(guarded) == 1, (unit, address, text)
+                        legacy = legacy.replace(guarded, text)
+                    if address == '006F5808':
+                        r3_probe = frame_step.locals_form(menu_probe.CLOCK_PROBE, body)
+                        if r3_probe != menu_probe.CLOCK_PROBE:
+                            legacy_r3 = probed.replace(menu_probe.macos_only(menu_probe.CLOCK_PROBE), r3_probe)
+                            assert menu_probe.restore(legacy_r3, unit) == base, (unit, address)
+                            assert menu_probe.patch(legacy_r3, unit) == probed, (unit, address)
+                assert menu_probe.restore(legacy, unit) == base, unit
+                assert menu_probe.patch(legacy, unit) == probed, unit
+                if ios_sdk:
+                    assert preprocess_ios(probed) == preprocess_ios(retail), unit
+                check_macos_syntax(probed)
+                mutated = base.replace(' {\n', ' {\n    // Changed body.\n', 1)
+                try:
+                    menu_probe.patch(mutated, unit)
+                except ValueError as error:
+                    assert 'changed; review before adding menu probe' in str(error), error
+                else:
+                    raise AssertionError(f'unit {unit} hash mismatch accepted')
+
+    with tempfile.TemporaryDirectory(prefix='menu-probe-cli-', dir=ROOT) as folder:
+        tmp = Path(folder)
+        src = tmp / 'unit051.cpp'
+        out = tmp / 'probed.cpp'
+        restored = tmp / 'restored.cpp'
+        src.write_text(fn_051)
+        cli = [sys.executable, '-c',
+               'import hashlib, sys, patch_menu_probe as m; '
+               'm.UNSCALED_SITES["051"]["0056C0B0"] = (hashlib.sha256(open(sys.argv[1]).read().encode()).hexdigest(),); '
+               'sys.argv = ["patch_menu_probe.py", *sys.argv[2:]]; m.main()']
+        res = subprocess.run([*cli, str(src), '--unit', '051', '--input', str(src), '--output', str(out)],
+                             cwd=ROOT / 'tools', capture_output=True, text=True, timeout=10)
+        assert res.returncode == 0 and guarded_decls in out.read_text(), res
+        res = subprocess.run([*cli, str(src), '--unit', '051', '--restore', '--input', str(out), '--output', str(restored)],
+                             cwd=ROOT / 'tools', capture_output=True, text=True, timeout=10)
+        assert res.returncode == 0 and restored.read_text() == fn_051, res
+    if ios_sdk:
+        print('PASS #459 menu probe guards, iOS preprocess, macOS syntax, restore, and migration on all 6 synthetic units')
+    else:
+        print('PASS #459 menu probe guards, macOS syntax, restore, and migration on all 6 synthetic units')
+        print('SKIP: #459 menu probe iOS preprocess (no iPhoneOS SDK)')
+
+    real_units = ('034', '038', '039', '051', '054', '058')
+    if not all((ROOT / f'port/recompiled/ppu_recomp_{unit}.cpp').is_file() for unit in real_units):
+        print('SKIP: #459 menu probe on the real lift (no local lift)')
+        return
+    for unit in real_units:
+        lifted = (ROOT / f'port/recompiled/ppu_recomp_{unit}.cpp').read_text()
+        for retail in (lifted, specialize_ppu_locals.generate_all(lifted)[0]):
+            base = frame_step.patch(retail, unit) if unit in frame_step.SITES else retail
+            probed = menu_probe.patch(base, unit)
+            assert probed.count(guarded_decls) == 1, unit
+            assert menu_probe.patch(probed, unit) == probed, unit
+            assert menu_probe.restore(probed, unit) == base, unit
+            if ios_sdk:
+                assert preprocess_ios(probed) == preprocess_ios(retail), unit
+    if ios_sdk:
+        print('PASS #459 menu probe guards and iOS preprocess on all 6 real lifted units')
+    else:
+        print('PASS #459 menu probe guards and restore on all 6 real lifted units')
+        print('SKIP: #459 menu probe iOS preprocess on the real lift (no iPhoneOS SDK)')
+
+
+def test_menu_probe_missing_ios_sdk():
+    for exc in (subprocess.CalledProcessError(1, ['xcrun']), FileNotFoundError('xcrun')):
+        with patch.object(subprocess, 'check_output', side_effect=exc):
+            assert find_ios_sdk() is None
+    buf = io.StringIO()
+    with patch.object(sys.modules[__name__], 'find_ios_sdk', return_value=None), \
+            contextlib.redirect_stdout(buf):
+        test_menu_probe_guards()
+    out = buf.getvalue()
+    assert 'PASS #459 menu probe guards, macOS syntax, restore, and migration on all 6 synthetic units' in out, out
+    assert 'SKIP: #459 menu probe iOS preprocess (no iPhoneOS SDK)' in out, out
+    print('PASS #466 menu probe skips iOS preprocess cleanly without iPhoneOS SDK')
+
+
 def main():
     test_lift_ignore()
     test_export_cli()
     test_lift_lock()
     test_physics_patchers()
+    test_menu_probe_guards()
+    test_menu_probe_missing_ios_sdk()
     with tempfile.TemporaryDirectory(prefix='tooling-hygiene-', dir=ROOT) as folder:
         root = Path(folder)
         tools = root / 'tools'
