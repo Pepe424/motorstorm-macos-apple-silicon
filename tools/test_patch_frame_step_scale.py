@@ -58,6 +58,9 @@ class FrameStepPatchTest(unittest.TestCase):
         self.assertEqual(frame_step.patch(legacy, unit), scaled)
         probed = menu_probe.patch(scaled, unit)
         self.check_hooks(probed, addresses)
+        self.assertEqual(menu_probe.patch(probed, unit), probed)
+        self.assertEqual(menu_probe.restore(probed, unit), scaled)
+        self.assertEqual(probed.count(menu_probe.INCLUDE + menu_probe.macos_only(menu_probe.DECLARATIONS)), 1)
         self.assertEqual(probed.count(menu_probe.DECLARATIONS), 1)
         self.assertLess(probed.index(menu_probe.DECLARATIONS), probed.index("if (motorstorm_menu_probe_enabled)"))
         for address in addresses:
