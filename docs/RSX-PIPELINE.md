@@ -193,6 +193,21 @@ older engine, so upstream fixes were missing. Ported (2026-12-12):
   full-size pass at 4K. RSX texture crossbar swizzles are applied as a
   same-format view swizzle, which does not need that flag. Vulkan/D3D12
   equivalents: avoid mutable-format/typeless targets for full-size passes.
+- **Shadow Gather** (default on for macOS, off for iOS;
+  `RSX_METAL_SHADOW_GATHER=0`/`1` overrides, restart): each linear lookup in a
+  single-level 2D shadow texture reads its 2x2 texels with one `Gather` instead
+  of four `SampleLevel` calls (16 -> 4 in the lit main-scene shaders). Textures
+  with more levels always take the four level-0 samples, and a comparing unit's
+  sampler is pinned to level 0 whatever the guest's LOD range. Measured identical, not
+  proven for every input: 0 of 688,513,872 race lookups differed, and one race
+  at render scale 1 that drew each Gather pass of the same recorded frame both ways had 0
+  differing colour or depth samples (max difference 0). Speed, 4 pairs each:
+  the final binary (with the level-0 pin) at 4K 87.7 -> 90.6 FPS (+2.8, 95% CI
+  -2.4..+8.1) and GPU time -0.348 ms/frame (-0.709..+0.014), faster in 3 of 4
+  pairs but not proven; `cpu` mode 100.2 -> 101.4 FPS (+1.2, -13.6..+16.1), no
+  measurable change. The binary before the pin measured 4K +8.0 FPS
+  (+1.0..+15.0) and QHD GPU time -0.324 ms/frame (-0.532..-0.116) with no
+  measurable FPS change.
 
 ### 3.7 8-bit sky banding: per-render-pixel dither (B12)
 
