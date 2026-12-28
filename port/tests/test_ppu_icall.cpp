@@ -97,5 +97,21 @@ int test_ppu_icall(bool diagnostics)
     std::thread worker(run, 2, 20);
     run(1, 10);
     worker.join();
+
+    /* Sequential host-thread handoff of the same ppu_context must resolve
+     * dispatch TLS on the current host thread, not retain Thread A's TLS. */
+    ppu_register_function(target, leaf);
+    ppu_context handoff_ctx{};
+    handoff_ctx.ctr = target;
+    auto run_handoff = [&](uint64_t expected_r3) {
+        check_slots(0);
+        ps3_indirect_call(&handoff_ctx);
+        assert(handoff_ctx.gpr[3] == expected_r3);
+        check_slots(0);
+    };
+    std::thread thread_a(run_handoff, 1);
+    thread_a.join();
+    std::thread thread_b(run_handoff, 2);
+    thread_b.join();
     return 0;
 }

@@ -332,6 +332,32 @@ index f0a6fcb3..19a3157f 100644
              )
              set_source_files_properties(
                  "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/tests/test_vulkan_direct_present.c"
+diff --git a/docs/PPU_RECOMP.md b/docs/PPU_RECOMP.md
+index 24fb93fd..9c3b8594 100644
+--- a/docs/PPU_RECOMP.md
++++ b/docs/PPU_RECOMP.md
+@@ -60,7 +60,7 @@ two parts:
+ - the address → function registry (populated by `ppu_recomp_register()`),
+ - `ps3_indirect_call(ctx)` — dispatches `ctx->ctr` (an already-OPD-resolved code
+   address) through the registry,
+-- `g_trampoline_fn` (TLS) + `ppu_unlifted_stub` (subset/incremental builds),
++- `ppu_context::trampoline_fn` drain loops + `ppu_unlifted_stub` (subset/incremental builds),
+ - `lv2_syscall(ctx)` stub,
+ - `ppu_run(entry_opd, stack_top)` — resolves the entry OPD, sets `r1`/`r2`,
+   dispatches the entry function.
+@@ -75,8 +75,10 @@ holds `gpr[32]`, `fpr[32]`, `vr[32]` VMX, `cr/lr/ctr/xer/...`). Output is C++
+ 
+ - Direct call (`bl`) → `func_TARGET(ctx); DRAIN_TRAMPOLINE(ctx);`
+ - Indirect (`bctrl`/`bctr`) → `ps3_indirect_call(ctx)` (target in `ctx->ctr`).
+-- `bi $r0`-style returns, cross-fragment tail calls via the `g_trampoline_fn`
+-  TLS mechanism (iterative, avoids deep host recursion).
++- `bi $r0`-style returns, cross-fragment tail calls via `ppu_context::trampoline_fn`
++  (mapped to `g_trampoline_fn` in the generated source preamble; iterative, avoids
++  deep host recursion). Regenerate lifted sources when updating the SDK so
++  `ppu_context` and preamble macros stay in sync with the runtime.
+ - `sc` → `lv2_syscall(ctx)`.
+ - Import stubs (with `--imports`) → `func_STUB(ctx) { ps3_hle_call(NID, ctx); }`.
+ - Call targets not in this lift → `ppu_unlifted_stub` (a full-image lift has none).
 diff --git a/docs/SHADOW_COMPARISON.md b/docs/SHADOW_COMPARISON.md
 index d872b35d..f30535d8 100644
 --- a/docs/SHADOW_COMPARISON.md
@@ -365,6 +391,19 @@ index d872b35d..f30535d8 100644
  TXB/TXL/TXD/TEXBEM/TXPBEM reject translation with a bounded diagnostic. The
  engine drops failed pipelines; the legacy Metal path also rejects these
  failures instead of its ordinary built-in shader fallback. Other standalone
+diff --git a/docs/TOOLS.md b/docs/TOOLS.md
+index 353dddd9..b2621f69 100644
+--- a/docs/TOOLS.md
++++ b/docs/TOOLS.md
+@@ -255,7 +255,7 @@ Functions are named `func_XXXXXXXX` where `XXXXXXXX` is the guest address in hex
+ ```c
+ { g_trampoline_fn = (void(*)(void*))func_NEXT; return; }
+ ```
+-The preamble declares `g_trampoline_fn` as `extern "C" __declspec(thread)` to match the TLS definition in the game project's `indirect_dispatch.cpp`. The game project must define `g_trampoline_fn` as `__declspec(thread)` and add `DRAIN_TRAMPOLINE(ctx)` after every `bl` (function call) in the generated code. This converts recursive split-function chains into iterative loops, preventing both native and guest stack overflow from backward branches across fragment boundaries.
++The preamble maps `g_trampoline_fn` to `((ctx)->trampoline_fn)` on `ppu_context::trampoline_fn` and emits `DRAIN_TRAMPOLINE(ctx)` after every `bl` (function call) in the generated code (and the runtime drains `ctx->trampoline_fn` at indirect-call and thread-entry boundaries). No TLS `g_trampoline_fn` definition is needed. This converts recursive split-function chains into iterative loops, preventing both native and guest stack overflow from backward branches across fragment boundaries. Regenerate lifted sources whenever updating the SDK so `ppu_context` layout and preamble macros stay in sync with the runtime.
+ 
+ **Indirect calls (bctrl):** Emitted as `ps3_indirect_call(ctx)` which dispatches through a hash table mapping guest addresses to host function pointers. The game project must provide this function. It also handles OPD (Official Procedure Descriptor) resolution.
+ 
 diff --git a/include/ps3emu/guest_read_sync.h b/include/ps3emu/guest_read_sync.h
 new file mode 100644
 index 00000000..f2d6791b
@@ -40573,10 +40612,10 @@ index de3a1ced..80323c47 100644
      if (name != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), name);
      if (kr != KERN_SUCCESS) return 0;             /* nothing at or above it */
 diff --git a/runtime/ppu/ppu_context.h b/runtime/ppu/ppu_context.h
-index 4199c58b..53fd8370 100644
+index 4199c58b..a458ff79 100644
 --- a/runtime/ppu/ppu_context.h
 +++ b/runtime/ppu/ppu_context.h
-@@ -98,6 +98,15 @@ typedef struct ppu_context {
+@@ -98,6 +98,11 @@ typedef struct ppu_context {
      /* VRSAVE (SPR 256): software-managed; kept so mfspr returns what mtspr wrote */
      uint32_t vrsave;
  
@@ -40584,10 +40623,6 @@ index 4199c58b..53fd8370 100644
 +     * Kept in ppu_context instead of a TLS global to avoid _tlv_get_addr
 +     * overhead on macOS ARM64 at every lifted tail-call and drain loop. */
 +    void    (*trampoline_fn)(void*);
-+
-+    /* Cached pointer to this thread's ppu_dispatch_tls, populated lazily on
-+     * first ps3_indirect_call so hot indirect calls skip _tlv_get_addr. */
-+    void*   dispatch_tls;
 +
  } ppu_context;
  
@@ -40660,7 +40695,7 @@ index 14e411eb..3674b7a9 100644
          return;
      }
 diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
-index 341b7105..04e9f76b 100644
+index 341b7105..f2519514 100644
 --- a/runtime/ppu/ppu_loader.cpp
 +++ b/runtime/ppu/ppu_loader.cpp
 @@ -1,3 +1,4 @@
@@ -41469,18 +41504,13 @@ index 341b7105..04e9f76b 100644
                      uint32_t w = g32(sp + i*4);
                      if (w < 0x10000 || w >= ppu_code_hi()) continue;
                      uint32_t bg = 0;
-@@ -3343,6 +3333,137 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3343,6 +3333,128 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
              }
          }
      }
 +    ctx->gpr[3] = 0;
 +}
 +
-+
-+static __attribute__((noinline, cold)) ppu_dispatch_tls* ppu_icall_get_dispatch_tls(void)
-+{
-+    return &g_dispatch_tls;
-+}
 +
 +static bool ppu_icall_fix_toc()
 +{
@@ -41503,11 +41533,7 @@ index 341b7105..04e9f76b 100644
 +
 +    if constexpr (Diag) ppu_icall_trace_target(ctx, addr);
 +
-+    ppu_dispatch_tls* dispatch = static_cast<ppu_dispatch_tls*>(ctx->dispatch_tls);
-+    if (__builtin_expect(!dispatch, 0)) {
-+        dispatch = ppu_icall_get_dispatch_tls();
-+        ctx->dispatch_tls = dispatch;
-+    }
++    ppu_dispatch_tls* dispatch = &g_dispatch_tls;
 +    ppu_fn fn = ppu_lookup_icall(dispatch, addr);
 +    if (!fn) {
 +        fn = ppu_icall_try_opd_swap(ctx, addr);
@@ -41607,7 +41633,7 @@ index 341b7105..04e9f76b 100644
  }
  
  /* Called when lifted code branches to a function that wasn't in this lift
-@@ -3422,6 +3543,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+@@ -3422,6 +3534,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
      struct _ScGuard {
          ppu_context* c; uint64_t num, t0; uint32_t lr;
          ~_ScGuard() { unsigned t = (unsigned)c->thread_id;
@@ -41615,7 +41641,7 @@ index 341b7105..04e9f76b 100644
                        if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = 0;
                        if (PS3_FT_ON() && t0) {
                            const uint64_t t1 = ps3_ft_now();
-@@ -3430,6 +3552,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+@@ -3430,6 +3543,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
                                ps3_ft_span(PS3_FT_SYSCALL, t, (uint32_t)num, lr, t0, t1);
                        } }
      } _sg{ ctx, num, PS3_FT_ON() ? ps3_ft_now() : 0, (uint32_t)ctx->lr };
@@ -41623,7 +41649,7 @@ index 341b7105..04e9f76b 100644
      { unsigned t = (unsigned)ctx->thread_id;
        if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = (uint32_t)num; }
      /* Guest-PC breadcrumb for the sampling profiler: record the syscall
-@@ -3796,6 +3919,7 @@ extern "C" uint32_t ppu_load_elf(const char* path)
+@@ -3796,6 +3910,7 @@ extern "C" uint32_t ppu_load_elf(const char* path)
              continue;
          }
          if (p_type != 1 /*PT_LOAD*/) continue;
@@ -41631,7 +41657,7 @@ index 341b7105..04e9f76b 100644
          uint64_t p_offset = be64(ph + 8);
          uint64_t p_vaddr  = be64(ph + 16);
          uint64_t p_filesz = be64(ph + 32);
-@@ -3819,6 +3943,17 @@ extern "C" uint32_t ppu_load_elf(const char* path)
+@@ -3819,6 +3934,17 @@ extern "C" uint32_t ppu_load_elf(const char* path)
          memcpy(vm_base + (uint32_t)p_vaddr, file + p_offset, (size_t)p_filesz);
          if (p_memsz > p_filesz)
              memset(vm_base + (uint32_t)p_vaddr + (uint32_t)p_filesz, 0, (size_t)(p_memsz - p_filesz));
@@ -41649,7 +41675,7 @@ index 341b7105..04e9f76b 100644
          g_ppu_image_ranges.push_back({p_vaddr, p_vaddr + (p_memsz > p_filesz ? p_memsz : p_filesz)});
          loaded++;
      }
-@@ -4011,7 +4146,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
+@@ -4011,7 +4137,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
      }
      g_active_ctx = ctx;
      fn(ctx);
@@ -41658,7 +41684,7 @@ index 341b7105..04e9f76b 100644
  }
  
  /* Install that trampoline without going through ppu_run().
-@@ -4118,6 +4253,11 @@ static uint32_t ppu_cb_stack_sp(const ppu_context* active)
+@@ -4118,6 +4244,11 @@ static uint32_t ppu_cb_stack_sp(const ppu_context* active)
      return (s_hi - 0x100) & ~0xFu;
  }
  
@@ -41670,7 +41696,7 @@ index 341b7105..04e9f76b 100644
  extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
                                     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
                                     uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
-@@ -4144,7 +4284,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
+@@ -4144,7 +4275,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
@@ -41679,7 +41705,7 @@ index 341b7105..04e9f76b 100644
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
-@@ -4167,7 +4307,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
+@@ -4167,7 +4298,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
  #endif
      g_active_ctx = &ctx;
      fn(&ctx);
@@ -41688,7 +41714,7 @@ index 341b7105..04e9f76b 100644
      g_active_ctx = saved_active;
      return ctx.gpr[3];
  }
-@@ -4198,7 +4338,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
+@@ -4198,7 +4329,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
@@ -41697,7 +41723,7 @@ index 341b7105..04e9f76b 100644
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
-@@ -4215,16 +4355,8 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
+@@ -4215,16 +4346,8 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
      ctx.thread_id = saved_active ? saved_active->thread_id : 0x7FFF0000ull;
  #endif
      ppu_active_context_scope active_scope(&ctx);
@@ -41715,7 +41741,7 @@ index 341b7105..04e9f76b 100644
      *result = ctx.gpr[3];
      return 1;
  }
-@@ -4413,7 +4545,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
+@@ -4413,7 +4536,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
      g_active_ctx = &ctx;
      ppu_resv_register(&ctx);   /* main/entry thread: join the reservation set too */
      fn(&ctx);
@@ -65557,19 +65583,18 @@ index 84c8db0c..55c4967f 100644
      # ---- cellSysmodule ----
      ("cellSysmodule", "cellSysmoduleLoadModule"),
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6a6d9d9a..67b66c2b 100644
+index 6a6d9d9a..ff918745 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -107,6 +107,8 @@ typedef struct ppu_context {
+@@ -107,6 +107,7 @@ typedef struct ppu_context {
      uint64_t reserve_value; /* lwarx/stwcx. reservation value   */
      int      reserve_valid; /* lwarx/stwcx. reservation flag    */
      uint32_t vrsave;        /* VRSAVE (SPR 256): plain state      */
 +    void    (*trampoline_fn)(void*); /* Cross-fragment trampoline target */
-+    void*   dispatch_tls;            /* Cached per-thread indirect-call TLS */
  } ppu_context;
  
  /* Memory access helpers (provided by runtime) */
-@@ -144,22 +146,107 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
+@@ -144,22 +145,107 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
  #ifdef __cplusplus
  extern "C" {
  #endif
@@ -65686,7 +65711,7 @@ index 6a6d9d9a..67b66c2b 100644
  extern int      vm_inline_ok;
  extern int      vm_inline_st_ok;
  extern uint32_t ppu_vm_size;
-@@ -196,7 +283,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
+@@ -196,7 +282,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
   * as the hardware sees put whoever writes it), so only the 32-bit store tests
   * that. */
  typedef struct ppu_mm { uint8_t* vb; int64_t ld_span, st_span; uint32_t poll, put; } ppu_mm;
@@ -65695,7 +65720,7 @@ index 6a6d9d9a..67b66c2b 100644
  {
      const uint32_t hi = (ppu_vm_size != 0 && ppu_vm_size < 0xE0000000u) ? ppu_vm_size : 0xE0000000u;
      const int64_t span = hi > 0x10000u ? (int64_t)(hi - 0x10000u) : 0;
-@@ -211,104 +298,140 @@ static inline ppu_mm ppu_mm_take(void)
+@@ -211,104 +297,140 @@ static inline ppu_mm ppu_mm_take(void)
  /* [ea, ea + n) inside [0x10000, 0x10000 + span). Below 0x10000 the 32-bit
   * subtraction wraps past any span. Signed, so span - n is computed once per
   * function and a span of 0 still turns everything away. */
@@ -65892,7 +65917,7 @@ index 6a6d9d9a..67b66c2b 100644
  #ifndef PPU_NO_INLINE_LOADS
  #define vm_read8(a)  vm_read8_inl(a)
  #define vm_read16(a) vm_read16_inl(a)
-@@ -593,16 +716,17 @@ extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target);
+@@ -593,16 +715,17 @@ extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target);
   * pointer table the recomp never fills). See --hle-stubs. */
  extern "C" void ps3_hle_call(unsigned int nid, ppu_context* ctx);
  
@@ -65916,7 +65941,7 @@ index 6a6d9d9a..67b66c2b 100644
          _tf((void*)(ctx)); \\
      } \\
  } while(0)
-@@ -2777,11 +2901,14 @@ class PPULifter:
+@@ -2777,11 +2900,14 @@ class PPULifter:
              ra, rb = _reg_idx(ops[1]), _reg_idx(ops[2])
              if mn.startswith("stvl"):
                  loop = "for (uint32_t i = 0; i < 16u - sh; i++) m[sh + i] = s[i];"
@@ -65932,7 +65957,7 @@ index 6a6d9d9a..67b66c2b 100644
  
          if mn == "lwaux":
              rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
-@@ -2886,7 +3013,8 @@ class PPULifter:
+@@ -2886,7 +3012,8 @@ class PPULifter:
              ra = _reg_idx(ops[0])
              rb = _reg_idx(ops[1])
              return (f"{{ uint64_t ea = ({_xea(ra,rb)}) & ~0x7FULL; "
@@ -65942,7 +65967,7 @@ index 6a6d9d9a..67b66c2b 100644
  
          if mn in ("dcbt", "dcbtst", "dcbf", "dcbst", "dcba", "icbi"):
              return f"/* {mn}: cache hint, no-op */;"
-@@ -3055,15 +3183,7 @@ class PPULifter:
+@@ -3055,15 +3182,7 @@ class PPULifter:
              va = int(ops[1][1:])
              vb = int(ops[2][1:])
              vc = int(ops[3][1:])
@@ -65959,7 +65984,7 @@ index 6a6d9d9a..67b66c2b 100644
  
          # VMX splat (vspltw, vsplth, vspltb) — duplicate one element across vector
          if mn == "vspltw":
-@@ -4424,6 +4544,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
+@@ -4424,6 +4543,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
      return None
  
  
@@ -66045,7 +66070,7 @@ index 6a6d9d9a..67b66c2b 100644
  def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts=None):
      """Find `mtctr rX; bctr` switch dispatchers and read their jump tables.
  
-@@ -4752,6 +4951,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4752,6 +4950,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
                  break                           # first definition of cand wins/loses
              if disp is not None:
                  _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
