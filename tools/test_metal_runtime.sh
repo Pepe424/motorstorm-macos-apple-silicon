@@ -1,15 +1,15 @@
 #!/bin/sh
 # Metal GPU tests registered in the runtime CMake: point size (#81) and the
-# translated shadow comparison and B5 particle shaders; under Metal API
-# validation in assert mode, the 2x MSAA twins (#180), the twin tap (#36 B)
+# translated shadow comparison; under Metal API validation in assert mode,
+# the B5 particle shaders, 2x MSAA twins (#180), the twin tap (#36 B)
 # and the boot pre-warm cache scan (#96).
 # Needs glslang and spirv-cross, like test_shader_msl.
 # A test that prints SKIP (no Metal device) fails this runner: a skip is not a pass.
 set -eu
 cd "$(dirname "$0")/.."
 b=build/test-shader-msl
-plain="test_metal_point_size test_shadow_compare_metal test_metal_particle"
-validated="test_metal_msaa_samples test_metal_plain_taps test_metal_ms_tap test_metal_msl_prewarm"
+plain="test_metal_point_size test_shadow_compare_metal"
+validated="test_metal_particle test_metal_msaa_samples test_metal_plain_taps test_metal_ms_tap test_metal_msl_prewarm"
 mkdir -p "$b"
 { cmake -S vendor/ps3recomp -B "$b" -G Ninja -DPS3RECOMP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug &&
   cmake --build "$b" --target $plain $validated; } >"$b/runner-build.log" 2>&1 ||
