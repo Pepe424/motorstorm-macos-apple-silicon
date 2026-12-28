@@ -116,6 +116,19 @@ in vblanks would now run 2x fast, so game time is corrected explicitly:
   Smoothing matters: frames release on an 8.3 ms vblank grid, so the raw
   interval jumps between 16.7/25/33 ms, and controllers tuned to a fixed step
   (the bike's in-air balance) react to that jitter.
+- **Contact support and grid hold** (`port/physics_support.h`; #358, #441,
+  #425). The physics solver queues `N = ceil(substep * 479.2)` steps, so a
+  resting vehicle is supported with `(N-1)/N` of its weight: 7/8 at 30 FPS but
+  3/4 at 60 FPS. `tools/patch_spu_support.py` scales the contact substep in the
+  SPU job by `(7/8) * N/(N-1)` when `N` is 2 to 7. The start grid clears each
+  vehicle's velocity once per frame from 1.0 s to 2.0 s, so it creeps down
+  further at a shorter frame; `tools/patch_grid_hold.py` keeps
+  `max(0, 1 - 30 * frame_seconds)` of the vertical speed the chassis really moved
+  with (stored velocity plus the solver's `3/8 g * frame_seconds` gravity ramp). Both leave a
+  nominal 30 FPS frame (`T >= 1/30 s`) unchanged. The kept share rises
+  continuously below `1/30 s`, so a jittered 33.0 ms frame keeps about 1%.
+  `MOTORSTORM_RETAIL_PHYSICS_PARITY=1` restores the retail code for
+  both at every frame rate. macOS only.
 - **`motorstorm_frame_ticks()`** (hooked into `func_00412D6C`, the race lobby).
   The 3-2-1 countdown counts 30 FPS frames. The hook returns 1 once per real
   1/30 s, never more than once per frame, so no count is skipped and below

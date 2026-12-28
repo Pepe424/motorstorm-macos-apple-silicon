@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise tooling without a game binary or retail lift."""
+import hashlib
 import os
 import select
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +12,9 @@ import tempfile
 from unittest.mock import patch
 
 import lift_motorstorm_jobs
+import patch_grid_hold
+import patch_spu_support
+import specialize_ppu_locals
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -100,10 +105,74 @@ lift.main()
     print('PASS #277 concurrent lifts fail promptly and SIGKILL releases the lock')
 
 
+def check_physics_patcher(module, source, functions):
+    """The patch applies, runs again cleanly, and refuses a changed function without output."""
+    patched = module.patch(source)
+    assert patched != source and patched.count(module.INCLUDE) == 1
+    assert module.patch(patched) == patched
+    for function in functions:
+        entry = source.index(f'void {function}(')
+        end = source.index('\n', entry) + 1
+        changed = source[:end] + '        changed();\n' + source[end:]
+        try:
+            module.patch(changed)
+        except ValueError as error:
+            assert f'{function} changed' in str(error), error
+        else:
+            raise AssertionError(f'{function} hash mismatch accepted')
+    return patched
+
+
+def check_grid_hold(source, spell):
+    patched = check_physics_patcher(patch_grid_hold, source, ('func_0007F734', 'func_0008BBF8'))
+    grid = patch_grid_hold
+    assert grid.restore(patched) == source
+    for text in (grid.KEEP_SETTER, grid.WRAPPER, grid.KEEP_SKIP, grid.STEP,
+                 *(spell(t) for t in (grid.KEEP_Y, grid.SAVE + grid.ADD, grid.KEEP_CALL))):
+        assert patched.count(text) == 1, text
+
+
+def test_physics_patchers():
+    def private(text):
+        return re.sub(r'ctx->([gf])pr\[(\d+)\]', lambda m: ('r' if m[1] == 'g' else 'f') + m[2], text)
+
+    grid = patch_grid_hold
+    setter = (grid.SETTER + '        if (((ctx->' + grid.SKIP
+              + '        ctx->lr = 0x0007F884; getter(ctx);\n        loc_0007F98C:;\n}\n')
+    hold = grid.HOLD + grid.ADD + '        ctx->lr = 0x0008C85C;' + grid.CALL + '\n}\n'
+    setter_locals = setter.replace('ctx->cr', 'cr').replace(
+        grid.SETTER, grid.SETTER + ''.join(f'        uint64_t r{n} = ctx->gpr[{n}];\n' for n in (29, 31)))
+    hold_locals = grid.HOLD + ''.join(
+        f'        double f{n} = ctx->fpr[{n}];\n' for n in (1, 13, 31)) + private(hold[len(grid.HOLD):])
+    digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
+    digests = {'0007F734': (digest(setter), digest(setter_locals)),
+               '0008BBF8': (digest(hold), digest(hold_locals))}
+    with patch.object(grid, 'DIGESTS', digests):
+        check_grid_hold('// lift\n' + setter + hold, str)
+        check_grid_hold('// lift\n' + setter_locals + hold_locals, private)
+    support = patch_spu_support
+    job = f'void {support.FUNCTION}(spu_context* ctx) {{\n{support.SPLAT}}}\n'
+    with patch.object(support, 'DIGEST', digest(job)):
+        assert support.SCALED in check_physics_patcher(support, '// lift\n' + job, (support.FUNCTION,))
+    print('PASS #358 physics patchers: raw and locals forms, rerun, hash mismatch')
+
+    unit = ROOT / 'port/recompiled/ppu_recomp_002.cpp'
+    job = ROOT / 'port/spu/jobmod_cf284ea1fded_e1CD90/spu_recomp.c'
+    if not (unit.exists() and job.exists()):
+        print('SKIP: #358 physics patchers on the real lift (no local lift)')
+        return
+    lifted = unit.read_text()
+    check_grid_hold(lifted, str)
+    check_grid_hold(specialize_ppu_locals.generate_all(lifted)[0], private)
+    assert support.SCALED in check_physics_patcher(support, job.read_text(), (support.FUNCTION,))
+    print('PASS #358 physics patchers on the real lift')
+
+
 def main():
     test_lift_ignore()
     test_export_cli()
     test_lift_lock()
+    test_physics_patchers()
     with tempfile.TemporaryDirectory(prefix='tooling-hygiene-', dir=ROOT) as folder:
         root = Path(folder)
         tools = root / 'tools'
