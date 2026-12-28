@@ -187,9 +187,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(frame_step_scale_units 034 038 039 054 058)
     set(boost_window_units 041 042)
-    set(menu_timing_units ${frame_step_scale_units} ${boost_window_units})
+    set(grid_hold_units 002)
+    set(menu_timing_units ${frame_step_scale_units} ${boost_window_units} ${grid_hold_units})
     set(frame_step_scale_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_frame_step_scale.py")
     set(boost_window_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_boost_window.py")
+    set(grid_hold_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_grid_hold.py")
     set(menu_probe_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_menu_probe.py")
     if(MOTORSTORM_MENU_PROBE)
         list(APPEND menu_timing_units 051)
@@ -222,7 +224,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
                 VERBATIM)
             set(timing_input "${windowed}")
         endif()
-        if(MOTORSTORM_MENU_PROBE AND NOT unit IN_LIST boost_window_units)
+        if(unit IN_LIST grid_hold_units)
+            set(held "${CMAKE_CURRENT_BINARY_DIR}/grid_hold/ppu_recomp_${unit}.cpp")
+            add_custom_command(OUTPUT "${held}"
+                COMMAND "${Python3_EXECUTABLE}" "${grid_hold_tool}"
+                    --input "${timing_input}" --output "${held}"
+                DEPENDS "${timing_input}" "${grid_hold_tool}" "${frame_step_scale_tool}"
+                VERBATIM)
+            set(timing_input "${held}")
+        endif()
+        if(MOTORSTORM_MENU_PROBE AND NOT unit IN_LIST boost_window_units AND NOT unit IN_LIST grid_hold_units)
             set(probed "${CMAKE_CURRENT_BINARY_DIR}/menu_probe/ppu_recomp_${unit}.cpp")
             add_custom_command(OUTPUT "${probed}"
                 COMMAND "${Python3_EXECUTABLE}" "${menu_probe_tool}"
@@ -456,6 +467,21 @@ if(SEMAPHORE_ORIGINAL IN_LIST SPU_SOURCES)
         VERBATIM)
     list(REMOVE_ITEM SPU_SOURCES "${SEMAPHORE_ORIGINAL}")
     list(APPEND SPU_SOURCES "${SEMAPHORE_SPECIALIZED}")
+endif()
+
+# Contact support that does not depend on the frame rate (#358).
+set(SUPPORT_IMAGE "jobmod_cf284ea1fded_e1CD90")
+set(SUPPORT_ORIGINAL "${SPU_DIR}/${SUPPORT_IMAGE}/spu_recomp.c")
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND SUPPORT_ORIGINAL IN_LIST SPU_SOURCES)
+    set(SUPPORT_SPECIALIZED "${CMAKE_CURRENT_BINARY_DIR}/spu_support_specialized.c")
+    set(support_tool "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_spu_support.py")
+    add_custom_command(OUTPUT "${SUPPORT_SPECIALIZED}"
+        COMMAND "${Python3_EXECUTABLE}" "${support_tool}"
+            --input "${SUPPORT_ORIGINAL}" --output "${SUPPORT_SPECIALIZED}"
+        DEPENDS "${SUPPORT_ORIGINAL}" "${support_tool}"
+        VERBATIM)
+    list(REMOVE_ITEM SPU_SOURCES "${SUPPORT_ORIGINAL}")
+    list(APPEND SPU_SOURCES "${SUPPORT_SPECIALIZED}")
 endif()
 
 set(AUDIO_WORKER_IMAGE "spu_1136862334bb6208f794040f3a7f26e4991cd6b00eac6229331432566f1535d1")
@@ -741,6 +767,10 @@ endif()
 if(MOTORSTORM_CULL_SCOPE)
     set_property(SOURCE "${CULL_SPECIALIZED}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${SPU_DIR}/jobmod_be896a6374ba_e12230")
+endif()
+if(SUPPORT_SPECIALIZED)
+    set_property(SOURCE "${SUPPORT_SPECIALIZED}" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${SUPPORT_IMAGE}")
 endif()
 if(SEMAPHORE_SPECIALIZED)
     set_property(SOURCE "${SEMAPHORE_SPECIALIZED}" APPEND PROPERTY
@@ -1085,6 +1115,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
         "${AUDIO_WORKER_SPECIALIZED}"
         "${AUDIO_FILTER_SPECIALIZED}"
         "${SEMAPHORE_SPECIALIZED}"
+        "${SUPPORT_SPECIALIZED}"
         "${CMAKE_CURRENT_BINARY_DIR}/jobmod_e5d3c4d056fe_e12E10_merged.c"
         "${WWS_CHAIN_OUTPUT}"
         "${GEOMETRY_OUTPUT}"

@@ -277,6 +277,7 @@ installed `4121f7e` game does not have them yet.
 | Detail Distance (restart), `MOTORSTORM_DETAIL_DISTANCE` | GroundRush range, Original (`1`), Extended (`1.5`), or Far (`2`) | Original |
 | Motion Blur (live), `PS3_MOTION_BLUR` / `MOTORSTORM_MOTION_BLUR` | Scales/clears packed half2 velocity `rt[1]` post-MetalFX (`0`–`200%`, 25% steps; `100%` skips dispatch) | 100% |
 | Field of View (live), `PS3_FOV` / `MOTORSTORM_FOV` | Tangent-ratio PPU `func_0027AE30` bounds-checked hook (`0` = `63° (Default)`, `50°`–`120°` presets; `50`–`130` custom, `63.28°` base HFOV; `MOTORSTORM_FOV_LOG=1` logs) | 63° (Default) |
+| `MOTORSTORM_RETAIL_PHYSICS_PARITY=1` (no menu) | retail contact support and grid hold, which depend on the frame rate (#358, #441, #425) | off |
 | `PS3_AUDIO_CHANNELS=2\|6\|8` (no menu) | LPCM channels offered to the game | 2 |
 | `PS3_AUDIO_LIMIT=0` (no menu) | disables the final-mix peak limiter | on |
 | 10-bit Output (restart), `PS3_10BIT` | BGR10A2 drawable | off |
