@@ -45,16 +45,28 @@ class VerifyHudTest(unittest.TestCase):
         self.assertEqual(race_t, 40.48)
         self.assertAlmostEqual(start, 99.52)
 
+    def test_ocr_dot_for_colon_clock(self):
+        # Exact OCR payload where Vision read '.' for ':' between minutes and seconds (#478).
+        race_t, start = run_race.verify_hud('BOOST\n00.56.69\n(U)7⅓\nLAP\n15\nPOS\n/15\n', 140.0, LIMIT)
+        self.assertEqual(race_t, 56.69)
+        self.assertAlmostEqual(start, 83.31)
+
 
 class ExtractClockTest(unittest.TestCase):
     def test_misreads(self):
-        for text, want in (('O0:29.89', 29.89), ('00:40:48', 40.48), ('00:56„68', 56.68), ('00:41.38', 41.38)):
+        for text, want in (
+            ('O0:29.89', 29.89),
+            ('00:40:48', 40.48),
+            ('00:56„68', 56.68),
+            ('00:41.38', 41.38),
+            ('00.56.69', 56.69),
+        ):
             with self.subTest(text=text):
                 self.assertAlmostEqual(run_race.extract_clock(text), want)
 
     def test_not_a_clock(self):
-        # LAP counter ('0 /2') read as '0 12' / 'O 72', and seconds past 59.
-        for text in ('0 12', 'O 72', '00:7O.12'):
+        # LAP counter ('0 /2') read as '0 12' / 'O 72', seconds past 59, and embedded dotted/colon chains (#479).
+        for text in ('0 12', 'O 72', '00:7O.12', '00.70.12', '100.00.56.69', '00.56.69.123', '00:56.69.123', '12:00:56.69'):
             with self.subTest(text=text):
                 self.assertIsNone(run_race.extract_clock(text))
 
