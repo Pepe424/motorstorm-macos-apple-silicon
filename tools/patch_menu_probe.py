@@ -4,7 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 
-from patch_frame_step_scale import SITES as STEP_SITES, find_function, locals_form, replace_step, step_lines
+from patch_frame_step_scale import SITES as STEP_SITES, find_function, locals_form, macos_only, replace_step, step_lines
 
 # Hash the unscaled probe sites in the lifted and --all PPU locals forms.
 UNSCALED_SITES = {
@@ -48,6 +48,9 @@ def patch(source, unit):
         if address in step_sites:
             registers, digests, *label = step_sites[address]
             original, scaled = (locals_form(t, body) for t in step_lines(registers, address=address))
+            guarded = macos_only(scaled, original)
+            if guarded in body:
+                scaled = guarded
             reviewed = replace_step(body, scaled, original, address, *label)
         else:
             digests = unscaled_sites[address]
@@ -62,6 +65,8 @@ def patch(source, unit):
                 "                                      (uint32_t)ctx->lr, scaled_step);\n",
                 address,
             ))
+            if scaled == guarded:
+                probed = macos_only(probed, original)
             body = replace_step(body, scaled, probed, address, *label)
         elif address == "0056C0B0":
             # Save the byte used by the branch before the guest overwrites r0.

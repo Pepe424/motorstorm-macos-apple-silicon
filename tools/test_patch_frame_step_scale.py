@@ -40,6 +40,22 @@ class FrameStepPatchTest(unittest.TestCase):
         addresses = frame_step.SITES[unit]
         scaled = frame_step.patch(source, unit)
         self.check_hooks(scaled, addresses)
+        self.assertEqual(frame_step.patch(scaled, unit), scaled)
+        self.assertEqual(frame_step.restore(scaled, unit), source)
+        legacy = scaled
+        for address, (registers, *_) in addresses.items():
+            body = frame_step.find_function(source, address)[0]
+            original, replacement = (frame_step.locals_form(t, body)
+                                     for t in frame_step.step_lines(registers, address=address))
+            self.assertIn(f"#else\n{original}#endif\n", scaled)
+            legacy = legacy.replace(frame_step.macos_only(replacement, original), replacement)
+        for hook in {HOOKS[address] for address in addresses}:
+            declaration = frame_step.declaration(hook)
+            guarded = f"#include <TargetConditionals.h>\n#if !TARGET_OS_IPHONE\n{declaration}#endif\n"
+            self.assertIn(guarded, scaled)
+            legacy = legacy.replace(guarded, declaration)
+        self.assertEqual(frame_step.restore(legacy, unit), source)
+        self.assertEqual(frame_step.patch(legacy, unit), scaled)
         probed = menu_probe.patch(scaled, unit)
         self.check_hooks(probed, addresses)
         self.assertEqual(probed.count(menu_probe.DECLARATIONS), 1)
