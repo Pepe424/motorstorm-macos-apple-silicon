@@ -157,6 +157,17 @@ if(MOTORSTORM_PPU_LOCALS)
             endif()
         endforeach()
         set(PPU_LOCALS_MODE --all --unit)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IOS)
+            set(MOTORSTORM_PPU_LOCALS_MODE live CACHE STRING
+                "PPU locals writeback mode: conservative, live, or verify")
+            set_property(CACHE MOTORSTORM_PPU_LOCALS_MODE PROPERTY STRINGS conservative live verify)
+            if(NOT MOTORSTORM_PPU_LOCALS_MODE MATCHES "^(conservative|live|verify)$")
+                message(FATAL_ERROR "Invalid MOTORSTORM_PPU_LOCALS_MODE: ${MOTORSTORM_PPU_LOCALS_MODE}")
+            endif()
+            if(NOT MOTORSTORM_PPU_LOCALS_MODE STREQUAL "conservative")
+                set(PPU_LOCALS_WHOLE_PROGRAM TRUE)
+            endif()
+        endif()
     endif()
     # Native copy for func_00D18624 (tools/patch_native_copy.py), applied to
     # unit 091's locals output in the same step so its build properties stay.
@@ -178,20 +189,34 @@ if(MOTORSTORM_PPU_LOCALS)
             set(locals_input "${PPU_HOOK_OUT_${unit}}")
         endif()
         set(specialized "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
-        add_custom_command(OUTPUT "${specialized}"
-            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
-                ${PPU_LOCALS_MODE} "${unit}" ${locals_keep} --input "${locals_input}" --output "${specialized}"
-            ${native_copy_command}
-            DEPENDS "${locals_input}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
-                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_native_copy.py"
-                "${CMAKE_CURRENT_SOURCE_DIR}/ppu_native_copy.h"
-                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/ps3recomp/ppu_nv_dirty.py"
-                "${CMAKE_CURRENT_SOURCE_DIR}/ppu_locals.h"
-            VERBATIM)
+        if(PPU_LOCALS_WHOLE_PROGRAM)
+            list(APPEND ppu_program_outputs "${specialized}")
+            list(APPEND ppu_program_reports "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.json")
+            list(APPEND ppu_program_inputs "${original}")
+            if(NOT locals_input STREQUAL original)
+                list(APPEND ppu_program_inputs "${locals_input}")
+                list(APPEND ppu_program_args --input-unit "${unit}" "${locals_input}")
+            endif()
+        else()
+            add_custom_command(OUTPUT "${specialized}"
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
+                    ${PPU_LOCALS_MODE} "${unit}" ${locals_keep} --input "${locals_input}" --output "${specialized}"
+                ${native_copy_command}
+                DEPENDS "${locals_input}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_ppu_locals.py"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/patch_native_copy.py"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/ppu_native_copy.h"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/third_party/ps3recomp/ppu_nv_dirty.py"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/ppu_locals.h"
+                VERBATIM)
+        endif()
         list(REMOVE_ITEM RECOMP_SOURCES "${original}")
         list(APPEND RECOMP_SOURCES "${specialized}")
         set(PPU_HOOK_CONSUMED_${unit} TRUE)
     endforeach()
+endif()
+if(DEFINED MOTORSTORM_PPU_LOCALS_MODE AND NOT MOTORSTORM_PPU_LOCALS_MODE STREQUAL "conservative"
+   AND NOT PPU_LOCALS_WHOLE_PROGRAM)
+    message(FATAL_ERROR "MOTORSTORM_PPU_LOCALS_MODE requires macOS with MOTORSTORM_PPU_LOCALS and MOTORSTORM_PPU_LOCALS_ALL")
 endif()
 foreach(unit IN LISTS ppu_hook_units)
     if(DEFINED PPU_HOOK_OUT_${unit} AND NOT PPU_HOOK_CONSUMED_${unit})
@@ -218,6 +243,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS MOTORSTORM_MENU_PROBE=1)
     endif()
     foreach(unit IN LISTS menu_timing_units)
+        if(PPU_LOCALS_WHOLE_PROGRAM)
+            continue()
+        endif()
         if(PPU_HOOK_CONSUMED_${unit})
             set(timing_input "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/ppu_recomp_${unit}.cpp")
         elseif(DEFINED PPU_HOOK_OUT_${unit})
@@ -285,6 +313,40 @@ if(APPLE)
     list(APPEND RECOMP_SOURCES "${COUNTING_WAIT_SOURCE}")
     set_property(SOURCE "${COUNTING_WAIT_SOURCE}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${RECOMP_DIR}")
+endif()
+
+if(PPU_LOCALS_WHOLE_PROGRAM)
+    list(LENGTH PPU_LOCALS_UNITS ppu_program_unit_count)
+    if(NOT ppu_program_unit_count EQUAL 95 OR NOT EXISTS "${COUNTING_WAIT_ORIGINAL}"
+       OR NOT EXISTS "${RECOMP_DIR}/ppu_recomp_table.cpp")
+        message(FATAL_ERROR "Whole-program PPU locals require the table and all 96 lifted units")
+    endif()
+    if(MOTORSTORM_NATIVE_COPY)
+        list(APPEND ppu_program_args --native-copy)
+    endif()
+    if(DEFINED PPU_HOOK_OUT_091)
+        list(APPEND ppu_program_args --keep-fifo-pack)
+    endif()
+    if(MOTORSTORM_MENU_PROBE)
+        list(APPEND ppu_program_args --menu-probe)
+    endif()
+    set(ppu_locals_tool_dir "${CMAKE_CURRENT_SOURCE_DIR}/../tools")
+    set(ppu_program_output_dir "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals")
+    add_custom_command(OUTPUT ${ppu_program_outputs}
+        BYPRODUCTS ${ppu_program_reports} "${ppu_program_output_dir}/liveness.json"
+        COMMAND "${Python3_EXECUTABLE}" "${ppu_locals_tool_dir}/specialize_ppu_locals.py"
+            --mode "${MOTORSTORM_PPU_LOCALS_MODE}" --recomp-dir "${RECOMP_DIR}"
+            --output-dir "${ppu_program_output_dir}" --input-unit 083 "${COUNTING_WAIT_SOURCE}"
+            ${ppu_program_args}
+        DEPENDS ${ppu_program_inputs} "${COUNTING_WAIT_SOURCE}" "${RECOMP_DIR}/ppu_recomp_table.cpp"
+            "${ppu_locals_tool_dir}/specialize_ppu_locals.py"
+            "${ppu_locals_tool_dir}/third_party/ps3recomp/ppu_nv_dirty.py"
+            "${ppu_locals_tool_dir}/patch_native_copy.py"
+            "${frame_step_scale_tool}" "${boost_window_tool}" "${grid_hold_tool}" "${menu_probe_tool}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ppu_native_copy.h" "${CMAKE_CURRENT_SOURCE_DIR}/ppu_locals.h"
+        VERBATIM)
+else()
+    file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/ppu_locals/liveness.json")
 endif()
 
 # ---------------------------------------------------------------------------

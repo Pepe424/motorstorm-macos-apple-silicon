@@ -103,16 +103,22 @@ RE_TOK = re.compile(r"ctx->(?:gpr\[(\d+)\]|fpr\[(\d+)\]|vr\[(\d+)\]|(cr|xer|ctr|
 RE_LABEL = re.compile(r"(loc_[0-9A-Fa-f]{8}):")
 RE_CASE = re.compile(r"(?:case\b[^:;{}]*|default\s*):")
 RE_KW = re.compile(r"(if|else|switch|for|while|do|goto|return)\b")
-RE_XFER = re.compile(r"\b\w*func_[0-9A-Fa-f]+\(ctx\)|ps3_indirect_call\(ctx\)|ps3_hle_call\(|"
+RE_XFER = re.compile(r"\b\w*func_[0-9A-Fa-f]+\(ctx\)|ps3_indirect_call\(ctx\)|ps3_indirect_call_to\(|ps3_hle_call\(|"
                      r"lv2_syscall\(ctx\)|g_trampoline_fn\b|\breturn\b|\bgoto\b|DRAIN_TRAMPOLINE")
 RE_S_GOTO = re.compile(r"goto (loc_[0-9A-Fa-f]{8});$")
 RE_S_RET = re.compile(r"return;$")
 RE_S_CALL = re.compile(r"(?:\w*func_([0-9A-Fa-f]+)\(ctx\)|(ps3_indirect_call)\(ctx\)|"
                        r"(ps3_hle_call)\(0x[0-9A-Fa-f]+u?, ctx\));$")
+RE_S_CALL_TO = re.compile(r"ps3_indirect_call_to\(ctx, (?:_t|0x[0-9A-Fa-f]+u?)\);$")
 RE_S_SYSC = re.compile(r"lv2_syscall\(ctx\);$")
 RE_S_DRAIN = re.compile(r"DRAIN_TRAMPOLINE\(ctx\);$")
 RE_S_TRAMP = re.compile(r"g_trampoline_fn = \(void\(\*\)\(void\*\)\)\w*func_([0-9A-Fa-f]+);$")
 RE_S_RESTORE = re.compile(r"ctx->gpr\[(\d+)\] = _cs_(\d+);$")
+RE_ENTRY_SNAPSHOT = re.compile(r"uint64_t _cs_(\d+) = ctx->gpr\[\1\];$")
+RE_SNAPSHOT_NAME = re.compile(r"\b_cs_\d+\b")
+RE_NV_GPR = re.compile(r"ctx->gpr\[(1[4-9]|2\d|3[01])\]")
+RE_NV_MEMORY_RESTORE = re.compile(RE_NV_GPR.pattern + r"\s*=\s*vm_(?:stack_)?read64\(")
+ALL_NVG = 0xFFFFC000
 RE_ASSIGN_AFTER = re.compile(r"\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|\+\+|--)")
 RE_PLAIN_ASSIGN = re.compile(r"\s*=(?!=)")
 RE_MEMCPY_SRC = re.compile(r"memcpy\(\s*&?\w+(?:\[[^\]]*\])?\s*,\s*&$")
@@ -227,6 +233,7 @@ class Regs:
         self.gprs, self.fprs, self.vrs, self.sprs = set(gprs), set(fprs), set(vrs), set(sprs)
         self.crfs = set(crfs)
         self.split = split
+        self.strict = False
         self.hist = None                    # PPU_NV_CTX: see _ctx_note
         order = [("g", n) for n in sorted(self.gprs)] + [("f", n) for n in sorted(self.fprs)] + \
                 [("v", n) for n in sorted(self.vrs)] + [("s", n) for n in sorted(self.sprs)] + \
@@ -290,6 +297,10 @@ class Regs:
             out.append("/*@NVV%s@*/" % ",".join(str(n) for n in nv))
         return " ".join(out)
 
+    def reload_all(self, *, skip_nvg=False):
+        return " ".join(f"{self.local(k)} = {self._load(k)};" for k in self.keys
+                        if not (skip_nvg and k[0] == "g" and 14 <= k[1] <= 31))
+
     def store(self, keys):
         out, crs = [], []
         for k in sorted(keys, key=self.order.get):
@@ -305,7 +316,7 @@ class Regs:
             out.append(_cr_store(crs))
         return " ".join(out)
 
-    def check(self, keys, addr):
+    def check(self, keys, addr, identify=False):
         """One comparison of the locals `keys` with the file: an OR of their
         differences, so that a transfer costs one branch however many
         registers it leaves alone (a branch each tripled the build)."""
@@ -327,6 +338,11 @@ class Regs:
                 terms.append("(uint64_t)(ctx->%s ^ %s)" % (k[1], k[1]))
         if not terms:
             return ""
+        if identify:
+            names = [self.local(k) for k in sorted(keys, key=self.order.get)]
+            register = "".join(f'{term} ? "{name}" : ' for term, name in zip(terms[:-1], names))
+            return (f'if (({" | ".join(terms)}) != 0) '
+                    f'ms_ppu_verify_mismatch(0x{addr:08X}, {register}"{names[-1]}");')
         return "if (PPU_UNLIKELY((%s) != 0)) ppu_nv_differs(ctx, 0x%08X);" % (" | ".join(terms), addr)
 
     def rename(self, text):
@@ -366,7 +382,8 @@ F_SC_SO = ("ctx->cr = (ctx->cr & ~(0xFu << 28)) | (_sc ? (2u << 28) : 0u) | ((ct
 F_VREC = ("ctx->cr = (ctx->cr & ~0xF0u) | (_c6 << 4);", "ctx->crf[6] = _c6;")
 F_FREC = ("ctx->cr = (ctx->cr & ~0x0F000000u) | ((ctx->fpscr >> 4) & 0x0F000000u);",
           "ctx->crf[1] = (ctx->fpscr >> 28) & 0xFu;")
-RE_X_CA_W = re.compile(r"ctx->xer = \(ctx->xer & ~\(1u << 29\)\) \| (.+?);")
+RE_X_CA_W = re.compile(r"ctx->xer = \(ctx->xer & ~\(1u << 29\)\) \| "
+                      r"(\(\(.+?\) \? \(1u << 29\) : 0u?\)|\(\(uint32_t\)co << 29\));")
 RE_X_CA_R = re.compile(r"\(ctx->xer >> 29\) & 1\b")
 RE_X_SRA = re.compile(r"(ppc_sra[wd]\()&ctx->xer\b")
 RE_X_SO = re.compile(r"\(ctx->xer >> 31\) & 1u?\b")
@@ -377,13 +394,15 @@ CR_PACK = "(" + " | ".join("(ctx->crf[%d] << %d)" % (n, 28 - 4 * n) if n < 7 els
 
 def _field_w(m):
     sh = int(m.group(1))
-    if sh % 4:
+    if sh > 28 or sh % 4:
         return m.group(0)
     return "ctx->crf[%d] = (%s);" % (7 - sh // 4, m.group(2))
 
 
 def _field_r(m):
     sh = int(m.group(1))
+    if sh > 31 or int(m.group(2), 0) > 0xF:
+        return m.group(0)
     if sh % 4:
         # one bit at any shift (the branch decode's `(ctx->cr >> 31-BI) & 1`):
         # bit sh % 4 of the field that holds it
@@ -395,12 +414,16 @@ def _field_r(m):
 
 def _bit_w(m):
     b = int(m.group(1))
+    if b > 31:
+        return m.group(0)
     k, j = b // 4, 3 - b % 4
     return "ctx->crf[%d] = (ctx->crf[%d] & ~(1u << %d)) | ((%s) << %d);" % (k, k, j, m.group(2), j)
 
 
 def _bit_r(m):
     b = int(m.group(1))
+    if b > 31:
+        return m.group(0)
     return "((ctx->crf[%d] >> %d) & 1)" % (b // 4, 3 - b % 4)
 
 
@@ -485,13 +508,31 @@ def _vr_helper(name):
 
 def _vr_writer(name):
     return name in VR_WRITERS or (name is not None and name.startswith(VMX_PREFIX))
+
+
+# MotorStorm's emitted helpers. The VMX C and NEON implementations consume
+# their sources before storing all 16 guest-order bytes, even when aliased.
+STRICT_VR_WRITERS = {
+    "vm_raw_ld16", "ppu_vperm", "ppu_vstu4",
+    "vmx_vaddfp", "vmx_vsubfp", "vmx_vmaddfp", "vmx_vnmsubfp", "vmx_vminfp", "vmx_vmaxfp",
+    "vmx_vrefp", "vmx_vrsqrtefp", "vmx_vcfsx", "vmx_vctsxs", "vmx_vsumsws",
+    "vmx_vcmpeqfp", "vmx_vcmpgefp", "vmx_vcmpgtfp", "vmx_vcmpequw", "vmx_vcmpgtuh", "vmx_vcmpgtuw",
+}
+RE_VR_CALL = re.compile(r"(?:\(void\)\s*|uint32_t _c6\s*=\s*)?(\w+)\(\s*&$")
+RE_VR_ARG_END = re.compile(r"\s*[,)]")
+RE_VR_MEM_ARG = re.compile(r"\s*(?:\((?:const )?uint8_t\*\)\s*)?&$")
+RE_VR_MEM_OFFSET = re.compile(r"\s*\+\s*\(ea & 15\)\s*,")
+RE_VR_LANE_CAST = re.compile(r"\(\(uint(?:8|32|64)_t\*\)&$")
+RE_VR_ALIAS = re.compile(r"(?:const )?uint(?:8|32|64)_t\*\s*(\w+)\s*=\s*\((?:const )?uint(?:8|32|64)_t\*\)&$")
+RE_VR_REFERENCE = re.compile(r"^\s*(?:const\s+)?\w+\s*&{1,2}\s*\w+\s*=")
 RE_CONST_CAST = re.compile(r"\(const [\w ]+\*\)\s*&$")
 RE_MEMBER = re.compile(r"(?:\.\w+|\[[^\]]*\])+")
 
 
 def _enclosing_call(m, a, pos):
-    """(name, argument index) of the call whose argument list holds pos."""
+    """(name, argument index, argument start) for the call holding pos."""
     depth, commas = 0, 0
+    arg_start = None
     i = pos - 1
     while i >= a:
         c = m[i]
@@ -500,21 +541,23 @@ def _enclosing_call(m, a, pos):
         elif c in "([":
             if depth == 0:
                 if c == "[":
-                    return None, -1
+                    return None, -1, pos
                 j = i
                 while j > a and m[j - 1] == " ":
                     j -= 1
                 e = j
                 while j > a and (m[j - 1].isalnum() or m[j - 1] == "_"):
                     j -= 1
-                return (m[j:e] or None), commas
+                return (m[j:e] or None), commas, arg_start if arg_start is not None else i + 1
             depth -= 1
         elif c == "," and depth == 0:
+            if arg_start is None:
+                arg_start = i + 1
             commas += 1
         elif c in ";{}" and depth == 0:
             break
         i -= 1
-    return None, -1
+    return None, -1, pos
 
 
 def _vr_is_def(m, a, b, t):
@@ -531,12 +574,57 @@ def _vr_is_def(m, a, b, t):
         return False                        # by value: an element or the whole register read
     if RE_CONST_CAST.search(before):
         return False
-    name, idx = _enclosing_call(m, a, t.start())
+    name, idx, _ = _enclosing_call(m, a, t.start())
     if name in VR_LOADERS and idx == 0:
         return False
     if _vr_helper(name) and idx >= 1:
         return False
     return True
+
+
+def _strict_vr_access(m, a, b, t, simple):
+    """Return (may write, full overwrite) for one register occurrence."""
+    end = t.end()
+    before = m[a:t.start()].rstrip()
+    if RE_VR_REFERENCE.match(before):
+        raise Bail("unreviewed vector reference")
+    if not before.endswith("&") or before.endswith("&&"):
+        member = RE_MEMBER.match(m, end, b)
+        if member and m[member.end() - 1] != "]":
+            raise Bail("unreviewed vector member use")
+        writes = bool(RE_ASSIGN_AFTER.match(m, member.end() if member else end, b)
+                      or before.endswith(("++", "--")))
+        return writes, simple and not member and not before and bool(RE_PLAIN_ASSIGN.match(m, end, b))
+
+    name, idx, arg_start = _enclosing_call(m, a, t.start())
+    direct_arg = m[arg_start:t.start()].strip() == "&" and RE_VR_ARG_END.match(m, end, b)
+    memory_arg = name in ("memcpy", "memset") and RE_VR_MEM_ARG.fullmatch(m[arg_start:t.start()].rstrip()) and (
+        RE_VR_ARG_END.match(m, end, b) or RE_VR_MEM_OFFSET.match(m, end, b))
+    if (name, idx) == ("vm_raw_st16", 1) and direct_arg or (name, idx) == ("memcpy", 1) and memory_arg:
+        return False, False
+    if name in STRICT_VR_WRITERS and idx > 0 and direct_arg:
+        return False, False
+    if idx == 0 and (memory_arg or (name in STRICT_VR_WRITERS and direct_arg)):
+        # A cast, offset, member, or short copy can preserve old lanes.
+        full = False
+        call = RE_VR_CALL.fullmatch(before)
+        if simple and call and call[1] == name and RE_VR_ARG_END.match(m, end, b):
+            close = _close(m, a + call.end(1), b)
+            full = m[close + 1:b].strip() == ";" and (
+                name in STRICT_VR_WRITERS or m[end:close].rstrip().endswith(", 16"))
+        return True, full
+    if RE_VR_LANE_CAST.search(before) and re.match(r"\)\s*\[", m[end:b]):
+        return True, False
+    alias = RE_VR_ALIAS.fullmatch(before)
+    if alias and m.lstrip().startswith("{") and m.rstrip().endswith("}") and not RE_XFER.search(m):
+        # The lifter's aliases live inside one instruction block. They only
+        # access indexed lanes or serve as the destination of a 16-byte copy.
+        rest = re.sub(r"\bmemcpy\(\s*" + alias[1] + r"\s*,\s*\w+\s*,\s*16\);", "", m[end:])
+        if all(rest[u.end():].startswith("[") and
+               not re.search(r"(?:^|[^\w\])])\s*&\s*$", rest[:u.start()])
+               for u in re.finditer(r"\b" + alias[1] + r"\b", rest)):
+            return not before.startswith("const "), False
+    raise Bail("unreviewed vector address use")
 
 
 def _is_def(m, a, b, t, k):
@@ -572,17 +660,27 @@ def _scan(m, a, b, regs, simple):
         k = regs.key(t)
         if k is None:
             continue
-        d = _is_def(m, a, b, t, k)
+        strict_vector = regs.strict and k[0] == "v"
+        if strict_vector:
+            d, full = _strict_vr_access(m, a, b, t, simple)
+        else:
+            d = _is_def(m, a, b, t, k)
         if d:
             may.add(k)
         if regs.hist is not None:
             _ctx_note(regs.hist, "W" if d else "R", m, t, a, b)
         bit = CBIT.get(k)
-        if bit and k[0] == "v":
+        if bit and strict_vector:
+            if full:
+                must |= bit
+            else:
+                use |= bit
+        elif bit and k[0] == "v":
             # written whole, and not read, as the result of a vector helper
             # or the destination of a memcpy (lvx)
-            name, idx = _enclosing_call(m, a, t.start()) if d else (None, -1)
-            if simple and d and idx == 0 and _vr_writer(name) and m[a:t.start()].rstrip().endswith("&"):
+            name, idx, _ = _enclosing_call(m, a, t.start()) if d else (None, -1, 0)
+            writer = _vr_writer(name)
+            if simple and d and idx == 0 and writer and m[a:t.start()].rstrip().endswith("&"):
                 must |= bit
             else:
                 use |= bit
@@ -611,6 +709,10 @@ def _stmt(m, i, end, regs):
             may = frozenset([dst]) if dst[1] in regs.fprs else EMPTY
             must = CBIT.get(dst, 0) if dst[1] in regs.fprs else 0
             use = CBIT.get(src, 0) if src[1] in regs.fprs else 0
+            if regs.strict:
+                # The lift preserves the high word, including at opaque observers.
+                use |= must
+                must = 0
             if regs.hist is not None:
                 regs.hist["W fctiw <fpr>"] = regs.hist.get("W fctiw <fpr>", 0) + 1
             return ("plain", i, fm.end(), may, must, use), fm.end()
@@ -631,6 +733,8 @@ def _stmt(m, i, end, regs):
         if j >= end or m[j] != "(":
             raise Bail("if without a condition")
         k = _close(m, j, end)
+        if regs.strict and RE_XFER.search(m, j, k):
+            raise Bail("a transfer inside an if condition")
         may, _, use = _scan(m, j, k + 1, regs, False)
         then, e = _stmt(m, _ws(m, k + 1, end), end, regs)
         els = None
@@ -643,6 +747,8 @@ def _stmt(m, i, end, regs):
         if j >= end or m[j] != "(":
             raise Bail("switch without an expression")
         k = _close(m, j, end)
+        if regs.strict and RE_XFER.search(m, j, k):
+            raise Bail("a transfer inside a switch expression")
         b = _ws(m, k + 1, end)
         if b >= end or m[b] != "{":
             raise Bail("switch without a body")
@@ -695,12 +801,19 @@ def _stmt(m, i, end, regs):
     if cm:
         cls = ("C", int(cm.group(1), 16)) if cm.group(1) else ("I",) if cm.group(2) else ("H",)
         return ("call", i, e, cls), e
+    if regs.strict:
+        if RE_S_CALL_TO.fullmatch(text):
+            return ("call", i, e, ("I",)), e
+        if re.fullmatch(r"(?:break|continue)\s*;", text):
+            raise Bail("an unmodeled break or continue")
     if RE_S_SYSC.match(text):
         return ("sysc", i, e), e
     if RE_S_DRAIN.match(text):
         return ("drain", i, e), e
     tm = RE_S_TRAMP.match(text)
     if tm:
+        if regs.strict and text != f"g_trampoline_fn = (void(*)(void*))func_{tm[1]};":
+            raise Bail("an unproved tail target")
         return ("tramp", i, e, ("T", int(tm.group(1), 16))), e
     rm = RE_S_RESTORE.match(text)
     if rm and int(rm.group(1)) in regs.gprs:
@@ -877,6 +990,48 @@ def _dirty(atoms):
                     din[s] = old | d
                     changed = True
     return din
+
+
+def _nv_local_out(atoms, entry, lines):
+    """Local effects at return or tail dispatch. Callee effects are unioned later."""
+    snapshots = set()
+    for line in entry:
+        match = RE_ENTRY_SNAPSHOT.fullmatch(_mask(line).strip())
+        if not match:
+            return ALL_NVG  # frame-slot snapshots hold guest memory, not entry GPRs
+        snapshots.add(int(match[1]))
+    mentions = []
+    for line in lines:
+        restore = RE_S_RESTORE.fullmatch(line.strip())
+        if RE_SNAPSHOT_NAME.search(line) and (
+                not restore or restore[1] != restore[2] or int(restore[2]) not in snapshots):
+            return ALL_NVG
+        if RE_NV_MEMORY_RESTORE.search(line):
+            return ALL_NVG  # a raw memory restore may belong to another frame
+        # Count references as possible writes, including unusual C++ lvalues.
+        mentions.append(sum(1 << n for n in {int(n) for n in RE_NV_GPR.findall(line)}))
+
+    pending = [0]
+    incoming = [None] * len(atoms)
+    incoming[0] = 0
+    result = 0
+    while pending:
+        i = pending.pop()
+        at = atoms[i]
+        mask = incoming[i]
+        if at[K] in ("plain", "branch"):
+            mask |= mentions[at[LI]]
+        elif at[K] == "restore":
+            mask &= ~(1 << at[EXTRA][0])
+        elif at[K] in ("ret", "end", "tramp"):
+            result |= mask
+        for successor in at[SUCC]:
+            previous = incoming[successor]
+            merged = mask | (previous or 0)
+            if merged != previous:
+                incoming[successor] = merged
+                pending.append(successor)
+    return result
 
 
 def _merge_t(a, b):
@@ -1323,7 +1478,7 @@ def rewrite_function(body_lines, addr, verify=False, stats=None, live=None, spli
 
 
 def rewrite(body_lines, addr, gprs, fprs, vrs, sprs, decl_line, reload, verify=False, stats=None,
-            live=None):
+            live=None, strict=False, split=False):
     """The body with locals for its registers and write-backs of what changed.
 
     body_lines  the lifter's statements, still spelt with ctx->...
@@ -1338,10 +1493,30 @@ def rewrite(body_lines, addr, gprs, fprs, vrs, sprs, decl_line, reload, verify=F
     if live is None:
         live = LIVE_ON
     regs = Regs(gprs, fprs, vrs, sprs)
+    local_merges = None
+    if split and {"cr", "xer"} & set(sprs):
+        split_lines = split_flags(body_lines)
+        if split_lines is not None:
+            masked = "\n".join(map(_mask, split_lines))
+            crfs = {int(m[1]) for m in RE_ANY_C.finditer(masked)}
+            split_sprs = {m[1] for m in RE_ANY_S.finditer(masked)}
+            regs = Regs(gprs, fprs, vrs, split_sprs, crfs, split=True)
+            decl_line = "    " + regs.decl()
+            reload = regs.reload_all()
+            original = "\n".join(map(_mask, body_lines))
+            local_merges = {
+                "CR": original.count("ctx->cr = (ctx->cr &"),
+                "XER": len(RE_X_CA_W.findall(original)) + len(RE_X_SRA.findall(original)),
+            }
+    regs.strict = strict
     if CTX_ON and stats is not None:
         regs.hist = stats.setdefault("ctx", {})
     try:
-        return _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live)
+        result, summary = _rewrite(split_lines if regs.split else body_lines, addr, regs,
+                                   decl_line, reload, verify, stats, live)
+        if split and {"cr", "xer"} & set(sprs):
+            summary["flag_merges"] = local_merges
+        return result, summary
     except Bail as e:
         if stats is not None:
             stats["bail"] = stats.get("bail", 0) + 1
@@ -1369,6 +1544,19 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
                     raise Bail("a register restore sharing its line")
                 restore_lines.add(li)
     atoms = _lower(flat)
+    if regs.strict:
+        drains = {i for i, at in enumerate(atoms) if at[K] == "drain"}
+        paired = set()
+        for at in atoms:
+            for successor in at[SUCC]:
+                if successor in drains:
+                    if at[K] != "call":
+                        raise Bail("a drain with a non-call predecessor")
+                    paired.add(successor)
+            if at[K] == "tramp" and (len(at[SUCC]) != 1 or atoms[at[SUCC][0]][K] != "ret"):
+                raise Bail("a tail assignment without an immediate return")
+        if drains != paired or 0 in drains:
+            raise Bail("an unpaired drain")
     din = _dirty(atoms)
     n = len(atoms)
     # A return straight after a call or a tail jump: nothing was reloaded in
@@ -1384,7 +1572,7 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
     summary = None
     if live:
         bl, bt, after = _live(atoms)
-        if regs.split and regs.crfs:
+        if regs.split and regs.crfs and not regs.strict:
             # mfcr copies all of CR, but what is done with the copy says
             # which fields were wanted (_cr_word_fields): a prologue saves
             # it for the sake of cr2-cr4, a compare-to-number picks one
@@ -1433,9 +1621,21 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         # them with every compare and carry: all of them are in use, always.
         whole = (CRF if "cr" in regs.sprs else 0) | (XCA if ("xer" in regs.sprs and not regs.split) else 0)
         if whole:
+            if regs.strict:
+                whole = FLAGS
             ssum = [(c, dm, (al | whole) if c[0] in ("C", "I", "J", "S") else al, at_)
                     for (c, dm, al, at_) in ssum]
-        summary = {"in": (bl[0] | whole, tuple(bt[0].items())), "sites": ssum, "locals": regs.cand}
+        entry_reads = bl[0] | whole
+        if regs.strict:
+            for line in body_lines[:first]:
+                for token in RE_TOK.finditer(_mask(line)):
+                    entry_reads |= CBIT.get(regs.key(token), 0)
+        summary = {"in": (entry_reads, tuple(bt[0].items())), "sites": ssum, "locals": regs.cand}
+        if regs.split:
+            summary["fixed_cr"] = {
+                idx: tuple(key[1] for key in din[i] if key[0] == "c" and key not in CBIT)
+                for idx, i in enumerate(sites) if din[i] and ssum[idx][1] & CRF
+            }
         # v20-v31: a function that assigns one saves it first (stvx: the
         # register is the source of a memcpy into guest memory) and restores
         # it. One that assigns one it never stores is a restore routine, or
@@ -1445,19 +1645,26 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         # jump. A compiled function never does; an out-of-line restore
         # routine (_restgpr: `ld r30,-16(r12); ld r31,-8(r12); blr`) does
         # nothing else, and its caller's locals have to follow.
-        nvout = 0
-        for i in sites:
-            if atoms[i][K] in ("ret", "tramp", "end") and din[i]:
-                for key in din[i]:
-                    if key[0] == "g" and key[1] >= 14:
-                        nvout |= 1 << key[1]
-        if nvout:
-            summary["nvout"] = nvout
+        if regs.strict:
+            summary["nvout"] = _nv_local_out(atoms, body_lines[:first], masked)
+        else:
+            nvout = 0
+            for i in sites:
+                if atoms[i][K] in ("ret", "tramp", "end") and din[i]:
+                    for key in din[i]:
+                        if key[0] == "g" and key[1] >= 14:
+                            nvout |= 1 << key[1]
+            if nvout:
+                summary["nvout"] = nvout
         nvg = 0
         for n_ in regs.gprs:
-            if n_ >= 14:
+            if 14 <= n_ <= 31:
                 nvg |= 1 << n_
         summary["nvg"] = nvg
+        if regs.strict:
+            summary["reload_gpr"] = {}
+            summary["syscall_gpr"] = sum(at[K] == "sysc" for at in atoms) * nvg.bit_count()
+            summary["addr"] = addr
         if regs.vrs:
             stored = set()
             for mline in masked:
@@ -1482,13 +1689,15 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         d = din[i] if din[i] is not None else EMPTY
         if live:
             keep = frozenset(key for key in d if key not in CBIT)
+            if regs.split and summary["fixed_cr"].get(idx):
+                keep = frozenset(key for key in keep if key[0] != "c")
             text = regs.store(keep)
             if any(key in CBIT for key in d):
                 text = (text + " /*@NV%d@*/" % idx).strip()
         else:
             text = regs.store(d)
         if verify and not stale[i]:
-            text = (regs.check(all_regs - d, addr) + " " + text).strip()
+            text = (regs.check(all_regs - d, addr, identify=regs.strict) + " " + text).strip()
         n_points += 1
         n_flush += len(d)
         if k == "end":
@@ -1503,10 +1712,17 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         if post:
             ins.setdefault(at[LI], []).append((at[A1], post))
     if reload or live:
-        # After a direct call, r14-r31 are re-read too if the callee hands
-        # some back changed: expand() knows.
+        # Resolve nonvolatile reloads at the drain, where the complete tail
+        # chain has finished.
         after_call = {}
-        if live:
+        if live and regs.strict:
+            for i, at in enumerate(atoms):
+                if at[K] == "call" and atoms[at[SUCC][0]][K] == "drain":
+                    drain = at[SUCC][0]
+                    target = at[EXTRA][1] if at[EXTRA][0] == "C" and din[i] is not None else None
+                    # Several dispatches can join at a single drain.
+                    after_call[drain] = target if drain not in after_call else None
+        elif live:
             for idx, i in enumerate(sites):
                 at = atoms[i]
                 if at[K] == "call" and at[EXTRA][0] == "C" and any(n_ >= 14 for n_ in regs.gprs):
@@ -1514,7 +1730,10 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
         for i, at in enumerate(atoms):
             if at[K] == "drain":
                 text = reload
-                if i in after_call:
+                if live and regs.strict and summary["nvg"]:
+                    summary["reload_gpr"][i] = after_call[i]
+                    text = regs.reload_all(skip_nvg=True) + " /*@NVG%d@*/" % i
+                elif not regs.strict and i in after_call:
                     text = (text + " /*@NVG%d@*/" % after_call[i]).strip()
                 if not text:
                     continue
@@ -1555,7 +1774,7 @@ def _rewrite(body_lines, addr, regs, decl_line, reload, verify, stats, live):
 # The whole program
 # --------------------------------------------------------------------------
 
-def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None):
+def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None, strict=False):
     """need[addr] = the CAND mask to write back at each of the function's
     transfers (in the order of its summary's sites).
 
@@ -1582,6 +1801,9 @@ def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None):
     live_in = {a: 0 for a in summaries}
     live_out = {a: RETS for a in summaries}   # native callers read the ABI's results
     callable_addrs = set(callable_addrs) & set(summaries)
+    if strict:
+        for f in callable_addrs | set(hooked):
+            live_out[f] = ALLC
     # An indirect call is held to the ABI: its target reads the argument
     # registers, and what follows it reads the result registers. Followed
     # through the callees instead, both sets fill up with every register
@@ -1614,11 +1836,13 @@ def solve(summaries, callable_addrs, hooked, fallthrough, ends=None, log=None):
     def val_in(f, cls):
         """What the other side of a transfer reads while F's caller waits."""
         c = cls[0]
+        if strict and c in ("I", "J", "H", "S"):
+            return ALLC
         if c == "C" or c == "T":
             g = cls[1]
             if g not in summaries:
                 return ALLC                   # not lifted: unknown code
-            return live_in[g] | (ARGS if g in hooked else 0)
+            return live_in[g] | ((ALLC if strict else ARGS) if g in hooked else 0)
         if c == "I":
             return st["any_in"] | CTR
         if c == "H":
@@ -1716,7 +1940,8 @@ def names(mask):
     return " ".join(Regs.local(k) for k in CAND if mask & CBIT[k])
 
 
-def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout=None):
+def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout=None,
+           reload_counts=None):
     """A body line with its /*@NVn@*/ marks replaced by the write-backs of
     the CAND registers that changed and are live at that transfer, its
     /*@NVVa,b@*/ marks by the re-read of those vector registers, or nothing,
@@ -1724,9 +1949,26 @@ def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout
     transfer n hands back changed (nvout: addr -> mask)."""
     if "/*@NVG" in line:
         def regs_back(m):
-            callee = summary["sites"][int(m.group(1))][0]
-            back = (nvout or {}).get(callee[1], 0) & summary.get("nvg", 0) if callee[0] == "C" else 0
-            return "".join(" r%d = ctx->gpr[%d];" % (n, n) for n in range(14, 32) if back >> n & 1)
+            idx = int(m.group(1))
+            nvg = summary.get("nvg", 0)
+            dropped = 0
+            if "reload_gpr" in summary:
+                target = summary["reload_gpr"][idx]
+                back = (nvout or {}).get(target, ALL_NVG) & nvg
+                dropped = nvg & ~back
+                if reload_counts is not None:
+                    reload_counts["candidate"] += nvg.bit_count()
+                    reload_counts["kept"] += back.bit_count()
+                    reload_counts["dropped"] += dropped.bit_count()
+            else:
+                callee = summary["sites"][idx][0]
+                back = (nvout or {}).get(callee[1], 0) & nvg if callee[0] == "C" else 0
+            text = "".join(" r%d = ctx->gpr[%d];" % (n, n) for n in range(14, 32) if back >> n & 1)
+            if verify and dropped:
+                pc = summary["addr"]
+                text += "".join(f" PPU_NV_CHECK_G(0x{pc:08X}, {n});"
+                                for n in range(14, 32) if dropped >> n & 1)
+            return text
         line = RE_MARKG.sub(regs_back, line)
     if "/*@NVV" in line:
         line = RE_MARKV.sub((lambda m: " " + " ".join("v%s = ctx->vr[%s];" % (n, n) for n in m.group(1).split(",")))
@@ -1735,7 +1977,7 @@ def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout
         idx = int(m.group(1))
         dm = summary["sites"][idx][1] & summary["locals"]
         keep = dm & need[idx]
-        out, crs = [], []
+        out, crs = [], list(summary.get("fixed_cr", {}).get(idx, ()))
         for k in CAND:
             if not keep & CBIT[k]:
                 continue
@@ -1751,17 +1993,19 @@ def expand(line, summary, need, verify=False, counts=None, vr_reload=True, nvout
             counts[0] += bin(dm).count("1")
             counts[1] += bin(keep).count("1")
         if verify:
-            drop, pm = dm & ~keep, 0
+            drop, pm, fields = dm & ~keep, 0, []
             for k in CAND:
                 if not drop & CBIT[k]:
                     continue
                 if k[0] == "c":
-                    pm |= 0xF << (28 - 4 * k[1])
+                    sh = 28 - 4 * k[1]
+                    pm |= 0xF << sh
+                    fields.append(f"(cr{k[1]} << {sh})" if sh else f"cr{k[1]}")
                 elif k == ("s", "xca"):
-                    out.append("ctx->xer |= 0x20000000u;")
+                    out.append("PPU_NV_POISON_BITS(ctx->xer, 0x20000000u, xca);")
                 else:
                     out.append("PPU_NV_POISON_%s(%s);" % (k[0].upper(), k[1]))
             if pm:
-                out.append("ctx->cr |= 0x%08Xu;" % pm)
+                out.append(f"PPU_NV_POISON_BITS(ctx->cr, 0x{pm:08X}u, {' | '.join(fields)});")
         return " ".join(out) + " " if out else ""
     return RE_MARK.sub(one, line)

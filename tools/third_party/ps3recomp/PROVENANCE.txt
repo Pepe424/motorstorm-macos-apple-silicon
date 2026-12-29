@@ -1,12 +1,23 @@
-ppu_nv_dirty.py is copied without modification from:
+ppu_nv_dirty.py is based on:
 https://github.com/soyjxck/ps3recomp/blob/018024d483ec0e677a029a924cc3f154df528ff8/tools/ppu_nv_dirty.py
 Git blob: 6698bc45ac53913b2c681fb816de29971bd42f35
 License: MIT (adjacent LICENSE, from the same commit).
 
-MotorStorm calls only rewrite(..., live=False) through
-tools/specialize_ppu_locals.py, with explicit locals and full reloads after
-calls. The module's liveness solver, frame/memory rewrites, flag splitting,
-and ABI-based nonvolatile reload rules are not used. Inputs are four pinned
-function bodies; unsupported changes fail generation. The original generated
-code, guest memory helpers, floating-point semantics, and macOS snapshot are
-preserved. This is an iOS experiment, not an upstream SDK replacement.
+MotorStorm uses explicit locals. The default uses the original conservative
+writeback and full reloads. The opt-in macOS whole-program mode
+uses the solver with full masks at opaque transfers and for registry and
+opaque returns. Local changes add strict transfer and drain checks, preserve
+the high FPR bits read by fctiw, classify raw vector load definitions, and
+identify the register on verifier failures. The opt-in mode splits CR fields
+and XER carry for recognized templates, keeps packed mfcr reads conservative,
+merges dirty fields together, and poisons omitted flag writes by inverting
+the intended bits. The strict scanner audits full vector destinations and
+source operands of emitted VMX, raw quadword, and permutation helpers.
+Partial writes and instruction-local lane aliases retain the input value
+in liveness. The wrapper allows volatile-vector omissions at proved
+direct calls and poisons both 64-bit halves in verify mode. It suppresses
+r14–r31 reloads at proved direct-call drains using effects closed over direct
+calls and tail jumps. An exact entry-register snapshot can cancel local
+changes. Frame-slot restores and opaque edges force full reloads. Verify
+compares each omitted register at the drain. Frame/memory rewrites and
+ABI-based nonvolatile reload rules remain unused.

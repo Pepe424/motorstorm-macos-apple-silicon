@@ -149,6 +149,9 @@ Other generated-code options in `tools/build_macos_1080p60.sh`:
 `MOTORSTORM_MACOS_JOB_CALL_MERGE`. Always-inline PPU memory accessors live in
 `ppu_recomp.h` (out-of-line `vm_*_mm` accessors had cost ~7%).
 
+macOS builds with `MOTORSTORM_PPU_LOCALS_ALL=ON` default to `live` writebacks.
+Configure with `-DMOTORSTORM_PPU_LOCALS_MODE=conservative` to opt out.
+
 ### LLVM PGO
 
 ```sh
