@@ -2,6 +2,7 @@
 
 #include "vm.h"
 #include "vm_watch.h"
+#include <cstdlib>
 
 static inline bool ms_fifo_disjoint(uint32_t a, uint32_t size_a, uint32_t b, uint32_t size_b)
 {
@@ -10,6 +11,12 @@ static inline bool ms_fifo_disjoint(uint32_t a, uint32_t size_a, uint32_t b, uin
 
 static inline bool ms_fifo_pack(ppu_context* ctx, const ppu_mm& _mm)
 {
+    static const bool enabled = [] {
+        const char* value = std::getenv("MOTORSTORM_FIFO_PACK");
+        return value && value[0] == '1' && value[1] == '\0';
+    }();
+    if (!enabled) return false;
+
     constexpr uint32_t payload = 0x80, packet = 0x88, control = 16;
     const uint64_t src_ea = ctx->gpr[6], dst_ea = ctx->gpr[7], fifo_ea = ctx->gpr[3];
     // This call site is the main PPU's vertex-constant producer. Its context

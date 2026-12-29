@@ -18,7 +18,6 @@ int vm_inline_ok = 1, vm_inline_st_ok = 1;
 uint32_t g_barrier_sync_watch, g_null_sweep_hi;
 static unsigned char reserved[memory_size / 1024];
 const unsigned char* g_spu_coh_bits = reserved;
-PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 static bool watching, refill_ok;
 
 struct Event {
@@ -191,7 +190,6 @@ static ppu_context prepare(const Fixture& f)
     if (f.dirty) ps3_gpu_sync_mark(f.dirty, 0x80, f.dirty == f.src ? PS3_GPU_SYNC_DEMAND : PS3_GPU_SYNC_AT_PRESENT);
     if (f.push) assert(ps3_gpu_push_track(f.push, 0x88, 1));
     if (f.coherent) reserved[f.coherent >> 10] = 1u << ((f.coherent >> 7) & 7);
-    g_trampoline_fn = nullptr;
     ppu_context ctx{};
     for (unsigned i = 0; i < 32; ++i) ctx.gpr[i] = 0xFEDCBA9876543200ull + i;
     ctx.gpr[1] = 0x30000;
@@ -242,7 +240,7 @@ static void run(const Fixture& f, bool check_decode = false)
     auto ref = prepare(f);
     const auto epoch = ps3_gpu_push_store_epoch();
     reference_00D2F680(&ref);
-    const bool reference_refill = g_trampoline_fn != nullptr;
+    const bool reference_refill = ref.trampoline_fn != nullptr;
     DRAIN_TRAMPOLINE(&ref);
     const auto reference_memory = memory;
     const auto reference_events = events;
@@ -253,10 +251,10 @@ static void run(const Fixture& f, bool check_decode = false)
     auto candidate = prepare(f);
     const auto candidate_epoch = ps3_gpu_push_store_epoch();
     candidate_00D2F680(&candidate);
-    assert((g_trampoline_fn != nullptr) == reference_refill);
-    if (reference_refill) assert(g_trampoline_fn == (void(*)(void*))candidate_00D2F838);
+    assert((candidate.trampoline_fn != nullptr) == reference_refill);
+    if (reference_refill) assert(candidate.trampoline_fn == (void(*)(void*))candidate_00D2F838);
     DRAIN_TRAMPOLINE(&candidate);
-    assert(!g_trampoline_fn && memcmp(&ref, &candidate, sizeof(ref)) == 0);
+    assert(!candidate.trampoline_fn && memcmp(&ref, &candidate, sizeof(ref)) == 0);
     assert(memory == reference_memory);
     assert(ps3_gpu_sync_dirty_word(f.dirty) == reference_dirty);
     assert(ps3_gpu_push_store_epoch() - candidate_epoch == reference_epoch);
@@ -297,8 +295,13 @@ __attribute__((noinline)) static double measure(Pack pack, unsigned count, unsig
 }
 #endif
 
-int main()
+int main(int argc, char**)
 {
+    if (argc > 1) {
+        run({.count = 8, .bulk = 0}, true);
+        puts("PASS FIFO disabled fallback");
+        return 0;
+    }
 #ifdef FIFO_BENCH
     for (unsigned count : {8, 16, 32, 64, 128}) {
         run({.count = count, .bulk = count / 8}, true);
