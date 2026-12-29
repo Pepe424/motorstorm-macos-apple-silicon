@@ -332,6 +332,32 @@ index f0a6fcb3..19a3157f 100644
              )
              set_source_files_properties(
                  "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/tests/test_vulkan_direct_present.c"
+diff --git a/docs/PPU_RECOMP.md b/docs/PPU_RECOMP.md
+index 24fb93fd..9c3b8594 100644
+--- a/docs/PPU_RECOMP.md
++++ b/docs/PPU_RECOMP.md
+@@ -60,7 +60,7 @@ two parts:
+ - the address → function registry (populated by `ppu_recomp_register()`),
+ - `ps3_indirect_call(ctx)` — dispatches `ctx->ctr` (an already-OPD-resolved code
+   address) through the registry,
+-- `g_trampoline_fn` (TLS) + `ppu_unlifted_stub` (subset/incremental builds),
++- `ppu_context::trampoline_fn` drain loops + `ppu_unlifted_stub` (subset/incremental builds),
+ - `lv2_syscall(ctx)` stub,
+ - `ppu_run(entry_opd, stack_top)` — resolves the entry OPD, sets `r1`/`r2`,
+   dispatches the entry function.
+@@ -75,8 +75,10 @@ holds `gpr[32]`, `fpr[32]`, `vr[32]` VMX, `cr/lr/ctr/xer/...`). Output is C++
+ 
+ - Direct call (`bl`) → `func_TARGET(ctx); DRAIN_TRAMPOLINE(ctx);`
+ - Indirect (`bctrl`/`bctr`) → `ps3_indirect_call(ctx)` (target in `ctx->ctr`).
+-- `bi $r0`-style returns, cross-fragment tail calls via the `g_trampoline_fn`
+-  TLS mechanism (iterative, avoids deep host recursion).
++- `bi $r0`-style returns, cross-fragment tail calls via `ppu_context::trampoline_fn`
++  (mapped to `g_trampoline_fn` in the generated source preamble; iterative, avoids
++  deep host recursion). Regenerate lifted sources when updating the SDK so
++  `ppu_context` and preamble macros stay in sync with the runtime.
+ - `sc` → `lv2_syscall(ctx)`.
+ - Import stubs (with `--imports`) → `func_STUB(ctx) { ps3_hle_call(NID, ctx); }`.
+ - Call targets not in this lift → `ppu_unlifted_stub` (a full-image lift has none).
 diff --git a/docs/SHADOW_COMPARISON.md b/docs/SHADOW_COMPARISON.md
 index d872b35d..f30535d8 100644
 --- a/docs/SHADOW_COMPARISON.md
@@ -365,6 +391,19 @@ index d872b35d..f30535d8 100644
  TXB/TXL/TXD/TEXBEM/TXPBEM reject translation with a bounded diagnostic. The
  engine drops failed pipelines; the legacy Metal path also rejects these
  failures instead of its ordinary built-in shader fallback. Other standalone
+diff --git a/docs/TOOLS.md b/docs/TOOLS.md
+index 353dddd9..b2621f69 100644
+--- a/docs/TOOLS.md
++++ b/docs/TOOLS.md
+@@ -255,7 +255,7 @@ Functions are named `func_XXXXXXXX` where `XXXXXXXX` is the guest address in hex
+ ```c
+ { g_trampoline_fn = (void(*)(void*))func_NEXT; return; }
+ ```
+-The preamble declares `g_trampoline_fn` as `extern "C" __declspec(thread)` to match the TLS definition in the game project's `indirect_dispatch.cpp`. The game project must define `g_trampoline_fn` as `__declspec(thread)` and add `DRAIN_TRAMPOLINE(ctx)` after every `bl` (function call) in the generated code. This converts recursive split-function chains into iterative loops, preventing both native and guest stack overflow from backward branches across fragment boundaries.
++The preamble maps `g_trampoline_fn` to `((ctx)->trampoline_fn)` on `ppu_context::trampoline_fn` and emits `DRAIN_TRAMPOLINE(ctx)` after every `bl` (function call) in the generated code (and the runtime drains `ctx->trampoline_fn` at indirect-call and thread-entry boundaries). No TLS `g_trampoline_fn` definition is needed. This converts recursive split-function chains into iterative loops, preventing both native and guest stack overflow from backward branches across fragment boundaries. Regenerate lifted sources whenever updating the SDK so `ppu_context` layout and preamble macros stay in sync with the runtime.
+ 
+ **Indirect calls (bctrl):** Emitted as `ps3_indirect_call(ctx)` which dispatches through a hash table mapping guest addresses to host function pointers. The game project must provide this function. It also handles OPD (Official Procedure Descriptor) resolution.
+ 
 diff --git a/include/ps3emu/guest_read_sync.h b/include/ps3emu/guest_read_sync.h
 new file mode 100644
 index 00000000..f2d6791b
@@ -38188,7 +38227,7 @@ index a5c58e09..8ebb4bea 100644
 +          "evicting a lower-mip producer retires its cached map");
      engine_down();
 +}
-
+ 
 -    /* A backend without the rectangle hooks keeps the whole-target clear. */
 +static void test_snapshot_sources_stay_resident(void)
 +{
@@ -40572,6 +40611,22 @@ index de3a1ced..80323c47 100644
                                        (vm_region_info_t)&info, &cnt, &name);
      if (name != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), name);
      if (kr != KERN_SUCCESS) return 0;             /* nothing at or above it */
+diff --git a/runtime/ppu/ppu_context.h b/runtime/ppu/ppu_context.h
+index 4199c58b..a458ff79 100644
+--- a/runtime/ppu/ppu_context.h
++++ b/runtime/ppu/ppu_context.h
+@@ -98,6 +98,11 @@ typedef struct ppu_context {
+     /* VRSAVE (SPR 256): software-managed; kept so mfspr returns what mtspr wrote */
+     uint32_t vrsave;
+ 
++    /* Per-context cross-fragment trampoline continuation target.
++     * Kept in ppu_context instead of a TLS global to avoid _tlv_get_addr
++     * overhead on macOS ARM64 at every lifted tail-call and drain loop. */
++    void    (*trampoline_fn)(void*);
++
+ } ppu_context;
+ 
+ /* ---------------------------------------------------------------------------
 diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
 index 76fc1973..c7184aac 100644
 --- a/runtime/ppu/ppu_fs.cpp
@@ -40640,7 +40695,7 @@ index 14e411eb..3674b7a9 100644
          return;
      }
 diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
-index 341b7105..cc57f1e3 100644
+index 341b7105..f2519514 100644
 --- a/runtime/ppu/ppu_loader.cpp
 +++ b/runtime/ppu/ppu_loader.cpp
 @@ -1,3 +1,4 @@
@@ -40787,7 +40842,7 @@ index 341b7105..cc57f1e3 100644
          }
          return 1;
      }
-@@ -1699,8 +1732,27 @@ static void pt_restore(uint32_t addr) { for (int i=0;i<g_pt_n;i++) if (g_pt_addr
+@@ -1699,8 +1732,26 @@ static void pt_restore(uint32_t addr) { for (int i=0;i<g_pt_n;i++) if (g_pt_addr
  #endif
  /* Stack of currently-executing indirect-call (vtable) targets on this thread, so a
   * write hook can name the virtual method that is running when it writes a value. */
@@ -40805,7 +40860,6 @@ index 341b7105..cc57f1e3 100644
 +    int      dispatch_depth;
 +    uint32_t icall_target;
 +    int      icall_target_set;
-+    void   (**trampoline_slot)(void*);
 +    IcSlot   icall_cache[512];
 +};
 +static PPU_THREAD_LOCAL ppu_dispatch_tls g_dispatch_tls;
@@ -40817,7 +40871,7 @@ index 341b7105..cc57f1e3 100644
  /* Nesting depth of ps3_indirect_call on this host thread (the recursion guard
   * in ps3_indirect_call_impl). A host coroutine that runs guest code and ends by
   * switching away from inside an indirect call never unwinds its frames, so one
-@@ -1710,22 +1762,30 @@ static PPU_THREAD_LOCAL int      g_vcall_sp = 0;
+@@ -1710,22 +1761,30 @@ static PPU_THREAD_LOCAL int      g_vcall_sp = 0;
   * switches away and restoring it when it switches back; threads that never
   * switch keep using their thread-local count. The vcall stack pointer leaks
   * the same way. */
@@ -40859,7 +40913,7 @@ index 341b7105..cc57f1e3 100644
      } while (0)
  
  extern "C" {
-@@ -1823,8 +1883,13 @@ static inline void ppu_null_read_report(uint32_t a, int width, void* ra)
+@@ -1823,8 +1882,13 @@ static inline void ppu_null_read_report(uint32_t a, int width, void* ra)
   * stores (vm_write*_inl) likewise for the store diagnostics. */
  extern "C" int vm_inline_ok = 0;
  extern "C" int vm_inline_st_ok = 0;
@@ -40873,7 +40927,7 @@ index 341b7105..cc57f1e3 100644
          static const char* const vars[] = {
              "PPU_RWATCH", "PPU_FORCE_READ_ADDR", "YDKJ_RWATCH", "PPU_RVAL", "PPU_RVAL64",
              "PPU_HOTMAP", "PPU_HOTREAD", "PPU_SPINBT", 0 };
-@@ -1838,7 +1903,7 @@ static struct VmInlineInit {
+@@ -1838,7 +1902,7 @@ static struct VmInlineInit {
      }
  } s_vm_inline_init;
  
@@ -40882,7 +40936,7 @@ index 341b7105..cc57f1e3 100644
      if ((uint32_t)a < 0x10000u) ppu_null_read_report((uint32_t)a, 1, __builtin_return_address(0));
  #ifdef VM_SAMPLE_READS
      { static uint64_t c=0; if ((++c % 2000000ull)==0) fprintf(stderr, "[sample] read8  0x%08X ra0=%p ra1=%p\n", (uint32_t)a, __builtin_return_address(0), __builtin_return_address(1)); }
-@@ -1874,11 +1939,11 @@ uint8_t  vm_read8 (uint64_t a) { if (vm_oob((uint32_t)a,1)) return 0; vm_hotmap(
+@@ -1874,11 +1938,11 @@ uint8_t  vm_read8 (uint64_t a) { if (vm_oob((uint32_t)a,1)) return 0; vm_hotmap(
            n=0; } }
        else { last=(uint32_t)a; n=0; } }
      return vm_base[(uint32_t)a]; }
@@ -40896,7 +40950,7 @@ index 341b7105..cc57f1e3 100644
      if ((uint32_t)a < 0x10000u) ppu_null_read_report((uint32_t)a, 4, __builtin_return_address(0));
      /* Raw SPU problem state: reading the outbound mailbox POPS it, so that one
       * cannot be served out of memory. Everything else in the window the SPU
-@@ -1991,7 +2056,7 @@ uint32_t vm_read32(uint64_t a) { if (vm_oob((uint32_t)a,4)) return 0; ppu_rwatch
+@@ -1991,7 +2055,7 @@ uint32_t vm_read32(uint64_t a) { if (vm_oob((uint32_t)a,4)) return 0; ppu_rwatch
        } }
        else { last=(uint32_t)a; n=0; } }
      return __builtin_bswap32(v); }
@@ -40905,7 +40959,7 @@ index 341b7105..cc57f1e3 100644
      if ((uint32_t)a < 0x10000u) ppu_null_read_report((uint32_t)a, 8, __builtin_return_address(0)); uint64_t v; memcpy(&v, vm_base + (uint32_t)a, 8);
  #ifdef VM_SAMPLE_READS
      { static uint64_t c=0; if ((++c % 2000000ull)==0) fprintf(stderr, "[sample] read64 0x%08X\n", (uint32_t)a); }
-@@ -2183,6 +2248,7 @@ static __attribute__((noinline)) void barrier_watch_hit_slow(uint32_t a, uint32_
+@@ -2183,6 +2247,7 @@ static __attribute__((noinline)) void barrier_watch_hit_slow(uint32_t a, uint32_
      }
  }
  
@@ -40913,7 +40967,17 @@ index 341b7105..cc57f1e3 100644
  /* See the note on the forward declaration above ppu_stwcx32. */
  extern "C" void ppu_ww_note_atomic(uint32_t ea, uint32_t val, int width, void* ra)
  {
-@@ -2280,8 +2346,6 @@ extern "C" uint32_t ppu_active_lr(void)
+@@ -2258,9 +2323,6 @@ void flow_lookup_alloc(unsigned int p) {
+     else      fprintf(stderr, "[alloc-tag] garbage obj 0x%08X is in NO live alloc -> use-after-free or pool/untracked\n", p);
+ }
+ 
+-/* Cross-fragment trampoline pointer (matches the lifted header's TLS decl). */
+-extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
+-
+ /* Per-thread active guest context, for the crash handler to report the guest PC
+  * (ctx->pc, updated by lifted code at block boundaries) of a host AV. */
+ extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx = nullptr;
+@@ -2280,8 +2342,6 @@ extern "C" uint32_t ppu_active_lr(void)
   * a free slot and spins forever at startup. 2^18 = 262144 slots keeps a 68k
   * image at ~26% load with headroom to ~190k functions at 75%.
   * -----------------------------------------------------------------------*/
@@ -40922,7 +40986,7 @@ index 341b7105..cc57f1e3 100644
  /* 2^18 = 262144 slots. MUST exceed the lifted function count or the open-addressing
   * insertion loop below spins forever (the re-lifted flОw has 104,415 functions; a
   * 2^16=65536 table overflowed -> infinite loop -> early-boot hang). */
-@@ -2365,11 +2429,9 @@ static ppu_fn ppu_lookup(uint32_t a);
+@@ -2365,11 +2425,9 @@ static ppu_fn ppu_lookup(uint32_t a);
   * ps3_indirect_call_impl in God of War HD gameplay. Targets repeat (vtables,
   * callbacks), so each thread keeps its last hits, tagged with the registration
   * count they were found under; any later registration retires them. */
@@ -40936,7 +41000,7 @@ index 341b7105..cc57f1e3 100644
      const uint32_t gen = __atomic_load_n(&g_fn_gen, __ATOMIC_ACQUIRE);
      if (s.fn && s.addr == a && s.gen == gen) return s.fn;
      ppu_fn fn = ppu_lookup(a);
-@@ -2693,8 +2755,32 @@ extern "C" void ppu_dump_bctrl_ring(uint32_t thread_id, const char* tag)
+@@ -2693,8 +2751,32 @@ extern "C" void ppu_dump_bctrl_ring(uint32_t thread_id, const char* tag)
   * half restores from the wrong frame -- hands its caller garbage in a register
   * the caller trusts, and the damage surfaces far away as a "vtable used as an
   * object" or a double-allocated heap block. Reports the target once each. */
@@ -40971,7 +41035,7 @@ index 341b7105..cc57f1e3 100644
   * would give them C++ linkage, so pin it here. */
  extern "C" uint32_t ps3_hle_count(void);
  /* PS3_ICALL_GATE=<file>: while <file> exists, histogram indirect-call targets
-@@ -2744,48 +2830,8 @@ static void icall_hist(ppu_context* ctx, uint32_t tgt, int phase)
+@@ -2744,48 +2826,8 @@ static void icall_hist(ppu_context* ctx, uint32_t tgt, int phase)
      ReleaseSRWLockExclusive(&lk);
  }
  
@@ -41021,7 +41085,7 @@ index 341b7105..cc57f1e3 100644
      /* BCTRL_RING=1: keep the last N indirect-call targets per thread, and let
       * anything that can name a moment dump them. A render path built out of
       * function pointers and vtables -- a scene graph -- cannot be mapped from
-@@ -2809,27 +2855,13 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -2809,27 +2851,13 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
          for(int i=0;i<fr;i++) p+=snprintf(ln+p,sizeof(ln)-p," %llX",(unsigned long long)((char*)bt[i]-mb));
          fprintf(stderr,"%s\n",ln); } } }
  #endif
@@ -41049,7 +41113,7 @@ index 341b7105..cc57f1e3 100644
        static int64_t only_to = -2;
        if (only_to == -2) { const char* e = getenv("PS3_CALLTRACE_TO");
                             only_to = e ? (int64_t)strtoul(e, 0, 16) : -1; }
-@@ -2849,48 +2881,25 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -2849,48 +2877,25 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
        if (only_r5 >= 0 && (int64_t)(int32_t)ctx->gpr[5] != only_r5) { /* skip */ } else
        if (only_lr >= 0 && (uint32_t)ctx->lr != (uint32_t)only_lr) { /* skip */ } else
        if(ctr_n>0){ ctr_n--;
@@ -41098,7 +41162,7 @@ index 341b7105..cc57f1e3 100644
                { char b[256]; int m = 0;
                  m += snprintf(b+m, sizeof b-m, "[FLOW-RTCFG] obj+0x18E0..0x1900:");
                  for (int i = 0; i < 8; i++) {
-@@ -2912,80 +2921,81 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -2912,80 +2917,81 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
            }
        }
        skip_calltrace: ;
@@ -41252,7 +41316,7 @@ index 341b7105..cc57f1e3 100644
          /* Returning silently leaves r3 HOLDING THE FIRST ARGUMENT, so the guest
           * reads its own input back as the return value and reports a nonsense
           * error code. Tokyo Jungle: cellAudioSetNotifyEventQueue(key=0x23A0)
-@@ -3004,24 +3014,19 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3004,24 +3010,19 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
                      "tid=%llu) -- returning with r3 untouched\n", who, opd, o0,
                      (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4],
                      (unsigned long long)ctx->thread_id); } }
@@ -41282,7 +41346,7 @@ index 341b7105..cc57f1e3 100644
      {
          static int64_t lt=-2; if (lt==-2){ const char* e=getenv("PS3_PRX_CALLTRACE"); lt=e?1:0; }
          if (lt && addr>=0x30000000u && addr<0x3001D718u) {
-@@ -3035,73 +3040,52 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3035,73 +3036,52 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
              }
          }
      }
@@ -41398,7 +41462,7 @@ index 341b7105..cc57f1e3 100644
      /* Garbage virtual-call guard: a call target that resolves to no registered
       * function AND lands in the data/string-pool range (0x10000000..0x30000000 is
       * mapped data/SPURS/heap, never valid PPU code -- game .text is <0x10000000,
-@@ -3170,6 +3154,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3170,6 +3150,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
              ppu_dump_guest_stack(ctx, "stuck-caller");
              fflush(stderr); exit(3);
          }
@@ -41406,7 +41470,7 @@ index 341b7105..cc57f1e3 100644
          return;   /* don't spam the log on a tight retry loop */
      }
      last = cur; streak = 0;
-@@ -3204,7 +3189,13 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3204,7 +3185,13 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
                "                  --hle-stubs out/EBOOT.imports.json -o src/recomp/\n");
        } }
      static int dumped = 0;
@@ -41421,7 +41485,7 @@ index 341b7105..cc57f1e3 100644
          dumped++;
          { void* ra = __builtin_return_address(0); HMODULE m=NULL;
            GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)ra,&m);
-@@ -3246,6 +3237,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3246,6 +3233,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
           * pinpoint how the garbage code field (e.g. 0xC708C708) got there. */
          if (vm_base) {
              auto g32 = [](uint32_t ea)->uint32_t {
@@ -41429,7 +41493,7 @@ index 341b7105..cc57f1e3 100644
                  return __builtin_bswap32(*(volatile uint32_t*)(vm_base + ea));
              };
              uint32_t obj = (uint32_t)ctx->gpr[3];
-@@ -3281,7 +3273,9 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3281,7 +3269,9 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
                   * back-chain -- finds the real caller chain to the 0xC708C708 vcall. */
                  char gb[1400]; int gp = snprintf(gb, sizeof gb, "      GUEST-STACK(scan):");
                  uint32_t last = 0;
@@ -41440,18 +41504,13 @@ index 341b7105..cc57f1e3 100644
                      uint32_t w = g32(sp + i*4);
                      if (w < 0x10000 || w >= ppu_code_hi()) continue;
                      uint32_t bg = 0;
-@@ -3343,6 +3337,135 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+@@ -3343,6 +3333,128 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
              }
          }
      }
 +    ctx->gpr[3] = 0;
 +}
 +
-+
-+static __attribute__((noinline, cold)) void ppu_icall_init_trampoline_slot(ppu_dispatch_tls* dispatch)
-+{
-+    dispatch->trampoline_slot = &g_trampoline_fn;
-+}
 +
 +static bool ppu_icall_fix_toc()
 +{
@@ -41510,11 +41569,9 @@ index 341b7105..cc57f1e3 100644
 +    if (dispatch->vcall_sp < 128) dispatch->vcall_stk[dispatch->vcall_sp] = addr;
 +    dispatch->vcall_sp++;
 +    fn(ctx);
-+    if (!dispatch->trampoline_slot) ppu_icall_init_trampoline_slot(dispatch);
-+    auto slot = dispatch->trampoline_slot;
-+    while (*slot) {
-+        auto trampoline = *slot;
-+        *slot = nullptr;
++    while (ctx->trampoline_fn) {
++        auto trampoline = ctx->trampoline_fn;
++        ctx->trampoline_fn = nullptr;
 +        if constexpr (Diag) {
 +            if (fix_toc) ctx->gpr[2] = toc;
 +        }
@@ -41576,7 +41633,7 @@ index 341b7105..cc57f1e3 100644
  }
  
  /* Called when lifted code branches to a function that wasn't in this lift
-@@ -3422,6 +3545,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+@@ -3422,6 +3534,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
      struct _ScGuard {
          ppu_context* c; uint64_t num, t0; uint32_t lr;
          ~_ScGuard() { unsigned t = (unsigned)c->thread_id;
@@ -41584,7 +41641,7 @@ index 341b7105..cc57f1e3 100644
                        if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = 0;
                        if (PS3_FT_ON() && t0) {
                            const uint64_t t1 = ps3_ft_now();
-@@ -3430,6 +3554,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+@@ -3430,6 +3543,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
                                ps3_ft_span(PS3_FT_SYSCALL, t, (uint32_t)num, lr, t0, t1);
                        } }
      } _sg{ ctx, num, PS3_FT_ON() ? ps3_ft_now() : 0, (uint32_t)ctx->lr };
@@ -41592,7 +41649,7 @@ index 341b7105..cc57f1e3 100644
      { unsigned t = (unsigned)ctx->thread_id;
        if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = (uint32_t)num; }
      /* Guest-PC breadcrumb for the sampling profiler: record the syscall
-@@ -3796,6 +3921,7 @@ extern "C" uint32_t ppu_load_elf(const char* path)
+@@ -3796,6 +3910,7 @@ extern "C" uint32_t ppu_load_elf(const char* path)
              continue;
          }
          if (p_type != 1 /*PT_LOAD*/) continue;
@@ -41600,7 +41657,7 @@ index 341b7105..cc57f1e3 100644
          uint64_t p_offset = be64(ph + 8);
          uint64_t p_vaddr  = be64(ph + 16);
          uint64_t p_filesz = be64(ph + 32);
-@@ -3819,6 +3945,17 @@ extern "C" uint32_t ppu_load_elf(const char* path)
+@@ -3819,6 +3934,17 @@ extern "C" uint32_t ppu_load_elf(const char* path)
          memcpy(vm_base + (uint32_t)p_vaddr, file + p_offset, (size_t)p_filesz);
          if (p_memsz > p_filesz)
              memset(vm_base + (uint32_t)p_vaddr + (uint32_t)p_filesz, 0, (size_t)(p_memsz - p_filesz));
@@ -41618,7 +41675,16 @@ index 341b7105..cc57f1e3 100644
          g_ppu_image_ranges.push_back({p_vaddr, p_vaddr + (p_memsz > p_filesz ? p_memsz : p_filesz)});
          loaded++;
      }
-@@ -4118,6 +4255,11 @@ static uint32_t ppu_cb_stack_sp(const ppu_context* active)
+@@ -4011,7 +4137,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
+     }
+     g_active_ctx = ctx;
+     fn(ctx);
+-    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(ctx); }
++    while (ctx->trampoline_fn) { void (*tf)(void*) = ctx->trampoline_fn; ctx->trampoline_fn = 0; tf(ctx); }
+ }
+ 
+ /* Install that trampoline without going through ppu_run().
+@@ -4118,6 +4244,11 @@ static uint32_t ppu_cb_stack_sp(const ppu_context* active)
      return (s_hi - 0x100) & ~0xFu;
  }
  
@@ -41630,7 +41696,7 @@ index 341b7105..cc57f1e3 100644
  extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
                                     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
                                     uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7)
-@@ -4144,7 +4286,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
+@@ -4144,7 +4275,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
@@ -41639,7 +41705,16 @@ index 341b7105..cc57f1e3 100644
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
-@@ -4198,7 +4340,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
+@@ -4167,7 +4298,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
+ #endif
+     g_active_ctx = &ctx;
+     fn(&ctx);
+-    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(&ctx); }
++    while (ctx.trampoline_fn) { void (*tf)(void*) = ctx.trampoline_fn; ctx.trampoline_fn = 0; tf(&ctx); }
+     g_active_ctx = saved_active;
+     return ctx.gpr[3];
+ }
+@@ -4198,7 +4329,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
  
      ppu_context ctx;
      memset(&ctx, 0, sizeof(ctx));
@@ -41648,6 +41723,33 @@ index 341b7105..cc57f1e3 100644
      ctx.gpr[2]  = toc;
      ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
      ctx.gpr[7]  = a4; ctx.gpr[8] = a5; ctx.gpr[9] = a6; ctx.gpr[10] = a7;
+@@ -4215,16 +4346,8 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
+     ctx.thread_id = saved_active ? saved_active->thread_id : 0x7FFF0000ull;
+ #endif
+     ppu_active_context_scope active_scope(&ctx);
+-    /* A callback owns only the continuations it enqueues. Preserve any caller
+-     * continuation, and discard an abandoned tail if this callback unwinds. */
+-    struct callback_trampoline_scope {
+-        void (*previous)(void*);
+-        callback_trampoline_scope() : previous(g_trampoline_fn) { g_trampoline_fn = nullptr; }
+-        ~callback_trampoline_scope() { g_trampoline_fn = previous; }
+-    } trampoline_scope;
+-
+     fn(&ctx);
+-    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(&ctx); }
++    while (ctx.trampoline_fn) { void (*tf)(void*) = ctx.trampoline_fn; ctx.trampoline_fn = 0; tf(&ctx); }
+     *result = ctx.gpr[3];
+     return 1;
+ }
+@@ -4413,7 +4536,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
+     g_active_ctx = &ctx;
+     ppu_resv_register(&ctx);   /* main/entry thread: join the reservation set too */
+     fn(&ctx);
+-    while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(&ctx); }
++    while (ctx.trampoline_fn) { void (*tf)(void*) = ctx.trampoline_fn; ctx.trampoline_fn = 0; tf(&ctx); }
+     return 0;
+ }
+ 
 diff --git a/runtime/ppu/ppu_memory.h b/runtime/ppu/ppu_memory.h
 index 1ed97f7c..fd64c173 100644
 --- a/runtime/ppu/ppu_memory.h
@@ -41796,6 +41898,30 @@ index 01ff75c8..b59d3135 100644
      /* sys_net offline model (NIDs from PSL1GHT libnet exports). Covers every
       * sys_net NID LBP imports so none fall to the unresolved-NID default. */
      ps3_hle_register_ctx(0x6005CDE1u, "_sys_net_errno_loc",     hle_net_errno_loc);
+diff --git a/runtime/ppu/tests/smoke/smoke_recomp.c b/runtime/ppu/tests/smoke/smoke_recomp.c
+index f19ca59f..603d7183 100644
+--- a/runtime/ppu/tests/smoke/smoke_recomp.c
++++ b/runtime/ppu/tests/smoke/smoke_recomp.c
+@@ -62,16 +62,15 @@
+  * its source preamble; the smoke title, having no generated source, declares
+  * them here. */
+ extern void ps3_hle_call(unsigned int nid, ppu_context* ctx);
+-extern PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
+ 
+ /* Drain pending cross-fragment trampolines after a call, exactly as the
+  * lifter's DRAIN_TRAMPOLINE does. The smoke title emits no tail calls, so this
+  * never has work to do -- it is here because a lifted call site always has it,
+  * and the runtime's drain contract is part of what is being exercised. */
+ #define DRAIN_TRAMPOLINE(ctx) do { \
+-    while (g_trampoline_fn) { \
+-        void (*_tf)(void*) = g_trampoline_fn; \
+-        g_trampoline_fn = 0; \
++    while ((ctx)->trampoline_fn) { \
++        void (*_tf)(void*) = (ctx)->trampoline_fn; \
++        (ctx)->trampoline_fn = 0; \
+         _tf((void*)(ctx)); \
+     } \
+ } while (0)
 diff --git a/runtime/ppu/tests/test_ppu_dispatch_depth.cpp b/runtime/ppu/tests/test_ppu_dispatch_depth.cpp
 index d2a746b3..3f928a32 100644
 --- a/runtime/ppu/tests/test_ppu_dispatch_depth.cpp
@@ -41968,6 +42094,18 @@ index 5b584db3..415f56d1 100644
 +    std::fprintf(stderr, "usage: %s baseline|churn|concurrent|capacity|overflow|commit\n", argv[0]);
      return 2;
  }
+diff --git a/runtime/prx/tests/test_prx_loader.cpp b/runtime/prx/tests/test_prx_loader.cpp
+index d683c247..424619a7 100644
+--- a/runtime/prx/tests/test_prx_loader.cpp
++++ b/runtime/prx/tests/test_prx_loader.cpp
+@@ -37,7 +37,6 @@ extern "C" const uint32_t    libsre_export_count;
+ 
+ /* ---- runtime symbols the lifted libsre object links against ------------- */
+ extern "C" uint8_t* vm_base = nullptr;
+-extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
+ 
+ static inline uint64_t guest(uint64_t a) { return (uint64_t)(uintptr_t)(vm_base + a); }
+ extern "C" uint8_t  vm_read8 (uint64_t a){ return *(uint8_t*) (vm_base + a); }
 diff --git a/runtime/spu/spu_async_reuse.h b/runtime/spu/spu_async_reuse.h
 new file mode 100644
 index 00000000..243e043e
@@ -65409,6 +65547,29 @@ index ac13929c..87ba6bb5 100644
          if any(name == 'cellSaveDataListAutoLoad' for _, name in regs):
              f.write('    ps3_hle_register_ctx(0x21425307u, "cellSaveDataListAutoLoad", ps3_savedata_list_auto_load);\n')
          f.write("}\n")
+diff --git a/tools/lift_selftest.py b/tools/lift_selftest.py
+index 6073cb3d..3c0ae96b 100644
+--- a/tools/lift_selftest.py
++++ b/tools/lift_selftest.py
+@@ -87,7 +87,6 @@ def gen_driver(cases_meta):
+         "  void vm_write32(uint64_t,uint32_t){} void vm_write64(uint64_t,uint64_t){}",
+         "  void ps3_indirect_call(ppu_context*){} void ps3_hle_call(unsigned,ppu_context*){}",
+         "  uint64_t ppu_timebase_now(){return 0;} void lv2_syscall(ppu_context*){}",
+-        "  PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;",
+         "}",
+         "",
+     ]
+@@ -136,8 +135,8 @@ def gen_driver(cases_meta):
+                 # The lifter fragments a function and chains the pieces through
+                 # g_trampoline_fn; the runtime drains them after each guest call, so
+                 # the driver must too, or only the first fragment runs.
+-                "      while(g_trampoline_fn){ auto _tf=g_trampoline_fn; "
+-                "g_trampoline_fn=nullptr; _tf(&ctx); }",
++                "      while(ctx.trampoline_fn){ auto _tf=ctx.trampoline_fn; "
++                "ctx.trampoline_fn=nullptr; _tf(&ctx); }",
+                 f"      auto l={read}; auto r={cmp}; total++;",
+                 f"      bool ok=({eq}); if(!ok)fails++;",
+                 f'      printf({fmt}, "{name}", "{argstr}", l, r, ok?"OK":"FAIL"); }}',
 diff --git a/tools/nid_database.py b/tools/nid_database.py
 index 84c8db0c..55c4967f 100644
 --- a/tools/nid_database.py
@@ -65422,10 +65583,18 @@ index 84c8db0c..55c4967f 100644
      # ---- cellSysmodule ----
      ("cellSysmodule", "cellSysmoduleLoadModule"),
 diff --git a/tools/ppu_lifter.py b/tools/ppu_lifter.py
-index 6a6d9d9a..7d45cae3 100644
+index 6a6d9d9a..ff918745 100644
 --- a/tools/ppu_lifter.py
 +++ b/tools/ppu_lifter.py
-@@ -144,22 +144,107 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
+@@ -107,6 +107,7 @@ typedef struct ppu_context {
+     uint64_t reserve_value; /* lwarx/stwcx. reservation value   */
+     int      reserve_valid; /* lwarx/stwcx. reservation flag    */
+     uint32_t vrsave;        /* VRSAVE (SPR 256): plain state      */
++    void    (*trampoline_fn)(void*); /* Cross-fragment trampoline target */
+ } ppu_context;
+ 
+ /* Memory access helpers (provided by runtime) */
+@@ -144,22 +145,107 @@ int      ppu_stdcx64(uint64_t addr, uint64_t expected, uint64_t val);
  #ifdef __cplusplus
  extern "C" {
  #endif
@@ -65542,7 +65711,7 @@ index 6a6d9d9a..7d45cae3 100644
  extern int      vm_inline_ok;
  extern int      vm_inline_st_ok;
  extern uint32_t ppu_vm_size;
-@@ -196,7 +281,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
+@@ -196,7 +282,7 @@ extern const unsigned char* g_spu_coh_bits;   /* SPU-reserved lines, NULL until
   * as the hardware sees put whoever writes it), so only the 32-bit store tests
   * that. */
  typedef struct ppu_mm { uint8_t* vb; int64_t ld_span, st_span; uint32_t poll, put; } ppu_mm;
@@ -65551,7 +65720,7 @@ index 6a6d9d9a..7d45cae3 100644
  {
      const uint32_t hi = (ppu_vm_size != 0 && ppu_vm_size < 0xE0000000u) ? ppu_vm_size : 0xE0000000u;
      const int64_t span = hi > 0x10000u ? (int64_t)(hi - 0x10000u) : 0;
-@@ -211,104 +296,140 @@ static inline ppu_mm ppu_mm_take(void)
+@@ -211,104 +297,140 @@ static inline ppu_mm ppu_mm_take(void)
  /* [ea, ea + n) inside [0x10000, 0x10000 + span). Below 0x10000 the 32-bit
   * subtraction wraps past any span. Signed, so span - n is computed once per
   * function and a span of 0 still turns everything away. */
@@ -65748,7 +65917,31 @@ index 6a6d9d9a..7d45cae3 100644
  #ifndef PPU_NO_INLINE_LOADS
  #define vm_read8(a)  vm_read8_inl(a)
  #define vm_read16(a) vm_read16_inl(a)
-@@ -2777,11 +2898,14 @@ class PPULifter:
+@@ -593,16 +715,17 @@ extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target);
+  * pointer table the recomp never fills). See --hle-stubs. */
+ extern "C" void ps3_hle_call(unsigned int nid, ppu_context* ctx);
+ 
+-/* Trampoline function pointer for cross-fragment branches (TLS).
+- * PPU_THREAD_LOCAL comes from ppu_recomp.h, included above. */
+-extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
++/* Trampoline function pointer for cross-fragment branches.
++ * Stored in ppu_context so lifted functions avoid TLS (_tlv_get_addr)
++ * overhead on every tail-call and trampoline drain. */
++#define g_trampoline_fn ((ctx)->trampoline_fn)
+ 
+ /* Drain pending trampolines after any call that might set g_trampoline_fn.
+  * Converts cross-fragment fallthrough chains into iterative loops. */
+ #define DRAIN_TRAMPOLINE(ctx) do { \\
+-    while (g_trampoline_fn) { \\
+-        void(*_tf)(void*) = g_trampoline_fn; \\
+-        g_trampoline_fn = 0; \\
++    while ((ctx)->trampoline_fn) { \\
++        void(*_tf)(void*) = (ctx)->trampoline_fn; \\
++        (ctx)->trampoline_fn = 0; \\
+         _tf((void*)(ctx)); \\
+     } \\
+ } while(0)
+@@ -2777,11 +2900,14 @@ class PPULifter:
              ra, rb = _reg_idx(ops[1]), _reg_idx(ops[2])
              if mn.startswith("stvl"):
                  loop = "for (uint32_t i = 0; i < 16u - sh; i++) m[sh + i] = s[i];"
@@ -65764,7 +65957,7 @@ index 6a6d9d9a..7d45cae3 100644
  
          if mn == "lwaux":
              rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
-@@ -2886,7 +3010,8 @@ class PPULifter:
+@@ -2886,7 +3012,8 @@ class PPULifter:
              ra = _reg_idx(ops[0])
              rb = _reg_idx(ops[1])
              return (f"{{ uint64_t ea = ({_xea(ra,rb)}) & ~0x7FULL; "
@@ -65774,7 +65967,7 @@ index 6a6d9d9a..7d45cae3 100644
  
          if mn in ("dcbt", "dcbtst", "dcbf", "dcbst", "dcba", "icbi"):
              return f"/* {mn}: cache hint, no-op */;"
-@@ -3055,15 +3180,7 @@ class PPULifter:
+@@ -3055,15 +3182,7 @@ class PPULifter:
              va = int(ops[1][1:])
              vb = int(ops[2][1:])
              vc = int(ops[3][1:])
@@ -65791,7 +65984,7 @@ index 6a6d9d9a..7d45cae3 100644
  
          # VMX splat (vspltw, vsplth, vspltb) — duplicate one element across vector
          if mn == "vspltw":
-@@ -4424,6 +4541,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
+@@ -4424,6 +4543,85 @@ def _const_base_targets(win, rC, read_u32, text_lo, text_hi, bctr_addr):
      return None
  
  
@@ -65877,7 +66070,7 @@ index 6a6d9d9a..7d45cae3 100644
  def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts=None):
      """Find `mtctr rX; bctr` switch dispatchers and read their jump tables.
  
-@@ -4752,6 +4948,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
+@@ -4752,6 +4950,13 @@ def discover_jump_tables(all_insns, read_u32, toc, text_lo, text_hi, func_starts
                  break                           # first definition of cand wins/loses
              if disp is not None:
                  _bases.append((r_base, disp, base_is_ld, disp2, disp2_is_ld))
@@ -66560,17 +66753,36 @@ index 00000000..04463d4f
 +        subprocess.run([str(binary)],env=dict(os.environ,GCM_VBLANK_COUNTED=mode),
 +                       check=True,timeout=20)
 diff --git a/tools/test_guest_call_completion.py b/tools/test_guest_call_completion.py
-index a942e12a..25a971cd 100644
+index a942e12a..a27e09ca 100644
 --- a/tools/test_guest_call_completion.py
 +++ b/tools/test_guest_call_completion.py
-@@ -23,6 +23,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t c,uint32_t t,uint64_t a,uint64
+@@ -23,12 +23,12 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t c,uint32_t t,uint64_t a,uint64
  #include <stdexcept>
  using ppu_fn=void(*)(ppu_context*);
  static ppu_context* g_active_ctx=nullptr;
+-static void(*g_trampoline_fn)(void*)=nullptr;
 +static uint32_t s_host_callback_stack_top=0;
- static void(*g_trampoline_fn)(void*)=nullptr;
  #define PPU_TLS_TP 0x74000130
  static uint32_t ppu_cb_stack_sp(ppu_context*) { return 0x50000; }
+ static unsigned calls=0;static bool throwing=false,trampoline=false;
+ static void tail(void*p){auto*c=(ppu_context*)p;c->gpr[3]=0xFEDCBA9876543210ULL;}
+-static void guest(ppu_context*c){++calls;assert(c==g_active_ctx);assert(c->gpr[2]==0x12345678);assert(c->thread_id==99);assert(c->gpr[13]==PPU_TLS_TP);for(unsigned i=0;i<8;++i)assert(c->gpr[3+i]==0x100000000ULL+i);if(throwing){g_trampoline_fn=tail;throw std::runtime_error("callback did not complete");}c->gpr[3]=0;if(trampoline)g_trampoline_fn=tail;}
++static void guest(ppu_context*c){++calls;assert(c==g_active_ctx);assert(c->gpr[2]==0x12345678);assert(c->thread_id==99);assert(c->gpr[13]==PPU_TLS_TP);for(unsigned i=0;i<8;++i)assert(c->gpr[3+i]==0x100000000ULL+i);if(throwing){c->trampoline_fn=tail;throw std::runtime_error("callback did not complete");}c->gpr[3]=0;if(trampoline)c->trampoline_fn=tail;}
+ static ppu_fn ppu_lookup(uint32_t c){return c==0x100?guest:nullptr;}
+ """
+     tests="""static int invoke(uint32_t code,uint64_t*out){return ppu_guest_call_ct_checked(code,0x12345678,0x100000000ULL,0x100000001ULL,0x100000002ULL,0x100000003ULL,0x100000004ULL,0x100000005ULL,0x100000006ULL,0x100000007ULL,out);}
+@@ -38,9 +38,9 @@ assert(invoke(0,&out)==0);assert(!calls);
+ assert(invoke(0x100,nullptr)==0);assert(!calls);
+ assert(invoke(0x100,&out)==1);assert(calls==1&&out==0&&g_active_ctx==&owner);
+ trampoline=true;assert(invoke(0x100,&out)==1);assert(out==0xFEDCBA9876543210ULL&&g_active_ctx==&owner);
+-g_trampoline_fn=tail;trampoline=false;assert(invoke(0x100,&out)==1&&out==0&&g_trampoline_fn==tail);g_trampoline_fn=nullptr;
++owner.trampoline_fn=tail;trampoline=false;assert(invoke(0x100,&out)==1&&out==0&&owner.trampoline_fn==tail);owner.trampoline_fn=nullptr;
+ throwing=true;out=0xA5;bool escaped=false;try{invoke(0x100,&out);}catch(const std::runtime_error&){escaped=true;}
+-assert(escaped&&out==0&&g_active_ctx==&owner);assert(!g_trampoline_fn);throwing=false;trampoline=false;assert(invoke(0x100,&out)==1&&out==0);puts("PASS never-dispatched vs completed zero,64-bit result/args,trampoline,exception context restore");}
++assert(escaped&&out==0&&g_active_ctx==&owner);assert(!owner.trampoline_fn);throwing=false;trampoline=false;assert(invoke(0x100,&out)==1&&out==0);puts("PASS never-dispatched vs completed zero,64-bit result/args,trampoline,exception context restore");}
+ """
+     with tempfile.TemporaryDirectory(prefix='guest-call-completion-') as tmp:
+         tmp=Path(tmp);cpp=tmp/'fixture.cpp';cpp.write_text(pre+scope+'\n'+checked+'\n'+legacy+'\n'+('' if checked else baseline)+tests)
 diff --git a/tools/test_loaded_image_memory.py b/tools/test_loaded_image_memory.py
 index 982eec30..cbc542da 100644
 --- a/tools/test_loaded_image_memory.py

@@ -6,7 +6,6 @@
 
 extern "C" void ps3_indirect_call(ppu_context*);
 extern "C" void ps3_indirect_call_to(ppu_context*, uint32_t);
-extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 extern "C" int* ps3_ppu_dispatch_depth_slot();
 extern "C" int* ps3_ppu_vcall_sp_slot();
 extern "C" void ppu_register_function(uint64_t, void (*)(ppu_context*));
@@ -37,15 +36,16 @@ template<unsigned Delta>
 void trampoline(void* arg)
 {
     check_slots(1);
-    assert(g_trampoline_fn == nullptr);
-    static_cast<ppu_context*>(arg)->gpr[3] += Delta;
+    auto* ctx = static_cast<ppu_context*>(arg);
+    assert(ctx->trampoline_fn == nullptr);
+    ctx->gpr[3] += Delta;
 }
 
 void queue_trampoline(ppu_context* ctx)
 {
     check_slots(1);
     static std::barrier both_queued(2);
-    g_trampoline_fn = ctx->thread_id == 1 ? trampoline<10> : trampoline<20>;
+    ctx->trampoline_fn = ctx->thread_id == 1 ? trampoline<10> : trampoline<20>;
     both_queued.arrive_and_wait();
 }
 
@@ -90,12 +90,28 @@ int test_ppu_icall(bool diagnostics)
         for (unsigned call = 1; call <= 2; ++call) {
             ps3_indirect_call(&thread_ctx);
             assert(thread_ctx.gpr[3] == expected * call);
-            assert(g_trampoline_fn == nullptr);
+            assert(thread_ctx.trampoline_fn == nullptr);
             check_slots(0);
         }
     };
     std::thread worker(run, 2, 20);
     run(1, 10);
     worker.join();
+
+    /* Sequential host-thread handoff of the same ppu_context must resolve
+     * dispatch TLS on the current host thread, not retain Thread A's TLS. */
+    ppu_register_function(target, leaf);
+    ppu_context handoff_ctx{};
+    handoff_ctx.ctr = target;
+    auto run_handoff = [&](uint64_t expected_r3) {
+        check_slots(0);
+        ps3_indirect_call(&handoff_ctx);
+        assert(handoff_ctx.gpr[3] == expected_r3);
+        check_slots(0);
+    };
+    std::thread thread_a(run_handoff, 1);
+    thread_a.join();
+    std::thread thread_b(run_handoff, 2);
+    thread_b.join();
     return 0;
 }

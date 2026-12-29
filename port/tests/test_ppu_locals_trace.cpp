@@ -57,9 +57,6 @@ void ms_raw_store(uint64_t a, const void* src) {
     for(unsigned i=0;i<16;++i) memory[(uint32_t)a+i]=((const uint8_t*)src)[i];
 }
 uint64_t ms_timebase() { uint64_t t=random64(); event('T',t,0); return t; }
-extern "C" {
-PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*) = nullptr;
-}
 static void clobber(ppu_context* c) {
     // Deliberately violate the ABI: opaque hooks and restore routines must
     // not have their nonvolatile results overwritten by cached old values.
@@ -76,7 +73,7 @@ static void tail(void* ptr) {
 }
 void ms_call(ppu_context* c, unsigned tag) {
     ++calls; event('C',tag,0); record(c,sizeof *c); clobber(c);
-    if ((rng & 3)==0) g_trampoline_fn=tail;
+    if ((rng & 3)==0) c->trampoline_fn=tail;
 }
 extern "C" void ps3_indirect_call(ppu_context* c) { ms_call(c,0xdead0001); }
 extern "C" void ps3_hle_call(unsigned n, ppu_context* c) { ms_call(c,n); }
@@ -93,7 +90,7 @@ struct Result {
 };
 static Result run(void(*fn)(ppu_context*), unsigned trial) {
     seed=trial; rng=mix(seed+1); mode=trial%7; steps=0;
-    memory.clear(); trace.clear(); g_trampoline_fn=nullptr;
+    memory.clear(); trace.clear();
     ppu_context c{}; clobber(&c);
     c.gpr[1]=0x800000; c.gpr[2]=0x100000;
     // Keep the memory-copy test bounded, including every alignment.
@@ -101,7 +98,7 @@ static Result run(void(*fn)(ppu_context*), unsigned trial) {
     c.gpr[5]=(trial%257)+1; c.gpr[6]=trial;
     bool complete=false;
     try { fn(&c); complete=true; ++returns; } catch(const Stop&) {}
-    return {trace,memory,c,g_trampoline_fn,complete};
+    return {trace,memory,c,c.trampoline_fn,complete};
 }
 int main() {
     unsigned trials=0;

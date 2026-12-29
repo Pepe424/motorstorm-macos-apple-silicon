@@ -576,6 +576,33 @@ if(MOTORSTORM_JOB_MERGE)
     endforeach()
 endif()
 
+option(MOTORSTORM_SPU_BI_FUSION "Fuse constant-target bi edges in the macOS e1540 job (#51)" OFF)
+if(MOTORSTORM_SPU_BI_FUSION)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        message(FATAL_ERROR "MOTORSTORM_SPU_BI_FUSION is restricted to macOS builds")
+    endif()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(BI_FUSION_INPUT "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c")
+    if(NOT BI_FUSION_INPUT IN_LIST SPU_SOURCES OR NOT "${SPU_DIR}/jobmods_register.c" IN_LIST SPU_SOURCES)
+        message(FATAL_ERROR "MOTORSTORM_SPU_BI_FUSION requires PORT_ENABLE_SPU=ON with the lifted e1540 and jobmods_register.c in SPU_DIR")
+    endif()
+    set(BI_FUSION_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jobmod_aeb1309d94e0_e1540_bi.c")
+    add_custom_command(OUTPUT "${BI_FUSION_OUTPUT}"
+        BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/jobmod_aeb1309d94e0_e1540_bi.json"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+            --input "${BI_FUSION_INPUT}" --registry "${SPU_DIR}/jobmods_register.c"
+            --generate "${BI_FUSION_OUTPUT}"
+        DEPENDS "${BI_FUSION_INPUT}" "${SPU_DIR}/jobmods_register.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_job_merge.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_lift_compat.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/spu_bi_fusion.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/spu_job_merge.h"
+        VERBATIM)
+    list(REMOVE_ITEM SPU_SOURCES "${BI_FUSION_INPUT}")
+    list(APPEND SPU_SOURCES "${BI_FUSION_OUTPUT}")
+endif()
+
 option(MOTORSTORM_NATIVE_GEOMETRY "Native ARM box/plane predicates for iOS" OFF)
 if(MOTORSTORM_NATIVE_GEOMETRY)
     if(NOT APPLE)
@@ -620,6 +647,33 @@ if(APPLE AND MOTORSTORM_NATIVE_GEOMETRY)
         VERBATIM)
     list(REMOVE_ITEM SPU_SOURCES "${GEOMETRY_OUTPUT}")
     list(APPEND SPU_SOURCES "${WWS_CHAIN_OUTPUT}" "${CMAKE_CURRENT_SOURCE_DIR}/wws_native_chain.c")
+endif()
+
+option(MOTORSTORM_SPU_4BE0_NATIVE "Native ARM64 NEON fast path for e1540 4CC4/4BE0 on macOS" ON)
+if(MOTORSTORM_SPU_4BE0_NATIVE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IOS AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    set(E1540_MODULE "jobmod_aeb1309d94e0_e1540")
+    set(E1540_ORIGINAL "${SPU_DIR}/${E1540_MODULE}/spu_recomp.c")
+    set(E1540_INPUT "${E1540_ORIGINAL}")
+    if(MOTORSTORM_SPU_BI_FUSION AND BI_FUSION_OUTPUT IN_LIST SPU_SOURCES)
+        set(E1540_INPUT "${BI_FUSION_OUTPUT}")
+        set(E1540_BI_ARGS --bi-original "${E1540_ORIGINAL}" --bi-registry "${SPU_DIR}/jobmods_register.c")
+        set(E1540_BI_DEPS "${E1540_ORIGINAL}" "${SPU_DIR}/jobmods_register.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py")
+    endif()
+    if(E1540_INPUT IN_LIST SPU_SOURCES)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        set(E1540_SPECIALIZED "${CMAKE_CURRENT_BINARY_DIR}/spu_e1540_4be0.c")
+        add_custom_command(OUTPUT "${E1540_SPECIALIZED}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1540_4be0.py"
+                --input "${E1540_INPUT}" --output "${E1540_SPECIALIZED}" ${E1540_BI_ARGS}
+            DEPENDS "${E1540_INPUT}" ${E1540_BI_DEPS} "${CMAKE_CURRENT_SOURCE_DIR}/spu_e1540_4be0.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1540_4be0.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_lift_compat.py"
+            VERBATIM)
+        list(REMOVE_ITEM SPU_SOURCES "${E1540_INPUT}")
+        list(APPEND SPU_SOURCES "${E1540_SPECIALIZED}")
+    endif()
 endif()
 
 add_library(${PROJECT_NAME} STATIC
@@ -717,6 +771,11 @@ if(MOTORSTORM_JOB_MERGE)
     endforeach()
 endif()
 
+if(MOTORSTORM_SPU_BI_FUSION)
+    set_property(SOURCE "${BI_FUSION_OUTPUT}" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/jobmod_aeb1309d94e0_e1540")
+endif()
+
 if(MOTORSTORM_NATIVE_GEOMETRY)
     set_property(SOURCE "${GEOMETRY_OUTPUT}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${GEOMETRY_MODULE}")
@@ -727,6 +786,13 @@ endif()
 if(WWS_CHAIN_OUTPUT)
     set_property(SOURCE "${WWS_CHAIN_OUTPUT}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${GEOMETRY_MODULE}")
+endif()
+
+if(E1540_SPECIALIZED)
+    set_property(SOURCE "${E1540_SPECIALIZED}" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${E1540_MODULE}")
+    set_property(SOURCE "${E1540_SPECIALIZED}" APPEND PROPERTY
+        COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Only the measured audio image and its checked DSP overlays use these exact
@@ -1091,6 +1157,14 @@ if(COUNTING_WAIT_SOURCE)
     endforeach()
 endif()
 
+# macOS: store the SPU trampoline pointer in spu_context to avoid _tlv_get_addr.
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if(SPU_SOURCES)
+        set_property(SOURCE ${SPU_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_SPU_CTX_TRAMPOLINE=1")
+    endif()
+    target_compile_definitions(ps3recomp_runtime PRIVATE MOTORSTORM_SPU_CTX_TRAMPOLINE=1)
+endif()
+
 # macOS: Selective ThinLTO over ps3recomp_runtime + hot SPU + top 25 hot PPU units
 # and -mno-outline on lifted units so hot inline helpers never get outlined.
 if(MOTORSTORM_MACOS_HOT_THINLTO)
@@ -1105,9 +1179,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
     set_property(SOURCE "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp" APPEND PROPERTY COMPILE_OPTIONS "-mno-outline")
     if(SPU_SOURCES)
         set_property(SOURCE ${SPU_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "-mno-outline")
-        set_property(SOURCE ${SPU_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS "MOTORSTORM_SPU_CTX_TRAMPOLINE=1")
     endif()
-    target_compile_definitions(ps3recomp_runtime PRIVATE MOTORSTORM_SPU_CTX_TRAMPOLINE=1)
     foreach(hot_src IN ITEMS
         "${CMAKE_CURRENT_SOURCE_DIR}/spu_thread_rtz.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/wws_native_chain.c"
@@ -1124,6 +1196,8 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
         "${SPU_DIR}/wws_policy/spu_recomp.c"
         "${SPU_DIR}/jobmod_cf284ea1fded_e1CD90/spu_recomp.c"
         "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c"
+        "${BI_FUSION_OUTPUT}"
+        "${E1540_SPECIALIZED}"
         "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
         if(hot_src AND (hot_src IN_LIST SPU_SOURCES OR EXISTS "${hot_src}"))
             set_property(SOURCE "${hot_src}" APPEND PROPERTY COMPILE_OPTIONS "-flto=thin")
