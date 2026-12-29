@@ -37,11 +37,13 @@ EOF
 }
 eval "$launch_env"
 # Internal render resolution: unset lets the persisted View -> Render Resolution
-# menu setting apply (default Full HD 1920x1080 = 1.5x; HD = 1; 4K = 3).
+# menu setting apply (default Full HD 1920x1080 = 1.5x; HD = 1; QHD = 2; 4K = 3).
 # Setting PS3RECOMP_METAL_RES_SCALE explicitly overrides the saved preset.
 if [ -n "${PS3RECOMP_METAL_RES_SCALE:-}" ]; then
     export PS3RECOMP_METAL_RES_SCALE
 fi
+# PS3_TEX_MIP_BIAS overrides the saved Texture LOD Bias and legacy PS3_LOD_BIAS.
+# Use auto or a decimal in [-1, 0]. Try -0.25 for sharper mipmapped scene textures.
 # Anisotropic filtering: unset lets the persisted View -> Anisotropic Filtering
 # menu setting apply (default 8x). Explicit PS3_ANISO=... still overrides.
 if [ -n "${PS3_ANISO:-}" ]; then
