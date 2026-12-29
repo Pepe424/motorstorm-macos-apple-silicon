@@ -5,14 +5,18 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
 ## Handoff (state on 2026-12-29)
 
-- **Installed game (`build/game/MotorStormRecomp`, 165,286,528 B):** Ad-hoc-signed clean Stage 3 Clang PGO binary built from `main` `497b0f8` (`vendor/ps3recomp` `978c0cf5`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-29-stage3-clean-cpu4k.profdata` (`22,627,664 B`), `0` `-Wprofile-instr-out-of-date`). SHA-256 `0a1d9055523631c9c28da0e45784c75b8fa21bd0aacda2843e8ed52fe4dacef1` (`codesign --verify --deep --strict` exit `0`).
-  - **Backup of previous `fcc7813` PGO (`a361c42e...`):** `~/Developer/motorstorm-work/backups/2026-12-29-fcc7813-MotorStormRecomp` (SHA-256 `a361c42ed703f6caa86cc4bc3b37911d066b021b279d668e2db14951f0af3724`). Earlier backups: `2026-12-28-e85352f-MotorStormRecomp`, `2026-12-25-1af0355-MotorStormRecomp`, `2026-12-23-4121f7e-MotorStormRecomp`, `2026-12-19-ce283e0-MotorStormRecomp`.
-- **Stage 3 CPU stack merged & installed (PR `#492`, `main` `497b0f8`, runtime `978c0cf5`):**
-  - Ships `ppu-ctx-trampoline-60` (`#60`), `spu-bi-fusion-51` (`#51`, `49/64` BI sites), and `e1540-4be0-neon-51` (`#51`, inlined `ms_e1540_4cc4_native`); `havok-sync-wake-52` (`#52`) dropped from Stage 3 and preserved on `perf/havok-sync-wake-52` (`47a994b`).
+- **Installed game (`build/game/MotorStormRecomp`, 165,166,512 B):** Ad-hoc-signed Stage 3b Clang PGO binary built from `main` `10202a3` (`vendor/ps3recomp` `46809405`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-29-stage3b-main-10202a3-cpu4k.profdata` (`22,625,696 B`, `53,035` records), `0` `-Wprofile-instr-out-of-date`, `0` `_tlv_get_addr`). SHA-256 `21654fcb5cef8a249ab8d37f3ac46d39fc852c83ba3c879a1b8bdce521104ea7` (`codesign --verify --deep --strict` exit `0`). Smoke verified: `720p cpu` **`110.79 FPS`** (`min_1s 103.13`, `p95_ms 12.25`), `4k` **`96.94 FPS`** (`min_1s 83.00`, `p95_ms 17.79`), `multi_race.py` `2/2` PASS (`0` error hits).
+  - **Previous backups:** `~/Developer/motorstorm-work/backups/2026-12-29-497b0f8-MotorStormRecomp` (`497b0f8` Stage 3, SHA-256 `0a1d9055523631c9c28da0e45784c75b8fa21bd0aacda2843e8ed52fe4dacef1`), `2026-12-29-fcc7813-MotorStormRecomp` (`a361c42e...`), `2026-12-28-e85352f-MotorStormRecomp`, `2026-12-25-1af0355-MotorStormRecomp`, `2026-12-23-4121f7e-MotorStormRecomp`, `2026-12-19-ce283e0-MotorStormRecomp`.
+- **Stage 3b additions installed (`10202a3`, on top of PR `#492` + PR `#487`):**
+  - **PR `#496` (`#369`, `94657e7`):** Guarded PPU vertex-constant FIFO packing default ON on macOS (`MOTORSTORM_FIFO_PACK=0` disables); `bench-fifo-pack-369` `720p cpu` `+2.21 FPS` (`+2.11%`, `106.99` vs `104.78`), `p95_ms -0.36 ms` (`3/3` wins).
+  - **PR `#502` (`#52`, `10202a3`, runtime `46809405`):** Zero-`dmb` lock-free 4-slot `os_sync_wait_on_address` wake table (`SPU_HOST_WAIT_ULOCK=0` disables) + bounded lock-free `GETLLAR` recheck (`SPU_GETLLAR_FAST=0` disables); `bench-havok-sync-ulock-52` won `5/5` pairs (`720p cpu` `+2.06 FPS` `106.33 -> 108.39`, `min_1s` median `+4.98 FPS` `97.94 -> 102.92`; `4k` `2/2` `99.23–100.22 FPS`).
+  - **Dropped (`#51` `e1CD90` `job_merge --allow-calls`):** `90df04ac` parked unmerged (`-3.53 FPS` `-3.28%` on `720p cpu`, `1/3` wins).
+- **Stage 3 CPU stack (PR `#492`, `main` `497b0f8`, runtime `978c0cf5`):**
+  - Ships `ppu-ctx-trampoline-60` (`#60`), `spu-bi-fusion-51` (`#51`, `49/64` BI sites), and `e1540-4be0-neon-51` (`#51`, inlined `ms_e1540_4cc4_native`); old `havok-sync-wake-52` (`47a994b`) replaced cleanly by PR `#502`.
   - **`bench-stage3-ship` vs `a361c42e` (`fcc7813`):** `720p cpu` (3 pairs) `106.07` vs `104.13 FPS` (`+1.94 FPS` / `+1.86%` mean; median `107.82` vs `104.67`, `+3.15 FPS` / `+3.01%`, `2/3` pair wins); combined 6 pairs (`bench-stage3-clean-abba` + `bench-stage3-ship`) `107.16` vs `104.63 FPS` (`+2.53 FPS` / `+2.42%`, `5/6` won). `4k` `Auto` particles Pair 1 `98.72` vs `97.94 FPS` (`+0.78 FPS`); Pair 2 (`89.17` vs `95.94 FPS`) hit a 3-sec in-race `cbs=248/270/235` event at secs `155–157` mid-window (matched baseline `87.61 FPS` at `cbs=258/282/235`). `multi_race.py` `2/2` PASS (`rc=0`, `0` `newer-alias` / `rejected colour feedback` hits).
-- **`#110` (`B26` B8 alias fix, PR `#487`, `main` `744bcec`, runtime `0ffb223f`):** Included in `497b0f8`; `seed_serial` tracks `eng_surface_get` reads so stale dead B8 surfaces no longer lock new `MAIN` rut maps at `serial=0` (live multi-race verification ready for play-test).
-- **2026-12-25 state (now superseded in `build/game` by `497b0f8` above):**
-  - Earlier `c0f5c08` (`ef8fb719`) commits below are all included in `497b0f8`. FPS pairs here are A/B within one session; do not compare them across entries.
+- **`#110` (`B26` B8 alias fix, PR `#487`, `main` `744bcec`, runtime `0ffb223f`):** Included in `10202a3`; `seed_serial` tracks `eng_surface_get` reads so stale dead B8 surfaces no longer lock new `MAIN` rut maps at `serial=0` (live multi-race verification ready for play-test).
+- **2026-12-25 state (now superseded in `build/game` by `10202a3` above):**
+  - Earlier `c0f5c08` (`ef8fb719`) commits below are all included in `10202a3`. FPS pairs here are A/B within one session; do not compare them across entries.
   - `#226` (`#138`/`#199`/`#210`): `bench.sh`/`run_race.py` fail on driver failure, early exit or a short sample window; guest frame times also when minimized; the running-game guard sees `MotorStormRecomp-<variant>`; `multi_race.py --help` prints usage and exits instead of starting a run.
   - `#227` (`#144`, `#222`–`#225`): fail-closed launcher; native WWS overlays register only when `MOTORSTORM_NATIVE_JOBS` is exactly `1`; `build_macos_1080p60.sh` honours `PS3RECOMP_DIR` (`EXTRA_CMAKE_ARGS` still wins); more tests wired into `tools/test_runtime.sh`.
   - `#243` (`#209`, `#228`, part of `#215`): `PixelFormatView` only on MSAA depth twins with stencil writes, and no longer on the promoted 1x particle zeta (a 2x pass on it falls back to 1x; that never fired in the bench). `bench.sh 4k` tested both changes together, old = `RSX_METAL_DEPTH_PFV=1 RSX_METAL_PARTICLE_DEPTH_PFV=1`, new = defaults: +4.88/−0.50/+2.28 FPS in 3 undisturbed pairs, mean +2.22, inside the noise.
@@ -98,7 +102,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `main` (protected default branch) on `origin` = github.com/Pepe424/motorstorm-macos-apple-silicon (public, standalone); changes land via `<type>/<topic>` branches and PRs |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, local branch `main`, on top of upstream ps3recomp `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binaries | `build/game/MotorStormRecomp` (165,286,528 B) is the ad-hoc-signed clean Stage 3 Clang PGO build (2026-12-29, `main` `497b0f8`, runtime `978c0cf5`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-29-stage3-clean-cpu4k.profdata` (22,627,664 B)). SHA-256 `0a1d9055523631c9c28da0e45784c75b8fa21bd0aacda2843e8ed52fe4dacef1`. Previous `fcc7813` PGO (`a361c42e...`) backed up at `~/Developer/motorstorm-work/backups/2026-12-29-fcc7813-MotorStormRecomp` (SHA-256 `a361c42ed703f6caa86cc4bc3b37911d066b021b279d668e2db14951f0af3724`). |
+| Current binaries | `build/game/MotorStormRecomp` (165,166,512 B) is the ad-hoc-signed Stage 3b Clang PGO build (2026-12-29, `main` `10202a3`, runtime `46809405`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-29-stage3b-main-10202a3-cpu4k.profdata` (22,625,696 B)). SHA-256 `21654fcb5cef8a249ab8d37f3ac46d39fc852c83ba3c879a1b8bdce521104ea7`. Previous `497b0f8` Stage 3 backed up at `~/Developer/motorstorm-work/backups/2026-12-29-497b0f8-MotorStormRecomp` (SHA-256 `0a1d9055523631c9c28da0e45784c75b8fa21bd0aacda2843e8ed52fe4dacef1`). |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -133,7 +137,7 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 ./tools/play-1080p60.command
 ```
 
-`build/game/MotorStormRecomp` (165,286,528 B) is the ad-hoc-signed clean Stage 3 Clang PGO build (2026-12-29, `main` `497b0f8`, runtime `978c0cf5`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-29-stage3-clean-cpu4k.profdata` (22,627,664 B)). SHA-256 `0a1d9055523631c9c28da0e45784c75b8fa21bd0aacda2843e8ed52fe4dacef1`. Previous `fcc7813` PGO (`a361c42e...`) backed up at `~/Developer/motorstorm-work/backups/2026-12-29-fcc7813-MotorStormRecomp`.
+`build/game/MotorStormRecomp` (165,166,512 B) is the ad-hoc-signed Stage 3b Clang PGO build (2026-12-29, `main` `10202a3`, runtime `46809405`, PGO profile `~/Developer/motorstorm-work/profiles/2026-12-29-stage3b-main-10202a3-cpu4k.profdata` (22,625,696 B)). SHA-256 `21654fcb5cef8a249ab8d37f3ac46d39fc852c83ba3c879a1b8bdce521104ea7`. Previous `497b0f8` Stage 3 backed up at `~/Developer/motorstorm-work/backups/2026-12-29-497b0f8-MotorStormRecomp`.
 
 ## Benchmarks (tools/perf)
 
@@ -272,7 +276,7 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
 
 View menu items are saved in the `com.motorstorm.ps3recomp` defaults suite;
 the env var overrides the saved value. "Off" switches exist for A/B tests.
-Rows tagged `#105`, `#181`, `#209`, `#215` or `#219` (along with `#110` PR `#487` and Stage 3 PR `#492`) are all included in the installed `497b0f8` game.
+Rows tagged `#105`, `#181`, `#209`, `#215` or `#219` (along with `#110` PR `#487`, Stage 3 PR `#492`, `#369` PR `#496`, and `#52` PR `#502`) are all included in the installed `10202a3` game.
 
 | Menu / env | What | Default |
 |---|---|---|
