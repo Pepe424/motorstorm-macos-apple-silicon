@@ -20,22 +20,24 @@ mkdir "$out/dump" "$out/bad"
 "$out/check" make "$out/dump"
 all="--dump-dir $out/dump --verify-roundtrip"
 
+run 0 "--mips authored     level 0 is upscaled, level n+1 is authored level n unchanged (default)" --help
 run 0 "converted 6, current 0, skipped 2, failed 0" $all --out-dir "$out/sharp"
-"$out/check" check "$out/sharp" sharp
-run 0 "converted 0, current 6, skipped 2, failed 0" $all --out-dir "$out/sharp"
+"$out/check" check "$out/sharp" authored
+run 0 "converted 0, current 6, skipped 2, failed 0" $all --out-dir "$out/sharp" --mips authored
 for pack in "$out"/sharp/*.rsxbc7; do break; done
 printf x >>"$pack"                                                  # a damaged entry is converted again
-run 0 "converted 1, current 5, skipped 2, failed 0" $all --out-dir "$out/sharp"
+run 0 "converted 1, current 5, skipped 2, failed 0" $all --out-dir "$out/sharp" --mips authored
+"$out/check" check "$out/sharp" authored
 key=$(basename "$pack" .rsxbc7)
 run 0 "converted 0, current 5, skipped 3, failed 0" $all --out-dir "$out/sharp" --exclude "$key"
 [ ! -e "$pack" ] || fail "an excluded texture kept its pack entry"
-run 0 "converted 6, current 0, skipped 2, failed 0" $all --out-dir "$out/sharp" --mips authored    # new recipe
-"$out/check" check "$out/sharp" authored
+run 0 "converted 6, current 0, skipped 2, failed 0" $all --out-dir "$out/sharp" --mips upscale    # new recipe
+"$out/check" check "$out/sharp" sharp
 echo "PASS: cache, damaged entry, exclusion and recipe change"
 
 for kind in image array; do
     python3 port/tests/make_upscale_mlmodel.py "$out/$kind.mlmodel" 2 64 $kind
-    run 0 "converted 6, current 0, skipped 2, failed 0" $all --out-dir "$out/$kind" --model "$out/$kind.mlmodel" --halo 8
+    run 0 "converted 6, current 0, skipped 2, failed 0" $all --out-dir "$out/$kind" --model "$out/$kind.mlmodel" --halo 8 --mips upscale
     grep "compute:" "$out/log"
     "$out/check" check "$out/$kind" nearest
 done

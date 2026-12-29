@@ -12,8 +12,8 @@ usage: TextureUpscale --dump-dir DIR --out-dir DIR [options]
                       (image, or [1,3,H,W] float array in 0...1)
   --tile-size N       model tile, source texels (default 256; a model that does not take it decides)
   --halo N            tile overlap, source texels (default 16, at most a quarter tile)
-  --mips upscale      every level is the 2x upscale of the same authored level (default)
-  --mips authored     level 0 is upscaled, level n+1 is authored level n unchanged
+  --mips authored     level 0 is upscaled, level n+1 is authored level n unchanged (default)
+  --mips upscale      every level is the 2x upscale of the same authored level
   --exclude KEY       leave this texture native; repeatable
   --recipe-id ID      cache identity (default: derived from the settings and the model)
   --force             convert again even when the pack entry is current
@@ -445,7 +445,7 @@ struct TextureUpscale {
         }
         guard let dumpPath = option["--dump-dir"], let outPath = option["--out-dir"] else { throw Failure("--dump-dir and --out-dir are required\n\(usage)") }
         guard option["--mode"] ?? "sharp" == "sharp", option["--mode"] == nil || option["--model"] == nil else { throw Failure("use --mode sharp or --model PATH") }
-        let mips = option["--mips"] ?? "upscale"
+        let mips = option["--mips"] ?? "authored"
         guard ["upscale", "authored"].contains(mips) else { throw Failure("--mips is upscale or authored") }
         guard let tile = Int(option["--tile-size"] ?? "256"), (16...2048).contains(tile), let halo = Int(option["--halo"] ?? "16") else { throw Failure("bad --tile-size or --halo") }
 

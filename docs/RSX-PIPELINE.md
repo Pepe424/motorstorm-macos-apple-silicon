@@ -311,11 +311,11 @@ env PS3_HD_TEX_DIR=$HOME/Developer/motorstorm-work/tex/pack tools/play-1080p60.c
   with the project.
 - Mutable textures (from `manifest.jsonl`), normal maps, `--exclude KEY` and
   entries over the loader's 32 MiB limit stay native.
-- Mip levels: by default each level is the 2x upscale of the same authored
-  level. A 2x texture is sampled one level lower at the same distance, so a
-  minified surface then shows the next smaller authored level: median 0.60x of
-  native sharpness at level 1 (259 Grizzly textures). `--mips authored` upscales
-  level 0 and keeps the authored levels below it unchanged: 1.00x, same size.
+- The default `--mips authored` upscales level 0 and places authored level n
+  unchanged at pack level n+1. A 2x texture is sampled one level lower at the
+  same distance. The default retains 1.00x native median sharpness at pack
+  level 1 across 259 Grizzly textures. `--mips upscale` upscales each authored
+  level independently and reached 0.60x at the same pack size.
 - BC7 comes from the SDK's `libate`. It weights colour by alpha and destroys RGB
   under alpha 0 (RMSE up to 80 of 255), so `bc7_alpha.c` competes for every
   block that is not opaque.
