@@ -30,6 +30,7 @@ run test_tooling_hygiene python3 ./test_tooling_hygiene.py
 run test_run_race_env python3 ./test_run_race_env.py
 run test_run_race_hud python3 ./test_run_race_hud.py
 run test_native_copy python3 ./test_native_copy.py
+run test_fifo_pack python3 ./test_fifo_pack.py
 run test_ppu_locals python3 ./test_ppu_locals.py
 run test_ppu_vperm python3 ./test_ppu_vperm.py
 run test_sysutil_username python3 ./test_sysutil_username.py
