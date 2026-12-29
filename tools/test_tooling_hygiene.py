@@ -438,10 +438,12 @@ def main():
 
         (tools / 'third_party').symlink_to(ROOT / 'tools/third_party', target_is_directory=True)
         stub = root / 'launch-stub'
-        stub.write_text('#!/bin/sh\nprintf "<%s>\\n" "$MOTORSTORM_NATIVE_JOBS"\n')
+        stub.write_text('#!/bin/sh\nprintf "<%s>\\n%s\\n" '
+                        '"$MOTORSTORM_NATIVE_JOBS" "$PS3RECOMP_MSL_CACHE"\n')
         stub.chmod(0o755)
-        env = dict(os.environ, MOTORSTORM_BIN=str(stub),
+        env = dict(os.environ, HOME=str(root), MOTORSTORM_BIN=str(stub),
                    MOTORSTORM_LOG=str(root / 'launch.log'))
+        env.pop('PS3RECOMP_MSL_CACHE', None)
 
         def run(*args, **overrides):
             return subprocess.run(args, cwd=root, env=dict(env, **overrides),
@@ -633,11 +635,23 @@ int main(int argc, char **argv)
             override_env = {} if value is None else {'MOTORSTORM_NATIVE_JOBS': value}
             result = run('./registry', str(int(value == '1')), **override_env)
             assert result.returncode == 0, (value, result)
-        manifest.write_text('{"MOTORSTORM_NATIVE_JOBS":"1"}')
+        manifest.write_text('{"MOTORSTORM_NATIVE_JOBS":"1", '
+                            '"PS3RECOMP_MSL_CACHE":"${ROOT}/logs/msl-translation-cache"}')
+        shared_cache = root / 'Library/Caches/MotorStormRecomp/msl-translation-cache'
         for value in ('', '0', '1'):
             result = run('sh', 'tools/play-1080p60.command', MOTORSTORM_NATIVE_JOBS=value)
-            assert result.returncode == 0 and (root / 'launch.log').read_text() == f'<{value}>\n', result
+            assert result.returncode == 0, result
+            assert (root / 'launch.log').read_text() == f'<{value}>\n{shared_cache}\n'
         print('PASS #144 WWS registration requires exactly 1 and runs once')
+        assert shared_cache.is_dir() and (root / 'logs').is_dir()
+        assert not (root / 'logs/msl-translation-cache').exists()
+        override_cache = root / 'custom shader cache'
+        for value in (str(override_cache), ''):
+            result = run('sh', 'tools/play-1080p60.command', PS3RECOMP_MSL_CACHE=value)
+            assert result.returncode == 0, result
+            assert (root / 'launch.log').read_text() == f'<1>\n{value}\n'
+        assert override_cache.is_dir()
+        print('PASS #96 launcher shares the shader cache by default and preserves overrides')
 
 
 if __name__ == '__main__':

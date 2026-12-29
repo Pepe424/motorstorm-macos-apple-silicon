@@ -252,8 +252,13 @@ capture: longest vertical colour run 6 -> 4 px.
 
 ### 3.9 Shader pre-warm: `.mslcache` vs `.msl` (B18)
 
-Translated shaders are cached by exact HLSL-to-MSL key under
-`PS3RECOMP_MSL_CACHE` (`logs/msl-translation-cache` in `port/macos-launch.json`)
+On macOS, `tools/play-1080p60.command` defaults to a cache shared across worktrees at
+`$HOME/Library/Caches/MotorStormRecomp/msl-translation-cache`. Set
+`PS3RECOMP_MSL_CACHE` to use a different directory or set it to an empty string
+to disable the disk cache. Other launchers using `port/macos-launch.json`
+default to the worktree's `logs/msl-translation-cache`.
+
+Translated shaders are cached by exact HLSL-to-MSL key under `PS3RECOMP_MSL_CACHE`
 as `<fnv1a64>-<translator id>.msl` files written by `rsx_shader_msl.cpp` (16-word header:
 magic `RMSL`, format, glslang and spirv-cross versions, translator build id, key
 and MSL lengths; then key and MSL). At boot, `prebuild_guest_libraries()` reads
@@ -270,7 +275,10 @@ between those two calls can still be deleted, because Darwin has no unlink by
 descriptor. The boot line `pre-compiling N cached guest shader libraries (...)` counts
 those apart from damaged, unknown-name or other-switch files. A render-thread
 compile that misses the pre-warm logs `<program>: compiled on demand in N ms`
-with the MSL size and its origin (fresh translation, disk or memory cache). The translator id is a hash of
+with the MSL size and its origin (fresh translation, disk or memory cache).
+On macOS, pipeline builds over 8 ms log shader lookup time (including translation,
+compilation and any wait for prewarm) and PSO creation time (including the native
+2x MSAA variant when enabled). The translator id is a hash of
 `rsx_shader_msl.{cpp,h}`, so editing either retires the whole cache once; code
 that only manages the cache files belongs in `rsx_metal_backend.m` (#444).
 Debug dumps (`RSX_ENGINE_SHADER_DUMP=<dir>`) use the same
