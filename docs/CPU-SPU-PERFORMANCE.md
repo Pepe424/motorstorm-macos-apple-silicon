@@ -76,6 +76,13 @@ PPU stores must invalidate SPU reservations (`GETLLAR`/`PUTLLC`) on the same
 - `SPU_LOCKLINE_HOST=1` uses `os_unfair_lock` for atomic-line locks so tight
   `GETLLAR` spin loops (Havok SPU ticket locks) donate priority instead of
   starving lock holders or QoS-33 Havok PPU workers.
+- `SPU_GETLLAR_FAST=0` turns off the lock-free re-issued `GETLLAR` (default on,
+  macOS): while the reservation is live, up to 64 repeats in a row are served
+  from its snapshot. Not benchmarked yet (#52).
+- `SPU_HOST_WAIT_ULOCK=0` returns parked PPU word waits (`cellSyncMutexLock`,
+  the Havok counting semaphore) to the condition variable. The default on macOS
+  14.4+ is `os_sync_wait_on_address`, woken by SPU `PUTLLC` as well as PPU
+  commits. Not benchmarked yet (#52).
 
 History: an upstream merge had dropped the MotorStorm SPU/SPURS work (native
 SPURS mutex/cond, lock-free `spurs_policy`, striped locklines), and
