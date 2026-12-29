@@ -288,6 +288,40 @@ never matched the translator's `.msl` files, so every boot logged
 `pre-compiling 0`. Rule for any backend: count pre-warmed pipelines at boot and
 log the number, so a silent zero is caught.
 
+### 3.10 HD texture packs: dump -> upscale -> load (#469)
+
+Everything stays on the Mac. Dumps and packs are game-derived data: keep them
+outside the repository and never commit or share them.
+
+```
+mkdir -p ~/Developer/motorstorm-work/tex/dump
+env PS3_DUMP_TEXTURES_DIR=$HOME/Developer/motorstorm-work/tex/dump tools/play-1080p60.command
+sh tools/texture_pack/build.sh
+build/texture_pack/TextureUpscale --verify-roundtrip \
+    --dump-dir ~/Developer/motorstorm-work/tex/dump --out-dir ~/Developer/motorstorm-work/tex/pack
+env PS3_HD_TEX_DIR=$HOME/Developer/motorstorm-work/tex/pack tools/play-1080p60.command
+```
+
+- A dump grows with every track you drive; run the tool again and it converts
+  only new textures. `recipes.txt` in the pack records what made each file, so
+  changed settings or a damaged file convert again (`--force` converts all).
+- The default filter is Lanczos plus a mild unsharp on the GPU. `--model PATH`
+  uses a local 2x RGB Core ML model instead, in overlapping tiles
+  (`--tile-size`, `--halo`); alpha always uses the GPU filter. No model ships
+  with the project.
+- Mutable textures (from `manifest.jsonl`), normal maps, `--exclude KEY` and
+  entries over the loader's 32 MiB limit stay native.
+- Mip levels: by default each level is the 2x upscale of the same authored
+  level. A 2x texture is sampled one level lower at the same distance, so a
+  minified surface then shows the next smaller authored level: median 0.60x of
+  native sharpness at level 1 (259 Grizzly textures). `--mips authored` upscales
+  level 0 and keeps the authored levels below it unchanged: 1.00x, same size.
+- BC7 comes from the SDK's `libate`. It weights colour by alpha and destroys RGB
+  under alpha 0 (RMSE up to 80 of 255), so `bc7_alpha.c` competes for every
+  block that is not opaque.
+- `PS3_HD_TEX_BUDGET_MB` (default 256) caps the GPU memory of loaded packs.
+- Test: `sh tools/test_texture_upscale.sh`.
+
 ## 4. Diagnostics
 
 - `PS3RECOMP_METAL_LABELS=1` names encoders

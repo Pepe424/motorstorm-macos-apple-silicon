@@ -243,7 +243,7 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
    depth sync state. Transfers 5.7 -> 1 per frame, fragment 10.7 ms/frame,
    `bench.sh 4k` 63.9 FPS.
 12. 2026-12-10 TODO 2.6: 10-bit output and texture LOD bias options (LOD
-   bias is macOS 26 only: `MTLSamplerDescriptor.lodBias`).
+   bias then used `MTLSamplerDescriptor.lodBias` only; #469 added the shader path).
 13. 2026-12-10 TODO 3.1-3.3: MetalFX Spatial upscaler with the HUD drawn at
    output resolution (split after the game's composite draw). 4K output from
    1440p: ~72-76 FPS vs 63.9 native.
@@ -291,8 +291,8 @@ Rows tagged `#105`, `#181`, `#209`, `#215` or `#219` (along with `#110` PR `#487
 | `PS3_AUDIO_CHANNELS=2\|6\|8` (no menu) | LPCM channels offered to the game | 2 |
 | `PS3_AUDIO_LIMIT=0` (no menu) | disables the final-mix peak limiter | on |
 | 10-bit Output (restart), `PS3_10BIT` | BGR10A2 drawable | off |
-| Texture LOD Bias, `PS3_TEX_MIP_BIAS` / `PS3_LOD_BIAS` | `PS3_TEX_MIP_BIAS` accepts `auto` or a finite decimal clamped to −1 through 0. It takes precedence over `PS3_LOD_BIAS` and the saved option. Uses a sampler descriptor for eligible taps on Apple10+ with macOS 26+, and a fragment shader on Apple7. | Auto |
-| `PS3_DUMP_TEXTURES_DIR`, `PS3_HD_TEX_DIR`, `PS3_HD_TEX_BUDGET_MB` (no menu) | Existing directories for texture dumps (`<key>.rsxdump`, `manifest.jsonl`) and 2x BC7 replacements (`<key>.rsxbc7`) of static scene textures; GPU memory cap for replacements, 1 to 4096. File formats: `libs/video/rsx_hd_textures.h` (#469) | off, off, 256 |
+| Texture LOD Bias, `PS3_TEX_MIP_BIAS` / `PS3_LOD_BIAS` | `PS3_TEX_MIP_BIAS` accepts `auto` or a finite decimal clamped to −1 through 0. It takes precedence over `PS3_LOD_BIAS` and the saved option. Uses a sampler descriptor for eligible taps on Apple10+ with macOS 26+, and a fragment shader on older GPUs and for units that mix implicit and explicit taps. | Auto |
+| `PS3_DUMP_TEXTURES_DIR`, `PS3_HD_TEX_DIR`, `PS3_HD_TEX_BUDGET_MB` (no menu) | Existing directories for texture dumps (`<key>.rsxdump`, `manifest.jsonl`) and 2x BC7 replacements (`<key>.rsxbc7`) of static scene textures; GPU memory cap for replacements, 1 to 4096. File formats: `libs/video/rsx_hd_textures.h`; make packs with `tools/texture_pack/` ([`docs/RSX-PIPELINE.md`](docs/RSX-PIPELINE.md#310-hd-texture-packs-dump---upscale---load-469)) (#469) | off, off, 256 |
 | `RSX_METAL_MSAA_KEEP=0` | MSAA copies not kept synced (2.1) | on |
 | `RSX_METAL_MSAA_DIRECT=0` | resolves read packed, not MSAA (2.9) | on |
 | `RSX_METAL_DEPTH_DUMMY=0` | no memoryless depth (2.2) | on |
