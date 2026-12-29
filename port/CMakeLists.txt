@@ -157,8 +157,8 @@ if(MOTORSTORM_PPU_LOCALS)
             endif()
         endforeach()
         set(PPU_LOCALS_MODE --all --unit)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-            set(MOTORSTORM_PPU_LOCALS_MODE conservative CACHE STRING
+        if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IOS)
+            set(MOTORSTORM_PPU_LOCALS_MODE live CACHE STRING
                 "PPU locals writeback mode: conservative, live, or verify")
             set_property(CACHE MOTORSTORM_PPU_LOCALS_MODE PROPERTY STRINGS conservative live verify)
             if(NOT MOTORSTORM_PPU_LOCALS_MODE MATCHES "^(conservative|live|verify)$")
