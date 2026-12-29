@@ -1,8 +1,12 @@
 #pragma once
 
+#include <TargetConditionals.h>
+#if !TARGET_OS_IPHONE
+
 #include "vm.h"
 #include "vm_watch.h"
 #include <cstdlib>
+#include <cstring>
 
 static inline bool ms_fifo_disjoint(uint32_t a, uint32_t size_a, uint32_t b, uint32_t size_b)
 {
@@ -13,7 +17,7 @@ static inline bool ms_fifo_pack(ppu_context* ctx, const ppu_mm& _mm)
 {
     static const bool enabled = [] {
         const char* value = std::getenv("MOTORSTORM_FIFO_PACK");
-        return value && value[0] == '1' && value[1] == '\0';
+        return !value || std::strcmp(value, "0") != 0;
     }();
     if (!enabled) return false;
 
@@ -84,3 +88,5 @@ static inline bool ms_fifo_pack(ppu_context* ctx, const ppu_mm& _mm)
     ctx->gpr[7] += packet;
     return true;
 }
+
+#endif

@@ -68,16 +68,16 @@ def run(lift, work, benchmark):
                         *includes, str(root / 'port/tests/test_fifo_pack.cpp'), *objects,
                         '-o', str(binary)], check=True)
         print(name, flush=True)
-        env = dict(os.environ, MOTORSTORM_FIFO_PACK='1')
-        subprocess.run([str(binary)], check=True, env=env)
-        if not benchmark:
-            for setting in (None, '0', '10'):
-                if setting is None:
-                    env.pop('MOTORSTORM_FIFO_PACK')
-                else:
-                    env['MOTORSTORM_FIFO_PACK'] = setting
-                print(f'MOTORSTORM_FIFO_PACK={setting if setting is not None else "unset"}', flush=True)
-                subprocess.run([str(binary), '--disabled'], check=True, env=env)
+        settings = ('1',) if benchmark else (None, '1', '10', '0')
+        env = os.environ.copy()
+        for setting in settings:
+            if setting is None:
+                env.pop('MOTORSTORM_FIFO_PACK', None)
+            else:
+                env['MOTORSTORM_FIFO_PACK'] = setting
+            print(f'MOTORSTORM_FIFO_PACK={setting if setting is not None else "unset"}', flush=True)
+            args = ['--disabled'] if setting == '0' else []
+            subprocess.run([str(binary), *args], check=True, env=env)
 
 
 def main():

@@ -114,8 +114,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND EXISTS "${RECOMP_DIR}/ppu_recomp_035.
     list(APPEND ppu_hook_units 035)
 endif()
 
-option(MOTORSTORM_FIFO_PACK "Guarded bulk vertex-constant FIFO packets on macOS" OFF)
-if(MOTORSTORM_FIFO_PACK AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+option(MOTORSTORM_FIFO_PACK "Guarded bulk vertex-constant FIFO packets on macOS" ON)
+if(MOTORSTORM_FIFO_PACK AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IOS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(fifo_pack_original "${RECOMP_DIR}/ppu_recomp_091.cpp")
     set(PPU_HOOK_OUT_091 "${CMAKE_CURRENT_BINARY_DIR}/fifo_pack/ppu_recomp_091.cpp")
