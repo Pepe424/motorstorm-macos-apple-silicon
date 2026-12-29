@@ -38227,7 +38227,7 @@ index a5c58e09..8ebb4bea 100644
 +          "evicting a lower-mip producer retires its cached map");
      engine_down();
 +}
-
+ 
 -    /* A backend without the rectangle hooks keeps the whole-target clear. */
 +static void test_snapshot_sources_stay_resident(void)
 +{

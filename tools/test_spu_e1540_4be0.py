@@ -79,6 +79,24 @@ def main():
         ]
         if args.sanitize:
             flags[1:1] = ['-g', '-fsanitize=address,undefined']
+
+        probe = work / 'test_4be0_enabled'
+        subprocess.run(
+            [*flags, '-x', 'c', '-', '-o', str(probe)],
+            input='#include "spu_helpers.h"\n#include "spu_e1540_4be0.h"\n'
+                  'int main(int argc, char **argv) {\n'
+                  '    return argc != 2 || ms_e1540_4be0_enabled() != atoi(argv[1]);\n'
+                  '}\n',
+            text=True, check=True,
+        )
+        toggle = 'MOTORSTORM_SPU_4BE0_NATIVE'
+        guards = ('SPU_PCHIST', 'SPU_HOST_DEPTH_MAX')
+        env = {key: value for key, value in os.environ.items() if key not in (toggle, *guards)}
+        for overrides, expected in (({}, '1'), ({toggle: '0'}, '0'),
+                                    ({guards[0]: '1'}, '0'), ({guards[1]: '1'}, '0')):
+            subprocess.run([str(probe), expected], env={**env, **overrides}, check=True)
+        print('PASS 4 runtime toggle cases (unset, explicit 0, PCHIST, host depth)', flush=True)
+
         subprocess.run([*flags, '-DMOTORSTORM_SPU_CTX_TRAMPOLINE=1',
                         '-I' + str(src_path.parent), '-c', str(composed_path),
                         '-o', str(work / 'composed.o')], check=True)

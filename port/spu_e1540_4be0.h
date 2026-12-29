@@ -29,7 +29,7 @@ static inline int ms_e1540_4be0_enabled(void)
     int value = atomic_load_explicit(&cached, memory_order_relaxed);
     if (__builtin_expect(value < 0, 0)) {
         const char* s = getenv("MOTORSTORM_SPU_4BE0_NATIVE");
-        value = (s && strcmp(s, "1") == 0) ? 1 : 0;
+        value = (s && strcmp(s, "0") == 0) ? 0 : 1;
         if (getenv("SPU_PCHIST") || getenv("SPU_HOST_DEPTH_MAX")) value = 0;
         atomic_store_explicit(&cached, value, memory_order_relaxed);
     }
