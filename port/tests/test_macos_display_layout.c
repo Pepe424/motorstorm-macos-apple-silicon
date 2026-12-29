@@ -336,12 +336,33 @@ static void test_settings_resolver(void)
     s = base_settings(); s.upscaler = RSX_UPSCALER_SPATIAL; s.res_scale = 3.0f;
     assert(rsx_metal_settings_resolve(&s, &all, NULL) == 0 && s.lod_bias == 0.0f);
 
-    // LOD bias needs macOS 26 (MTLSamplerDescriptor.lodBias): manual and auto go to 0.
+    // Without descriptor support, the shader can still use manual or auto bias.
     RsxMetalCaps no_bias = all; no_bias.lod_bias = 0;
     s = base_settings(); s.lod_bias_auto = 0; s.lod_bias = -0.5f;
-    assert(rsx_metal_settings_resolve(&s, &no_bias, NULL) == RSX_ADJ_LOD_BIAS && s.lod_bias == 0.0f);
-    s = base_settings(); s.upscaler = RSX_UPSCALER_SPATIAL;
-    assert(rsx_metal_settings_resolve(&s, &no_bias, NULL) == 0 && s.lod_bias == 0.0f);
+    assert(rsx_metal_settings_resolve(&s, &no_bias, NULL) == 0 && s.lod_bias == -0.5f);
+    s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL;
+    assert(rsx_metal_settings_resolve(&s, &no_bias, NULL) == RSX_ADJ_LOD_BIAS);
+    assert(fabsf(s.lod_bias - log2f(2.0f / 3.0f)) < 1e-5f);
+
+    RsxTexMipBias bias = rsx_metal_resolve_tex_mip_bias("-0.251", "+0.5", "-1", NULL);
+    assert(bias.from_env && !bias.automatic && bias.bias == -0.251f);
+    bias = rsx_metal_resolve_tex_mip_bias("auto", "+0.5", "-1", NULL);
+    assert(bias.from_env && bias.automatic && bias.bias == 0.0f);
+    bias = rsx_metal_resolve_tex_mip_bias("-1e2", NULL, NULL, NULL);
+    assert(bias.bias == -1.0f);
+    bias = rsx_metal_resolve_tex_mip_bias("+0.5", "-0.5", NULL, NULL);
+    assert(bias.from_env && !bias.automatic && bias.bias == 0.0f);
+    bias = rsx_metal_resolve_tex_mip_bias("nan", "+0.5", "-1", NULL);
+    assert(bias.from_env && !bias.automatic && bias.bias == 0.5f);
+    bias = rsx_metal_resolve_tex_mip_bias("inf", "-0.5garbage", "-0.25", NULL);
+    assert(!bias.from_env && !bias.automatic && bias.bias == -0.25f);
+    bias = rsx_metal_resolve_tex_mip_bias("0x1p0", "1e999", "garbage", NULL);
+    assert(!bias.from_env && bias.automatic && bias.bias == 0.0f);
+
+    assert(rsx_metal_qhd_hud_copy_bytes(64, 64, 0) == 192 * 192 * 4);
+    assert(rsx_metal_qhd_hud_copy_bytes(512, 512, 0) == 1536 * 1536 * 4);
+    assert(rsx_metal_qhd_hud_copy_bytes(512, 256, 1) > 1536 * 768 * 4);
+    assert(rsx_metal_qhd_hud_copy_bytes(2048, 2048, 0) == 0);
 
     // Resolving twice changes nothing more (idempotent).
     s = base_settings(); s.upscaler = RSX_UPSCALER_TEMPORAL; s.native_msaa = 1; s.frame_interp = 1;
