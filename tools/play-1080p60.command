@@ -19,9 +19,16 @@ export SPURS_TARGETED_WAKE="${SPURS_TARGETED_WAKE:-1}"
 export SDL_NO_SIGNAL_HANDLERS="${SDL_NO_SIGNAL_HANDLERS:-1}"
 launch_env=$(python3 - <<'EOF'
 import json, os, shlex
-for k, v in json.load(open('port/macos-launch.json')).items():
+defaults = json.load(open('port/macos-launch.json'))
+defaults["PS3RECOMP_MSL_CACHE"] = os.path.expanduser(
+    "~/Library/Caches/MotorStormRecomp/msl-translation-cache"
+)
+for k, v in defaults.items():
     default = v.replace("${ROOT}", os.getcwd())
-    value = os.environ.get(k, default) if k == "MOTORSTORM_NATIVE_JOBS" else os.environ.get(k) or default
+    if k in ("MOTORSTORM_NATIVE_JOBS", "PS3RECOMP_MSL_CACHE"):
+        value = os.environ.get(k, default)
+    else:
+        value = os.environ.get(k) or default
     print(f"export {k}={shlex.quote(value)}")
 EOF
 ) || {
@@ -75,7 +82,10 @@ for kv in RSX_VERTEX_TOPOLOGY_CACHE=1 RSX_METAL_DIRECT_VERTEX_SNAPSHOT=1 SPU_LOC
           RSX_GPU_VERTEX_GATHER=1 CELL_SYNC_MUTEX_SPIN=20000 MOTORSTORM_COUNTING_SPIN=20000; do
     eval "[ -n \"\${${kv%%=*}:-}\" ] || export $kv"
 done
-mkdir -p logs logs/msl-translation-cache
+mkdir -p logs
+if [ -n "$PS3RECOMP_MSL_CACHE" ]; then
+    mkdir -p -- "$PS3RECOMP_MSL_CACHE"
+fi
 # Each run keeps its own dated log; logs/play.log links to the newest.
 play_log="${MOTORSTORM_LOG:-}"
 if [ -z "$play_log" ]; then
