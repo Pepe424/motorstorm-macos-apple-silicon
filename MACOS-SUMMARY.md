@@ -292,6 +292,7 @@ Rows tagged `#105`, `#181`, `#209`, `#215` or `#219` (along with `#110` PR `#487
 | `PS3_AUDIO_LIMIT=0` (no menu) | disables the final-mix peak limiter | on |
 | 10-bit Output (restart), `PS3_10BIT` | BGR10A2 drawable | off |
 | Texture LOD Bias, `PS3_TEX_MIP_BIAS` / `PS3_LOD_BIAS` | `PS3_TEX_MIP_BIAS` accepts `auto` or a finite decimal clamped to −1 through 0. It takes precedence over `PS3_LOD_BIAS` and the saved option. Uses a sampler descriptor for eligible taps on Apple10+ with macOS 26+, and a fragment shader on Apple7. | Auto |
+| `PS3_DUMP_TEXTURES_DIR`, `PS3_HD_TEX_DIR`, `PS3_HD_TEX_BUDGET_MB` (no menu) | Existing directories for texture dumps (`<key>.rsxdump`, `manifest.jsonl`) and 2x BC7 replacements (`<key>.rsxbc7`) of static scene textures; GPU memory cap for replacements, 1 to 4096. File formats: `libs/video/rsx_hd_textures.h` (#469) | off, off, 256 |
 | `RSX_METAL_MSAA_KEEP=0` | MSAA copies not kept synced (2.1) | on |
 | `RSX_METAL_MSAA_DIRECT=0` | resolves read packed, not MSAA (2.9) | on |
 | `RSX_METAL_DEPTH_DUMMY=0` | no memoryless depth (2.2) | on |
