@@ -12,6 +12,8 @@ int vm_inline_ok = 1;
 uint32_t ppu_vm_size = sizeof memory, ppu_hle_inject_base = 0;
 unsigned char ps3_gpu_dirty_pages[1u << 20];
 void ps3_gpu_sync_dispatch(uint32_t, uint32_t) { abort(); }
+void spu_ch_wake(void*) {}                   // spu_coherency.c is linked for real
+void spu_host_line_committed(uint32_t);
 }
 bool ms_counting_wait_test_enabled = true;
 static std::atomic<unsigned> backoffs, parks;
@@ -31,8 +33,10 @@ extern "C" void vm_write32(uint64_t address, uint32_t value)
 extern "C" int ppu_stwcx32(uint64_t address, uint32_t expected, uint32_t value)
 {
     expected = __builtin_bswap32(expected);
-    return __atomic_compare_exchange_n((uint32_t*)(memory + address), &expected,
+    int ok = __atomic_compare_exchange_n((uint32_t*)(memory + address), &expected,
         __builtin_bswap32(value), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    if (ok) spu_host_line_committed((uint32_t)address);   // as the runtime's does on a marked line
+    return ok;
 }
 void ms_counting_wait_test_before_park(void*)
 {

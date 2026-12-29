@@ -20,11 +20,18 @@ with tempfile.TemporaryDirectory(prefix='motorstorm-counting-wait-') as folder:
         end = generated.index('\n}', start) + 2
         pieces += [body.replace('func_' + pc, 'reference_' + pc), generated[start:end]]
     (work / 'counting_wait.inc').write_text('\n'.join(pieces))
-    subprocess.run(['clang++', '-O3', '-std=c++20', '-UNDEBUG', '-fno-strict-aliasing',
-        '-fwrapv', '-DPPU_NO_INLINE_LOADS', '-DMOTORSTORM_COUNTING_WAIT_TEST',
-        '-mmacosx-version-min=14.4',
-        '-I' + str(work), '-I' + str(root / 'port'), '-I' + str(root / 'port/recompiled'),
-        '-I' + str(root / 'vendor/ps3recomp/runtime/ppu'),
-        '-I' + str(root / 'vendor/ps3recomp/include'), str(root / 'port/tests/test_counting_wait.cpp'),
-        '-o', str(work / 'test')], check=True)
-    subprocess.run([str(work / 'test')], check=True, timeout=30)
+    sdk = root / 'vendor/ps3recomp'
+    for sanitize in ([], ['-fsanitize=thread']):
+        common = ['-UNDEBUG', '-fno-strict-aliasing', '-fwrapv', '-mmacosx-version-min=14.4',
+                  '-I' + str(sdk / 'include'), *sanitize]
+        subprocess.run(['clang', '-O2', '-std=gnu17', *common, '-c',
+            str(sdk / 'runtime/spu/spu_coherency.c'), '-o', str(work / 'coherency.o')], check=True)
+        subprocess.run(['clang++', '-O3', '-std=c++20', *common,
+            '-DPPU_NO_INLINE_LOADS', '-DMOTORSTORM_COUNTING_WAIT_TEST',
+            '-I' + str(work), '-I' + str(root / 'port'), '-I' + str(root / 'port/recompiled'),
+            '-I' + str(sdk / 'runtime/ppu'), str(root / 'port/tests/test_counting_wait.cpp'),
+            str(work / 'coherency.o'), '-o', str(work / 'test')], check=True)
+        for ulock in ('0', '1'):
+            print('SPU_HOST_WAIT_ULOCK=' + ulock, *sanitize, flush=True)
+            subprocess.run([str(work / 'test')], check=True, timeout=60,
+                           env=dict(os.environ, SPU_HOST_WAIT_ULOCK=ulock))
