@@ -324,6 +324,9 @@ if(PPU_LOCALS_WHOLE_PROGRAM)
     if(MOTORSTORM_NATIVE_COPY)
         list(APPEND ppu_program_args --native-copy)
     endif()
+    if(DEFINED PPU_HOOK_OUT_091)
+        list(APPEND ppu_program_args --keep-fifo-pack)
+    endif()
     if(MOTORSTORM_MENU_PROBE)
         list(APPEND ppu_program_args --menu-probe)
     endif()
@@ -339,7 +342,7 @@ if(PPU_LOCALS_WHOLE_PROGRAM)
             "${ppu_locals_tool_dir}/specialize_ppu_locals.py"
             "${ppu_locals_tool_dir}/third_party/ps3recomp/ppu_nv_dirty.py"
             "${ppu_locals_tool_dir}/patch_native_copy.py"
-            "${frame_step_scale_tool}" "${boost_window_tool}" "${menu_probe_tool}"
+            "${frame_step_scale_tool}" "${boost_window_tool}" "${grid_hold_tool}" "${menu_probe_tool}"
             "${CMAKE_CURRENT_SOURCE_DIR}/ppu_native_copy.h" "${CMAKE_CURRENT_SOURCE_DIR}/ppu_locals.h"
         VERBATIM)
 else()

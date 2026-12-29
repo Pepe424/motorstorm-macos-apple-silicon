@@ -404,30 +404,35 @@ def test_vector_classifier():
 def test_program_lift(work, common):
     from specialize_counting_wait import generate as counting_wait
     from patch_detail_distance import patch as detail_distance
+    from patch_fifo_pack import patch as fifo_pack
     from patch_fov import patch as fov
 
     recomp = p.ROOT / 'port/recompiled'
     inputs = {f'{i:03d}': recomp / f'ppu_recomp_{i:03d}.cpp' for i in range(96)}
     original_copy = inputs['091'].read_text()
     table = (recomp / 'ppu_recomp_table.cpp').read_text()
-    for unit, hook in [('035', fov), ('060', detail_distance), ('083', counting_wait)]:
+    for unit, hook in [('035', fov), ('060', detail_distance), ('083', counting_wait), ('091', fifo_pack)]:
         source = inputs[unit].read_text()
         inputs[unit] = work / inputs[unit].name
         inputs[unit].write_text(hook(source))
     out = work / 'all'
     overlays = p.program_overlays(recomp, True, False)
-    result = p.generate_program(inputs, table, out, overlays=overlays)
+    result = p.generate_program(inputs, table, out, overlays=overlays, keep_fifo_pack=True)
     verify_out = work / 'all_verify'
-    verified = p.generate_program(inputs, table, verify_out, verify=True, overlays=overlays)
+    verified = p.generate_program(inputs, table, verify_out, verify=True, overlays=overlays, keep_fifo_pack=True)
     assert verified == {**result, 'mode': 'verify'}
     for mode, directory in [('live', out), ('verify', verify_out)]:
-        for unit in ('002', '075', '079', '092'):
+        for unit in ('002', '075', '079', '091', '092'):
             subprocess.run([*common, '-fsyntax-only', str(directory / f'ppu_recomp_{unit}.cpp')], check=True)
             print(f'PASS whole-program {mode} unit {unit} syntax', flush=True)
     assert result['units'] == len(list(out.glob('ppu_recomp_*.cpp'))) == 95, result
     assert result['converted'] >= p.MIN_CONVERTED * (result['converted'] + result['kept']), result
     copy = (out / inputs['091'].name).read_text()
     assert 'if (!ms_native_copy_00D18624(ctx)) ms_lifted_00D18624(ctx);' in p.body(copy, p.NATIVE_COPY)
+    fifo_source = inputs['091'].read_text()
+    for address in p.FIFO_PACK:
+        assert p.body(copy, address) == p.body(fifo_source, address)
+    assert 'func_0007F734_keep(ctx,' in (out / inputs['002'].name).read_text()
     # Exercise the same conservative copy body with the downstream wrapper off.
     copy_input = work / 'ppu_recomp_091.cpp'
     address = p.NATIVE_COPY
@@ -498,7 +503,8 @@ def main():
         if args.thinlto:
             common += ['-flto=thin']
         for include in (work, p.ROOT/'port/recompiled', p.ROOT/'port',
-                        p.ROOT/'vendor/ps3recomp/runtime/ppu', p.ROOT/'vendor/ps3recomp/include'):
+                        p.ROOT/'vendor/ps3recomp/runtime/ppu', p.ROOT/'vendor/ps3recomp/runtime/memory',
+                        p.ROOT/'vendor/ps3recomp/include'):
             common += ['-I' + str(include)]
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         for name, sources in [('trace', sorted(work.glob('trace_*.cpp'))), ('copy', [])]:

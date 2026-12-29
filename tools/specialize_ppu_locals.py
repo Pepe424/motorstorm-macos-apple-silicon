@@ -62,6 +62,7 @@ TABLE_ROW = re.compile(r'\{ 0x([0-9A-F]{8})ULL, func_\1, "func_\1" \},')
 TAIL_SLOT = re.compile(r'\bg_trampoline_fn\b')
 PROVED_TAIL = re.compile(r'\bg_trampoline_fn = \(void\(\*\)\(void\*\)\)func_[0-9A-F]{8};')
 NATIVE_COPY = '00D18624'
+FIFO_PACK = {'00D2F680', '00D2F838'}
 NV_RELOAD_DENY = {int(NATIVE_COPY, 16)}
 WRITEBACK_MASKS = {
     'GPR': sum(bit for key, bit in nv.CBIT.items() if key[0] == 'g'),
@@ -169,7 +170,7 @@ def generate_all(source, keep_fifo_pack=False):
     report = {'converted': 0, 'kept': 0, 'reasons': {}}
     def replace(m):
         address, original = m[1], m[2]
-        if keep_fifo_pack and address in {'00D2F680', '00D2F838'}:
+        if keep_fifo_pack and address in FIFO_PACK:
             report['kept'] += 1
             return m[0]
         original = lower_stack(original)
@@ -246,7 +247,7 @@ def solve_nvout(summaries):
     return outputs
 
 
-def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
+def generate_program(inputs, table, output_dir, *, verify=False, overlays=None, keep_fifo_pack=False):
     """Stage final bodies, solve once, then resolve writeback sites."""
     overlays = overlays or {}
     entries = registry(table)
@@ -284,6 +285,10 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
                 if unit == '083':
                     mark_opaque(address, original)
                     return match[0]
+                if keep_fifo_pack and unit == '091' and match[1] in FIFO_PACK:
+                    mark_opaque(address, original)
+                    report['kept'] += 1
+                    return match[0]
                 original = lower_stack(original)
                 try:
                     if address in pinned:
@@ -311,11 +316,18 @@ def generate_program(inputs, table, output_dir, *, verify=False, overlays=None):
                 raise ValueError(f"Unit {unit}: only {report['converted']} of {total} converted: {report['reasons']}")
             if patch:
                 prepared = patch(prepared)
-                for address in pinned:
-                    final, unresolved = opaque_summary(body(prepared, f'{address:08X}'))
+                patched = set()
+                for match in FUNCTION.finditer(prepared):
+                    address = int(match[1], 16)
+                    if address not in pinned:
+                        continue
+                    patched.add(address)
+                    final, unresolved = opaque_summary(match[2])
                     previous = summaries[address]
                     previous['in'] = (nv.ALLC, tuple(sorted(set(previous['in'][1]) | set(final['in'][1]))))
                     unknown_tail |= unresolved
+                if patched != pinned:
+                    raise ValueError(f'Unaccounted patched overlay addresses in unit {unit}')
             (stage / f'ppu_recomp_{unit}.cpp').write_text('#include "ppu_locals.h"\n' + prepared)
             reports[unit] = report
 
@@ -417,6 +429,7 @@ def program_overlays(recomp_dir, native_copy, menu_probe):
     from functools import partial
     import patch_boost_window as boost
     import patch_frame_step_scale as scale
+    import patch_grid_hold as grid
     import patch_menu_probe as menu
     import patch_native_copy as copy
 
@@ -437,6 +450,7 @@ def program_overlays(recomp_dir, native_copy, menu_probe):
             pinned |= menu.UNSCALED_SITES.get(unit, {}).keys()
             patches.append(menu.patch)
         overlays[unit] = ({int(a, 16) for a in pinned}, partial(timing, unit=unit, patches=patches))
+    overlays['002'] = ({int(a, 16) for a in grid.DIGESTS}, grid.patch)
     native_patch = None
     if native_copy:
         original = (recomp_dir / 'ppu_recomp_091.cpp').read_text()
@@ -471,7 +485,8 @@ def main():
         units.update(overrides)
         table = (args.recomp_dir / 'ppu_recomp_table.cpp').read_text()
         result = generate_program(units, table, args.output_dir, verify=args.mode == 'verify',
-                                  overlays=program_overlays(args.recomp_dir, args.native_copy, args.menu_probe))
+                                  overlays=program_overlays(args.recomp_dir, args.native_copy, args.menu_probe),
+                                  keep_fifo_pack=args.keep_fifo_pack)
         total = result['converted'] + result['kept']
         print(f"PPU locals {args.mode}: {result['units']} units, {result['converted']}/{total} "
               f"converted ({result['converted'] / total:.2%})")

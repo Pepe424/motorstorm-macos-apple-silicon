@@ -131,6 +131,7 @@ static uint64_t ms_verify_timebase()
 #define vm_stack_read64(a) ms_read(8, a)
 #undef vm_write32
 #define vm_write32(a, v) ms_write(4, a, v)
+#define g_trampoline_fn ((ctx)->trampoline_fn)
 #define DRAIN_TRAMPOLINE(ctx) do { \
     while ((ctx)->trampoline_fn) { \
         auto* next = (ctx)->trampoline_fn; \
@@ -140,6 +141,7 @@ static uint64_t ms_verify_timebase()
 } while (0)
 #include "liveness.inc"
 #undef DRAIN_TRAMPOLINE
+#undef g_trampoline_fn
 #undef vm_write32
 #undef vm_stack_read64
 #undef vm_read64
@@ -375,7 +377,7 @@ int main(int argc, char** argv) {
             assert(c.gpr[4] == (skip_tail ? 48 : 102));
             assert(c.fpr[1] == -1.5 && c.vr[20].d[0] == 9);
             assert(memcmp(bytes + 128, &c.vr[20], 16) == 0);
-            assert(!g_trampoline_fn);
+            assert(!c.trampoline_fn);
         }
     }
     puts("PASS nonvolatile reloads across direct calls and drained tails");
