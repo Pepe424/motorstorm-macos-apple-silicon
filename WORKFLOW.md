@@ -50,9 +50,12 @@ Pick the cheapest model that fits the work:
 
 | Work | Model |
 | --- | --- |
-| Builds, benchmark runs, log summaries | Claude Haiku 5.5 (`haiku`) |
+| Builds, log summaries | Claude Haiku 5.5 (`haiku`) |
+| Benchmark runs | Codex Sol at `low` (82% pass, n=11; Haiku 50%, n=8) |
 | Docs, simple tests, small fixes, small reviews | Claude Sonnet 5.5 (`sonnet`), or Codex Sol at `low` |
 | Lifter, memory and locking code, Metal bugs, unclear causes | Claude Opus 5.6 (`claude-opus-5-6`) at `medium`, or Codex Sol at `medium` |
+
+Measured basis (`review_runs.py`, 2026-12-30): small reviews Sonnet 100% pass n=14; heavy `impl` Opus 5.6 83% n=12, Sol medium 94% n=18. Builds and docs have n<5 per model, so they stay unchanged.
 
 If a cheaper model fails a task once, mark the run (`--outcome escalated --cause "<failure>"`) and give the task to Opus or Sol at `medium`. Do not retry it on the cheaper model. A run stopped by a usage limit or a stall is not a model failure.
 
@@ -111,11 +114,15 @@ Provide `--cause` for every outcome other than `kept` (`fixed`, `rejected`, `esc
 - Executors never merge or push; only the orchestrator pushes topic branches to `origin` and merges via PR into protected `main`.
 - Add `Co-Authored-By:` trailers on every commit for every participating AI so GitHub shows solo or multi-AI attribution: `Co-Authored-By: Antigravity <200291788+gemini-code-assist@users.noreply.github.com>`, `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (or exact Claude model `Claude Sonnet 5.5` / `Claude Haiku 5.5`), and `Co-Authored-By: Codex <codex@openai.com>`. Place all `Co-Authored-By:` lines consecutively in the single final paragraph with one blank line above them and zero blank lines between them (`git commit --trailer` or `-F`; never separate `-m` per trailer), and include every AI that designed, implemented, or reviewed the commit.
 
+## Offline log review
+
+`python3 tools/agents/review_runs.py [--since <date>] [--workflow-version <v>] [--min-samples 3] [--json]` joins each run with its final mark and prints a routing table by `(task_type, agent, model, effort)`, failure signatures ranked by count and wasted cost and wall time, and advice for this file and `tools/agents/templates/task.md`. Pass rate is `kept / (kept + rejected + escalated)`; `limit` runs are counted apart so quota stops do not penalise a model. It only prints proposals: the orchestrator reviews them and the user approves any edit.
+
+Every N tasks, run `review_runs.py --every N` (prints a banner only when due), then `--update-stamp` after reviewing.
+
 ## Later (off in v1)
 
 The following additions are deferred until enough logged runs exist to evaluate them from measurements:
 
-- Periodic log review every N tasks to propose workflow or routing updates for user approval.
 - Head-to-head runs on small bounded tasks.
 - Evaluating `rtk` output compression.
-- Model routing table derived from measured run outcomes.

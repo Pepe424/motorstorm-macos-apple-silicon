@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Read-only offline review of agent-log/runs.jsonl: routing table, failure signatures, advice.
+
+Prints proposals for the orchestrator/user; never edits WORKFLOW.md, templates or scripts.
+Only --update-stamp writes (one small stamp file next to the log).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+DEFAULT_LOG = Path("~/Developer/motorstorm-work/agent-log/runs.jsonl").expanduser()
+GRADED = ("kept", "rejected", "escalated")  # `limit` is quota, not model quality
+THRESHOLD = 0.8
+# (regex on failure cause, signature, advice); first match wins.
+SIGNATURES = (
+    (r"limit|quota|429", "quota limit",
+     "Check usage quota before dispatch; relaunch after reset instead of escalating."),
+    (r"permission|denied|bash|allow-tools", "permission denial",
+     "Put multi-step shell in a Write-created python3 runner script; avoid chained &&/;/| and cp -R under --allow-tools."),
+    (r"sandbox", "sandbox block",
+     "Launch headless executors outside the sandbox; sandboxed runs cannot read ~/.claude or ~/.codex."),
+    (r"stall|125", "stall (exit 125)",
+     "Confirm network or a growing session log within 2 minutes of launch; relaunch on the same model."),
+)
+
+
+def load(log: Path, since: str | None = None, workflow_version: str | None = None) -> tuple[list[dict], int]:
+    """Return (runs with final outcome/failure_cause from the last mark, orchestrator_usage count)."""
+    runs: dict[str, dict] = {}
+    marks: dict[str, dict] = {}
+    usage = 0
+    for line in log.read_text(encoding="utf-8").splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        kind = rec.get("type")
+        if kind == "run" and rec.get("run_id"):
+            runs[rec["run_id"]] = dict(rec)
+        elif kind == "mark" and rec.get("run_id"):
+            marks[rec["run_id"]] = rec  # last mark wins
+        elif kind == "orchestrator_usage":
+            usage += 1
+    out = []
+    for rid, run in runs.items():
+        if since and str(run.get("ts", "")) < since:
+            continue
+        if workflow_version and str(run.get("workflow_version")) != workflow_version:
+            continue
+        m = marks.get(rid)
+        run["outcome"] = m.get("outcome") if m else None
+        run["failure_cause"] = m.get("failure_cause") if m else run.get("failure_cause")
+        out.append(run)
+    return out, usage
+
+
+def _nums(runs: list[dict], key: str) -> list[float]:
+    return [r[key] for r in runs if isinstance(r.get(key), (int, float))]
+
+
+def routing(runs: list[dict], min_samples: int) -> list[dict]:
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in runs:
+        groups[tuple(r.get(k) for k in ("task_type", "agent", "model", "effort"))].append(r)
+    rows = []
+    for key, g in sorted(groups.items(), key=lambda kv: tuple(map(str, kv[0]))):
+        n = {o: sum(r["outcome"] == o for r in g) for o in (*GRADED, "limit", "fixed")}
+        graded = sum(n[o] for o in GRADED)
+        cost, wall = _nums(g, "cost"), _nums(g, "wall_s")
+        rows.append({
+            "task_type": key[0], "agent": key[1], "model": key[2], "effort": key[3],
+            "runs": len(g), "unmarked": sum(r["outcome"] is None for r in g),
+            "graded": graded, "limit": n["limit"], "fixed": n["fixed"],
+            "pass_rate": n["kept"] / graded if graded else None,
+            "median_wall_s": statistics.median(wall) if wall else None, "total_wall_s": sum(wall),
+            "median_cost": statistics.median(cost) if cost else None, "total_cost": sum(cost), "cost_n": len(cost),
+        })
+    best: dict[str, tuple] = {}
+    for row in rows:
+        if row["graded"] < min_samples or row["pass_rate"] is None or row["pass_rate"] < THRESHOLD:
+            continue
+        # Unpriced runs (codex/agy log no cost) sort last: cost is unknown, not zero.
+        score = (row["median_cost"] is None, row["median_cost"] or 0.0, row["median_wall_s"] or 0.0)
+        if row["task_type"] not in best or score < best[row["task_type"]][0]:
+            best[row["task_type"]] = (score, row)
+    for row in rows:
+        row["recommended"] = best.get(row["task_type"], (None, None))[1] is row
+    return rows
+
+
+def signature(run: dict) -> str | None:
+    cause = (run.get("failure_cause") or "").lower()
+    if run.get("exit") == 125:
+        return "stall (exit 125)"
+    if run.get("outcome") == "limit":
+        return "quota limit"
+    for pat, name, _ in SIGNATURES:
+        if cause and re.search(pat, cause):
+            return name
+    if cause:
+        return cause
+    if run.get("outcome") in ("rejected", "escalated", "fixed"):
+        return f"{run['outcome']} (no cause)"
+    if run.get("exit"):
+        return f"exit {run['exit']}"
+    return None
+
+
+def failures(runs: list[dict]) -> list[dict]:
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for r in runs:
+        sig = signature(r)
+        if sig:
+            groups[sig].append(r)
+    advice = {name: text for _, name, text in SIGNATURES}
+    rows = [{"signature": s, "count": len(g), "wasted_cost": sum(_nums(g, "cost")),
+             "wasted_wall_s": sum(_nums(g, "wall_s")), "advice": advice.get(s)} for s, g in groups.items()]
+    return sorted(rows, key=lambda x: (-x["count"], x["signature"]))
+
+
+def advisory(routes: list[dict], fails: list[dict]) -> list[str]:
+    lines = []
+    for r in routes:
+        if r["recommended"]:
+            cost = f"median cost ${r['median_cost']:.3f}" if r["median_cost"] is not None else "cost not logged"
+            lines.append(f"WORKFLOW.md routing: {r['task_type']} -> {r['agent']} {r['model']} {r['effort']} "
+                         f"({r['pass_rate']:.0%} pass, n={r['graded']}, {cost}).")
+    for f in fails[:8]:
+        if f["advice"]:
+            lines.append(f"task.md rule for '{f['signature']}' ({f['count']} runs): {f['advice']}")
+    return lines
+
+
+def build_report(runs: list[dict], usage: int, min_samples: int) -> dict:
+    routes = routing(runs, min_samples)
+    fails = failures(runs)
+    return {"runs": len(runs), "unmarked": sum(r["outcome"] is None for r in runs),
+            "orchestrator_usage_records": usage, "min_samples": min_samples,
+            "routing": routes, "failures": fails, "advice": advisory(routes, fails)}
+
+
+def _f(v, spec="{:.1f}"):
+    return "-" if v is None else spec.format(v)
+
+
+def markdown(rep: dict) -> str:
+    out = [f"# Run review: {rep['runs']} runs, {rep['unmarked']} unmarked, "
+           f"{rep['orchestrator_usage_records']} orchestrator_usage records (min samples {rep['min_samples']})", "",
+           "## Routing (pass = kept/(kept+rejected+escalated); `limit` and `fixed` excluded)", "",
+           "| task_type | agent | model | effort | runs | graded | pass | limit | med wall s | tot wall s "
+           "| med cost | tot cost (priced n) | pick |",
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rep["routing"]:
+        out.append(f"| {r['task_type']} | {r['agent']} | {r['model']} | {r['effort']} | {r['runs']} | {r['graded']} | "
+                   f"{_f(r['pass_rate'], '{:.0%}')} | {r['limit']} | {_f(r['median_wall_s'])} | {r['total_wall_s']:.0f} | "
+                   f"{_f(r['median_cost'], '{:.3f}')} | {r['total_cost']:.2f} ({r['cost_n']}) | "
+                   f"{'**yes**' if r['recommended'] else ''} |")
+    out += ["", "## Failure signatures", "", "| signature | count | wasted cost | wasted wall s |", "|---|---|---|---|"]
+    out += [f"| {f['signature']} | {f['count']} | {f['wasted_cost']:.2f} | {f['wasted_wall_s']:.0f} |"
+            for f in rep["failures"]]
+    out += ["", "## Advisory (read-only proposals; edit WORKFLOW.md / task.md yourself)", ""]
+    out += [f"- {a}" for a in rep["advice"]] or ["- none"]
+    return "\n".join(out) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--log", type=Path, default=DEFAULT_LOG)
+    p.add_argument("--since", help="only runs with ts >= this ISO prefix, e.g. 2026-12-01")
+    p.add_argument("--workflow-version")
+    p.add_argument("--min-samples", type=int, default=3)
+    fmt = p.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true")
+    fmt.add_argument("--markdown", action="store_true", help="default")
+    p.add_argument("--every", type=int, metavar="N",
+                   help="print a banner only if >= N runs since the stamp, then exit 0")
+    p.add_argument("--stamp", type=Path, help="stamp file (default: review.stamp next to the log)")
+    p.add_argument("--update-stamp", action="store_true",
+                   help="after reporting, record the current run count in the stamp")
+    a = p.parse_args(argv)
+    if not a.log.is_file():
+        sys.stderr.write(f"log not found: {a.log}\n")
+        return 2
+    runs, usage = load(a.log, a.since, a.workflow_version)
+    stamp = a.stamp or a.log.with_name("review.stamp")
+    try:
+        last = int(stamp.read_text().strip())
+    except (OSError, ValueError):
+        last = 0
+    if a.every:
+        due = len(runs) - last
+        if due >= a.every:
+            print(f"Run log review due: {due} runs since last review. "
+                  "Run: python3 tools/agents/review_runs.py --update-stamp")
+        return 0
+    rep = build_report(runs, usage, a.min_samples)
+    sys.stdout.write(json.dumps(rep, indent=2) + "\n" if a.json else markdown(rep))
+    if a.update_stamp:
+        stamp.write_text(f"{len(runs)}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
