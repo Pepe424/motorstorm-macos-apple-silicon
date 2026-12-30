@@ -76,6 +76,9 @@ PPU stores must invalidate SPU reservations (`GETLLAR`/`PUTLLC`) on the same
 - `SPU_LOCKLINE_HOST=1` uses `os_unfair_lock` for atomic-line locks so tight
   `GETLLAR` spin loops (Havok SPU ticket locks) donate priority instead of
   starving lock holders or QoS-33 Havok PPU workers.
+- `SPU_LOCKLINE_SPIN=N` (default 0, macOS) tries each of those host locks up to
+  N times before parking. In the synthetic lock fixture 16 matched parking, and
+  64 and 256 were 2 to 4 times slower. Not benchmarked in the game yet (#51).
 - `SPU_GETLLAR_FAST=0` turns off the lock-free re-issued `GETLLAR` (default on,
   macOS): while the reservation is live, up to 64 repeats in a row are served
   from its snapshot. Not benchmarked yet (#52).
@@ -115,6 +118,9 @@ shutdown can arrive before the worker parks without being lost
 (`spurs_slot_signal`, `spurs_slot_take`). Shipped in runtime `7ab974fd`, not
 measured in isolation. `SPURS_TARGETED_WAKE=1` wakes only the worker given work,
 not all five (race start 41 -> 43 FPS).
+A finishing worker in this mode unlocks the instance once, then signals.
+`SPURS_LOCK_SPIN=N` (default 0, macOS) tries the instance lock up to N times
+before parking. Neither is benchmarked in the game yet (#51).
 
 ### SPU glue fast paths
 
