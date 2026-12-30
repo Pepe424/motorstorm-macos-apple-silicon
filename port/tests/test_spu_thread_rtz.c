@@ -44,28 +44,72 @@ static void fill(u128* a, u128* b, u128* c, int cancel) {
     } \
 } while (0)
 
-/* Exercise the wide operation directly, including lanes normally handled by
- * the single-precision fast path and mixed valid/invalid lane selections. */
+/* Lanes the ordinary path hands to the wide operation: an exponent-255 operand,
+ * or a magnitude at or above the largest finite IEEE single. */
+static uint32x4_t wide_lanes(u128 a, u128 b, u128 c, u128 want, unsigned op) {
+    uint32x4_t need = vdupq_n_u32(0);
+    const u128 in[] = {a, b, op > 1 ? c : a};
+    for (unsigned i = 0; i < 3; ++i)
+        need = vorrq_u32(need, vcgeq_u32(vshlq_n_u32(vld1q_u32(in[i]._u32), 1), vdupq_n_u32(0xff000000u)));
+    return vorrq_u32(need, vcgeq_u32(vshlq_n_u32(vld1q_u32(want._u32), 1), vdupq_n_u32(0xfefffffeu)));
+}
+
+/* Exercise the wide operation directly on every lane it may be given, with
+ * mixed valid/invalid lane selections. */
 static void check_wide(u128 a, u128 b, u128 c) {
     const u128 want[] = {spu_fa_ref(a,b), spu_fm_ref(a,b),
         spu_fma_ref(a,b,c), spu_fms_ref(a,b,c), spu_fnms_ref(a,b,c)};
     const uint32x4_t sentinel = {0xdeadbeef, 0x01020304, 0xabcdef01, 0x76543210};
+    const uint32x4_t masks[] = {
+        {0, 0, 0, 0},
+        {~0u, 0, ~0u, 0},
+        {~0u, ~0u, ~0u, 0},
+        {~0u, ~0u, 0, ~0u},
+        {~0u, 0, ~0u, ~0u},
+        {0, ~0u, ~0u, ~0u},
+    };
     for (unsigned op = 0; op < 5; ++op) {
-        u128 got = spu__nv_u128(ms_spu_wide_fix(sentinel, vdupq_n_u32(0), a,b,c,op));
-        if (memcmp(&got, &want[op], 16)) {
-            fprintf(stderr, "FAIL wide op=%u\n", op); abort();
+        const uint32x4_t need = wide_lanes(a, b, c, want[op], op);
+        if (vmaxvq_u32(need) == 0) continue;
+        for (unsigned m = 0; m < sizeof masks / sizeof masks[0]; ++m) {
+            const uint32x4_t valid = vornq_u32(masks[m], need);
+            const u128 got = spu__nv_u128(ms_spu_wide_fix(sentinel, valid, a, b, c, op));
+            const u128 expected = spu__nv_u128(vbslq_u32(valid, sentinel, vld1q_u32(want[op]._u32)));
+            if (memcmp(&got, &expected, 16)) { fprintf(stderr, "FAIL wide op=%u lane selection %u\n", op, m); abort(); }
         }
-        const uint32x4_t masks[5] = {
-            {~0u, 0, ~0u, 0},
-            {~0u, ~0u, ~0u, 0},
-            {~0u, ~0u, 0, ~0u},
-            {~0u, 0, ~0u, ~0u},
-            {0, ~0u, ~0u, ~0u},
-        };
-        for (unsigned m = 0; m < 5; ++m) {
-            got = spu__nv_u128(ms_spu_wide_fix(sentinel, masks[m], a, b, c, op));
-            const u128 expected = spu__nv_u128(vbslq_u32(masks[m], sentinel, vld1q_u32(want[op]._u32)));
-            if (memcmp(&got, &expected, 16)) { fprintf(stderr, "FAIL lane selection %u\n", m); abort(); }
+    }
+}
+
+/* Every (a, b, c) biased-exponent triple with random signs and fractions, then
+ * the same exponent pairs with c forced onto -a*b (+- a few last bits). Covers
+ * the sticky clamp, cancellation and saturation. */
+static void check_exponents(void) {
+    for (unsigned ea = 0; ea < 256; ++ea) for (unsigned eb = 0; eb < 256; ++eb) {
+        u128 a, b, c;
+        for (unsigned ec = 0; ec < 256; ++ec) {
+            for (unsigned i = 0; i < 4; ++i) {
+                a._u32[i] = (ea << 23) | (rnd() & 0x807fffffu);
+                b._u32[i] = (eb << 23) | (rnd() & 0x807fffffu);
+                c._u32[i] = (ec << 23) | (rnd() & 0x807fffffu);
+            }
+            const u128 want[] = {spu_fa_ref(a,b), spu_fm_ref(a,b),
+                spu_fma_ref(a,b,c), spu_fms_ref(a,b,c), spu_fnms_ref(a,b,c)};
+            const u128 got[] = {ms_thread_fa(a,b), ms_thread_fm(a,b),
+                ms_thread_fma(a,b,c), ms_thread_fms(a,b,c), ms_thread_fnms(a,b,c)};
+            if (memcmp(got, want, sizeof want)) {
+                fprintf(stderr, "FAIL exponent triple %u %u %u\n", ea, eb, ec); abort();
+            }
+        }
+        for (unsigned rep = 0; rep < 16; ++rep) {
+            for (unsigned i = 0; i < 4; ++i) {
+                a._u32[i] = (ea << 23) | (rnd() & 0x807fffffu);
+                b._u32[i] = (eb << 23) | (rnd() & 0x807fffffu);
+            }
+            c = spu_fm_ref(a, b);
+            for (unsigned i = 0; i < 4; ++i) c._u32[i] = (c._u32[i] ^ 0x80000000u) + (rnd() % 5) - 2;
+            check_wide(a, b, c);
+            for (unsigned i = 0; i < 4; ++i) c._u32[i] ^= 0x80000000u;
+            check_wide(a, b, c);
         }
     }
 }
@@ -102,6 +146,7 @@ int main(void) {
         }
         check_wide(a,b,c);
     }
+    check_exponents();
     for (long i = 0; i < n; i++) {
         u128 a, b, c;
         fill(&a, &b, &c, (i & 7) == 0);
@@ -125,6 +170,6 @@ int main(void) {
                 (unsigned long long)fpcr(), (unsigned long long)host);
         return 1;
     }
-    printf("PASS %ld vectors x 6 ops, wide edge/exponent/random cases, lane masks, nested enter/leave, host FPCR restored (wide=%d)\n", n, ms_spu_wide_rtz);
+    printf("PASS %ld vectors x 6 ops, wide edge/random cases, 16777216 exponent triples, 2097152 cancellations, lane masks, nested enter/leave, host FPCR restored (wide=%d)\n", n, ms_spu_wide_rtz);
     return 0;
 }
