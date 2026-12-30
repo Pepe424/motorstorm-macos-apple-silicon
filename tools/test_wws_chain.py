@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay complete private WWS batches using the retained game as the oracle."""
+"""Replay private WWS batches or compare scalar and NEON classification."""
 import argparse
 import os
 from pathlib import Path
@@ -29,14 +29,37 @@ def closure(functions):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--capture', type=Path, required=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--capture', type=Path)
+    mode.add_argument('--classify', action='store_true', help='Compare synthetic scalar and NEON classifications')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--sanitize', action='store_true')
+    p.add_argument('--benchmark', action='store_true', help='Run classify microbenchmarks in A/B/A/B order')
     p.add_argument('--thinlto', action='store_true')
     p.add_argument('--play-build', action='store_true', help='Compile out passive diagnostics as in normal iOS builds')
     p.add_argument('--production-baseline', type=Path,
                    help='Generated iOS native_geometry source, before WWS adapter')
     args = p.parse_args()
+    if args.benchmark and (not args.classify or args.sanitize):
+        p.error('--benchmark requires --classify without --sanitize')
+    if args.classify:
+        args.output.mkdir(parents=True, exist_ok=True)
+        binary = (args.output / 'classify').resolve()
+        cmd = ['clang', '-O3', '-std=gnu17', '-UNDEBUG', '-ffp-contract=off',
+               '-DPS3_PASSIVE_METRICS=0', '-DSPU_LS_NEON', '-DSPU_LS_DIAGNOSTICS=0',
+               '-DMOTORSTORM_SPU_THREAD_RTZ', '-I'+str(ROOT/'port'),
+               '-I'+str(ROOT/'vendor/ps3recomp/runtime/spu'), '-I'+str(ROOT/'vendor/ps3recomp/include'),
+               ROOT/'port/tests/test_wws_classify.c', ROOT/'port/spu_thread_rtz.c', '-o', binary]
+        if args.sanitize:
+            cmd[1:1] = ['-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+        subprocess.run(list(map(str, cmd)), check=True)
+        subprocess.run([binary], check=True)
+        if args.benchmark:
+            for count in ('1', '64'):
+                for setting in ('0', '1', '0', '1'):
+                    env = dict(os.environ, MOTORSTORM_WWS_CLASSIFY_NEON=setting)
+                    subprocess.run([binary, count], check=True, env=env)
+        return
     source = geometry.checked_source()
     from specialize_wws_chain import audit_callers
     audit_callers(source)
