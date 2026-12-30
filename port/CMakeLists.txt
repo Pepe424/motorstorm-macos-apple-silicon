@@ -777,38 +777,50 @@ if(MOTORSTORM_SPU_E1CD90_NEON AND MOTORSTORM_SPU_THREAD_RTZ AND SUPPORT_SPECIALI
 endif()
 
 option(MOTORSTORM_SPU_NEON_LEAVES "Native ARM64 WWS SPU leaf regions on macOS" ON)
-if(MOTORSTORM_SPU_NEON_LEAVES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IOS AND
+if(MOTORSTORM_SPU_NEON_LEAVES AND SPU_SOURCES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IOS AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     foreach(module IN ITEMS "${SUPPORT_IMAGE}" jobmod_be896a6374ba_e12230)
         if(module STREQUAL SUPPORT_IMAGE)
-            set(leaf_input "${SUPPORT_SPECIALIZED}")
+            set(leaf_candidates
+                "${SUPPORT_SPECIALIZED}"
+                "${SPU_DIR}/${module}/spu_recomp.c")
         elseif(MOTORSTORM_JOB_ARITHMETIC OR MOTORSTORM_APPROX_HOT_SPU)
             # These opt-in experiments own the e12230 arithmetic path.
             continue()
-        elseif(MOTORSTORM_JOB_MERGE)
-            set(leaf_input "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c")
-        elseif(MOTORSTORM_CULL_SCOPE)
-            set(leaf_input "${CULL_SPECIALIZED}")
         else()
-            set(leaf_input "${SPU_DIR}/${module}/spu_recomp.c")
+            set(leaf_candidates
+                "${WWS_CHAIN_OUTPUT}"
+                "${GEOMETRY_OUTPUT}"
+                "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c"
+                "${CULL_SPECIALIZED}"
+                "${SPU_DIR}/${module}/spu_recomp.c")
         endif()
-        if(leaf_input IN_LIST SPU_SOURCES)
-            find_package(Python3 REQUIRED COMPONENTS Interpreter)
-            set(leaf_output "${CMAKE_CURRENT_BINARY_DIR}/${module}_neon_leaves.c")
-            add_custom_command(OUTPUT "${leaf_output}"
-                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_neon_leaves.py"
-                    --module "${module}" --input "${leaf_input}" --output "${leaf_output}"
-                DEPENDS "${leaf_input}" "${CMAKE_CURRENT_SOURCE_DIR}/spu_neon_leaves.h"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_neon_leaves.py"
-                    "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1cd90_neon.py"
-                VERBATIM)
-            list(REMOVE_ITEM SPU_SOURCES "${leaf_input}")
-            list(APPEND SPU_SOURCES "${leaf_output}")
-            if(module STREQUAL SUPPORT_IMAGE)
-                set(SUPPORT_SPECIALIZED "${leaf_output}")
-            else()
-                set(E12230_NEON_LEAVES "${leaf_output}")
+        set(leaf_input "")
+        foreach(candidate IN LISTS leaf_candidates)
+            if(candidate AND candidate IN_LIST SPU_SOURCES)
+                set(leaf_input "${candidate}")
+                break()
             endif()
+        endforeach()
+        if(NOT leaf_input)
+            message(FATAL_ERROR
+                "MOTORSTORM_SPU_NEON_LEAVES is enabled but no SPU_SOURCES input was found for ${module}")
+        endif()
+        set(leaf_output "${CMAKE_CURRENT_BINARY_DIR}/${module}_neon_leaves.c")
+        add_custom_command(OUTPUT "${leaf_output}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_neon_leaves.py"
+                --module "${module}" --input "${leaf_input}" --output "${leaf_output}"
+            DEPENDS "${leaf_input}" "${CMAKE_CURRENT_SOURCE_DIR}/spu_neon_leaves.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_neon_leaves.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1cd90_neon.py"
+            VERBATIM)
+        list(REMOVE_ITEM SPU_SOURCES "${leaf_input}")
+        list(APPEND SPU_SOURCES "${leaf_output}")
+        if(module STREQUAL SUPPORT_IMAGE)
+            set(SUPPORT_SPECIALIZED "${leaf_output}")
+        else()
+            set(E12230_NEON_LEAVES "${leaf_output}")
         endif()
     endforeach()
 endif()
@@ -980,6 +992,8 @@ endif()
 if(SUPPORT_SPECIALIZED)
     set_property(SOURCE "${SUPPORT_SPECIALIZED}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${SUPPORT_IMAGE}")
+    set_property(SOURCE "${SUPPORT_SPECIALIZED}" APPEND PROPERTY
+        COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 if(SEMAPHORE_SPECIALIZED)
     set_property(SOURCE "${SEMAPHORE_SPECIALIZED}" APPEND PROPERTY

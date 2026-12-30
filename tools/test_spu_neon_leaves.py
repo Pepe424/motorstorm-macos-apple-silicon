@@ -6,19 +6,23 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
+import sys
 import tempfile
 
 import patch_spu_support
 import specialize_e1cd90_neon as e1
 import specialize_job_merge as merge
+import specialize_native_geometry as geometry
 import specialize_spu_neon_leaves as spec
 import specialize_spu_pipeline as pipeline
+import specialize_wws_chain as wws_chain
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def fixture(spu_dir):
+def fixture(spu_dir, work):
     chunks = []
+    rejected = 0
     for module, pcs in spec.HASHES.items():
         original = (spu_dir / module / 'spu_recomp.c').read_text()
         if module == spec.E1CD90:
@@ -26,7 +30,13 @@ def fixture(spu_dir):
         else:
             merged, _ = merge.generate(original, original, module, inline_leaf=True)
             merged, _ = pipeline.generate(merged, 'jobs')
-            forms = [original, merged]
+            cull_path = work / f'{module}_cull.c'
+            subprocess.run([sys.executable, str(ROOT / 'tools/test_spu_culling_scope.py'),
+                            '--generate', str(cull_path)], check=True)
+            chained, _ = merge.generate(cull_path.read_text(), original, module, inline_leaf=True)
+            chained, _ = pipeline.generate(chained, 'jobs')
+            chained = wws_chain.generate(geometry.generate(chained))
+            forms = [original, merged, chained]
         for source in forms:
             native = spec.generate(source, module)
             for pc in pcs:
@@ -36,7 +46,7 @@ def fixture(spu_dir):
                     try:
                         spec.generate(mutated, module)
                     except ValueError:
-                        pass
+                        rejected += 1
                     else:
                         raise AssertionError(f'Accepted changed or absent 0x{pc:X}')
             if source is not forms[-1]:
@@ -55,7 +65,7 @@ def fixture(spu_dir):
                 hooked = re.sub(r'(ms_spu_neon_(?:[0-9A-F]{8}_\d+|fill))\(ctx\)',
                                 rf'checked<0x{pc:X}, \1>(ctx)', hooked)
                 chunks.append(hooked)
-    return ''.join(chunks)
+    return ''.join(chunks), rejected
 
 
 def main():
@@ -72,8 +82,9 @@ def main():
     sdk = ROOT / 'vendor/ps3recomp'
     with tempfile.TemporaryDirectory(prefix='spu-neon-leaves-') as tmp:
         work = Path(tmp)
-        (work / 'leaves.inc').write_text(fixture(args.spu_dir))
-        print('PASS 8 rejected hash mutations/deletions; raw and job-merged lifts accepted', flush=True)
+        text, rejected = fixture(args.spu_dir, work)
+        (work / 'leaves.inc').write_text(text)
+        print(f'PASS {rejected} rejected hash mutations/deletions; raw, job-merged, and wws-chain lifts accepted', flush=True)
         flags = ['-O3', '-UNDEBUG', '-fwrapv', '-fno-strict-aliasing', '-ffp-contract=off',
                  '-DSPU_LS_NEON', '-DSPU_LS_DIAGNOSTICS=0', '-DMOTORSTORM_SPU_THREAD_RTZ',
                  '-include', str(ROOT / 'port/spu_thread_rtz.h'),
