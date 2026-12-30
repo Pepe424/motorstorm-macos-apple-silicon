@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 AGENTS_DIR = Path(__file__).resolve().parent
@@ -42,7 +43,7 @@ class ReviewRunsTest(unittest.TestCase):
     def test_load_joins_last_mark_and_skips_junk(self):
         self.write([run("a"), run("b"), mark("a", "rejected", "bad"), mark("a", "kept"),
                     {"type": "orchestrator_usage", "task_id": "t"}], raw=["", "{not json", "[1]"])
-        runs, usage = review_runs.load(self.log)
+        runs, usage = review_runs.load(self.log.read_text())
         by = {r["run_id"]: r for r in runs}
         self.assertEqual(usage, 1)
         self.assertEqual(by["a"]["outcome"], "kept")  # last mark wins
@@ -51,8 +52,8 @@ class ReviewRunsTest(unittest.TestCase):
 
     def test_load_filters(self):
         self.write([run("old", ts="2026-11-01T00:00:00Z"), run("new")])
-        self.assertEqual([r["run_id"] for r in review_runs.load(self.log, since="2026-12")[0]], ["new"])
-        self.assertEqual(review_runs.load(self.log, workflow_version="9")[0], [])
+        self.assertEqual([r["run_id"] for r in review_runs.load(self.log.read_text(), since="2026-12")[0]], ["new"])
+        self.assertEqual(review_runs.load(self.log.read_text(), workflow_version="9")[0], [])
 
     def test_limit_excluded_from_pass_rate(self):
         recs = [run(f"r{i}") for i in range(5)]
@@ -65,7 +66,7 @@ class ReviewRunsTest(unittest.TestCase):
     def _write_marked(self, recs, outs):
         marks = [mark(r["run_id"], o, None if o == "kept" else "why") for r, o in zip(recs, outs)]
         self.write(recs + marks)
-        return self.log
+        return self.log.read_text()
 
     def test_cheapest_meeting_threshold(self):
         recs = ([run(f"c{i}", model="cheap", cost=0.1) for i in range(3)]
@@ -80,10 +81,10 @@ class ReviewRunsTest(unittest.TestCase):
 
     def test_failure_clusters(self):
         recs = [run("a", exit_code=125, wall=900), run("b"), run("c"), run("d", exit_code=2), run("e")]
-        marks = [mark("b", "escalated", "Sandbox blocked ~/.claude"), mark("c", "escalated", "sandbox-codex-config"),
+        marks = [mark("b", "escalated", "Sandbox blocked ~/.claude"), mark("c", "escalated", "sandbox blocked codex config"),
                  mark("e", "limit", "usage limit")]
         self.write(recs + marks)
-        runs, _ = review_runs.load(self.log)
+        runs, _ = review_runs.load(self.log.read_text())
         got = {f["signature"]: f for f in review_runs.failures(runs)}
         self.assertEqual(got["sandbox block"]["count"], 2)
         self.assertEqual(got["stall (exit 125)"]["wasted_wall_s"], 900)
@@ -91,12 +92,15 @@ class ReviewRunsTest(unittest.TestCase):
         self.assertEqual(got["quota limit"]["count"], 1)
         self.assertEqual(review_runs.failures(runs)[0]["signature"], "sandbox block")  # ranked by count
 
+    def _stamp_tasks(self):
+        return json.loads(self.log.with_name("review.stamp").read_text())["tasks"]
+
     def test_every_stamp(self):
         self.write([run(f"r{i}") for i in range(4)])
         rc, out = self.cli("--every", "3")
         self.assertEqual((rc, "review due" in out), (0, True))
         self.cli("--update-stamp")
-        self.assertEqual(self.log.with_name("review.stamp").read_text().strip(), "4")
+        self.assertEqual(self._stamp_tasks(), 4)
         rc, out = self.cli("--every", "3")
         self.assertEqual((rc, out), (0, ""))
 
@@ -117,7 +121,7 @@ class ReviewRunsTest(unittest.TestCase):
             r["task_id"] = t
         self.write(recs)
         self.cli("--update-stamp", "--since", "2026-12")  # filtered report must not set a filtered baseline
-        self.assertEqual(self.log.with_name("review.stamp").read_text().strip(), "3")
+        self.assertEqual(self._stamp_tasks(), 3)
         rc, out = self.cli("--every", "1", "--since", "2026-12")
         self.assertEqual(out, "")
         self.write(recs + [run("r9")])
@@ -129,7 +133,7 @@ class ReviewRunsTest(unittest.TestCase):
     def test_572_unpriced_cost_not_zero(self):
         recs = [run("a", cost=None), run("b", cost=None), run("c", model="p", cost=2.0), run("d", model="p", cost=None)]
         self.write(recs + [mark("a", "rejected", "sandbox blocked")])
-        runs, _ = review_runs.load(self.log)
+        runs, _ = review_runs.load(self.log.read_text())
         rows = {r["model"]: r for r in review_runs.routing(runs, 3)}
         self.assertIsNone(rows["sonnet"]["total_cost"])
         self.assertEqual(rows["p"]["total_cost"], 2.0)
@@ -155,7 +159,7 @@ class ReviewRunsTest(unittest.TestCase):
     def test_574_cluster_ties_break_by_cost_then_wall(self):
         recs = [run("a", cost=1.0, wall=5), run("b", cost=9.0, wall=5), run("c", cost=None, wall=99)]
         self.write(recs + [mark("a", "rejected", "alpha"), mark("b", "rejected", "beta"), mark("c", "rejected", "gamma")])
-        runs, _ = review_runs.load(self.log)
+        runs, _ = review_runs.load(self.log.read_text())
         self.assertEqual([f["signature"] for f in review_runs.failures(runs)], ["beta", "alpha", "gamma"])
 
     def test_575_signatures_are_specific(self):
@@ -167,6 +171,45 @@ class ReviewRunsTest(unittest.TestCase):
         self.assertEqual(sig("usage limit reached"), "quota limit")
         self.assertEqual(sig("permission denied for Bash(cp -R)"), "permission denial")
         self.assertEqual(sig("took 1250 ms"), "took 1250 ms")
+
+    def test_570_temp_stamp_removed_on_failure(self):
+        self.write([run("a")])
+        with unittest.mock.patch("os.replace", side_effect=OSError("boom")), self.assertRaises(OSError):
+            self.cli("--update-stamp")
+        self.assertFalse([p for p in self.log.parent.iterdir() if p.name.startswith("review.stamp")])
+
+    def test_571_snapshot_versioned_stamp_quoted_banner(self):
+        self.write([run("a"), run("b")])
+        real = review_runs.markdown
+
+        def append_then_render(rep):
+            with self.log.open("a") as fh:
+                fh.write(json.dumps(run("late")) + "\n")
+            return real(rep)
+        with unittest.mock.patch.object(review_runs, "markdown", append_then_render):
+            self.cli("--update-stamp")
+        self.assertEqual(json.loads(self.log.with_name("review.stamp").read_text()), {"version": 1, "tasks": 2})
+        self.assertIn("1 tasks since", self.cli("--every", "1")[1])  # late run is not skipped
+        self.log.with_name("review.stamp").write_text("7\n")  # old run-count stamp: never read as tasks
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            _, out = self.cli("--every", "1")
+        self.assertIn("3 tasks since", out)
+        self.assertIn("ignoring unversioned", err.getvalue())
+        odd = self.log.parent / "my dir" / "s t.stamp"
+        _, out = self.cli("--every", "1", "--stamp", str(odd))
+        self.assertIn(f"--stamp '{odd}'", out)
+
+    def test_573_nonfinite_and_huge_numbers(self):
+        self.write([], raw=['{"type":"run","run_id":"a","cost":1e309,"wall_s":' + "9" * 401 + "}"])
+        rc, out = self.cli("--json")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("Infinity", out)
+        self.assertIsNone(json.loads(out)["routing"][0]["median_cost"])
+        self.assertEqual(self.cli()[0], 0)
+
+    def test_575_incidental_words_not_misclassified(self):
+        for cause in ("sandboxing disabled; compile failed", "denied by reviewer"):
+            self.assertEqual(review_runs.signature({"failure_cause": cause, "outcome": "rejected"}), cause)
 
     def test_cli_json_and_markdown(self):
         self.write([run("a")] + [mark("a", "kept")])

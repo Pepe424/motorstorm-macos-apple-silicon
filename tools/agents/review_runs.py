@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
+import shlex
 import statistics
 import sys
 import tempfile
@@ -19,13 +21,15 @@ from pathlib import Path
 DEFAULT_LOG = Path("~/Developer/motorstorm-work/agent-log/runs.jsonl").expanduser()
 GRADED = ("kept", "rejected", "escalated")  # `limit` is quota, not model quality
 THRESHOLD = 0.8
+STAMP_VERSION = 1
 # (regex on failure cause, signature, advice); first match wins.
 SIGNATURES = (
-    (r"\bsandbox", "sandbox block",  # before permission: "sandbox permission denied" is a sandbox block
+    (r"sandbox blocked|sandbox.*(not permitted|permission denied)|operation not permitted|worktree directory not found|no_credential",
+     "sandbox block",  # before permission: "sandbox permission denied" is a sandbox block
      "Launch headless executors outside the sandbox; sandboxed runs cannot read ~/.claude or ~/.codex."),
     (r"usage limit|rate limit|hit your limit|\bquota\b|\b429\b", "quota limit",
      "Check usage quota before dispatch; relaunch after reset instead of escalating."),
-    (r"permission[ -]denied|permission denial|\bdenied\b|allow-tools", "permission denial",
+    (r"permission[ -]denied|permission_denials|permission denial|allow-tools|needs approval|requires approval", "permission denial",
      "Put multi-step shell in a Write-created python3 runner script; avoid chained &&/;/| and cp -R under --allow-tools."),
     (r"\bstall(ed)?\b|\bexit 125\b", "stall (exit 125)",
      "Confirm network or a growing session log within 2 minutes of launch; relaunch on the same model."),
@@ -37,7 +41,12 @@ def _s(v):
 
 
 def _n(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else None
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return None
+    try:
+        return v if math.isfinite(float(v)) else None  # NaN/inf/huge ints would crash or print Infinity
+    except OverflowError:
+        return None
 
 
 def clean_run(rec: dict) -> dict:
@@ -53,18 +62,18 @@ def clean_run(rec: dict) -> dict:
     return run
 
 
-def task_count(log: Path) -> int:
-    """Distinct tasks in the whole log (task_id, falling back to run_id): the unit WORKFLOW.md counts."""
-    runs, _ = load(log)
+def task_count(text: str) -> int:
+    """Distinct tasks in the whole log text (task_id, falling back to run_id): the unit WORKFLOW.md counts."""
+    runs, _ = load(text)
     return len({r["task_id"] or r["run_id"] for r in runs})
 
 
-def load(log: Path, since: str | None = None, workflow_version: str | None = None) -> tuple[list[dict], int]:
+def load(text: str, since: str | None = None, workflow_version: str | None = None) -> tuple[list[dict], int]:
     """Return (runs with final outcome/failure_cause from the last mark, orchestrator_usage count)."""
     runs: dict[str, dict] = {}
     marks: dict[str, dict] = {}
     usage = 0
-    for line in log.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         try:
             rec = json.loads(line)
         except json.JSONDecodeError:
@@ -213,6 +222,18 @@ def markdown(rep: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def read_stamp(stamp: Path) -> int:
+    """Task count from a versioned stamp; missing, old bare-integer (run count) or corrupt stamps count as 0."""
+    try:
+        d = json.loads(stamp.read_text())
+    except (OSError, ValueError):
+        return 0
+    ok = isinstance(d, dict) and d.get("version") == STAMP_VERSION and isinstance(d.get("tasks"), int)
+    if not ok:
+        sys.stderr.write(f"ignoring unversioned or invalid stamp {stamp}; counting from 0\n")
+    return d["tasks"] if ok else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--log", type=Path, default=DEFAULT_LOG)
@@ -235,25 +256,28 @@ def main(argv: list[str] | None = None) -> int:
     if a.update_stamp and stamp == a.log.resolve():
         sys.stderr.write(f"refusing to overwrite the log with the stamp: {stamp}\n")
         return 2
+    text = a.log.read_text(encoding="utf-8")  # one snapshot drives the report, cadence and stamp
     if a.every:  # cadence counts distinct tasks over the whole log; --since/--workflow-version never apply
-        try:
-            last = int(stamp.read_text().strip())
-        except (OSError, ValueError):
-            last = 0
-        due = task_count(a.log) - last
+        last = read_stamp(stamp)
+        due = task_count(text) - last
         if due >= a.every:
-            extra = f" --log {a.log}" + (f" --stamp {a.stamp}" if a.stamp else "")
+            extra = f" --log {shlex.quote(str(a.log))}" + (f" --stamp {shlex.quote(str(a.stamp))}" if a.stamp else "")
             print(f"Run log review due: {due} tasks since last review. "
                   f"Run: python3 tools/agents/review_runs.py{extra} --update-stamp")
         return 0
-    runs, usage = load(a.log, a.since, a.workflow_version)
+    runs, usage = load(text, a.since, a.workflow_version)
     rep = build_report(runs, usage, a.min_samples)
     sys.stdout.write(json.dumps(rep, indent=2) + "\n" if a.json else markdown(rep))
     if a.update_stamp:  # always the unfiltered task count, so filters cannot corrupt the baseline
         fd, tmp = tempfile.mkstemp(dir=stamp.parent, prefix=stamp.name + ".")
-        with os.fdopen(fd, "w") as fh:
-            fh.write(f"{task_count(a.log)}\n")
-        os.replace(tmp, stamp)
+        try:
+            with os.fdopen(fd, "w") as fh:
+                json.dump({"version": STAMP_VERSION, "tasks": task_count(text)}, fh)
+                fh.write("\n")
+            os.replace(tmp, stamp)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
     return 0
 
 
