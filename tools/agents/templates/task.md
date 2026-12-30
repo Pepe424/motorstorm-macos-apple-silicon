@@ -12,6 +12,14 @@ Describe the concrete outcome required and the scope boundary.
 
 List any extra read-only paths to pass with `--add-dir` and Claude permission specs to pass with `--allow-tools`.
 
+## Rules from `runs.jsonl` failures
+
+- If Claude `--allow-tools` is used: executor Bash filters can reject compound commands (`&&`, `;`, `|`, `cp -R`), so `Write` a standalone Python runner script and allow only `python3 <script>`.
+- `--add-dir` grants extra path access; read-only rules live in the task prompt (`WORKFLOW.md`). Add `--needs-lock` for any task that builds, runs the game, benchmarks, or runs Metal tests, even if it also reads extra paths.
+- Use exact repo-relative or absolute paths for every file, worktree, and log; no "the usual" or globs in Allowed files.
+
+Standing rule (not log-derived): never run `lldb`; record the command in `result.md` instead.
+
 ## Acceptance checks
 
 - List exact test commands and assertions that must pass.
