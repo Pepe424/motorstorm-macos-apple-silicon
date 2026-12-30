@@ -46769,7 +46769,7 @@ index 12d3cb3d..72bcce0b 100644
  
  #ifdef __cplusplus
 diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
-index 2d3d93a4..3cfa8d07 100644
+index 2d3d93a4..48671dfe 100644
 --- a/runtime/spu/spu_coherency.c
 +++ b/runtime/spu/spu_coherency.c
 @@ -2,120 +2,307 @@
@@ -47465,7 +47465,7 @@ index 2d3d93a4..3cfa8d07 100644
  }
 -
 -void spu_coh_watch_remove(spu_coh_watch* watch)
-+/* Pairs with spu_resv_wake: seq_cst on both sides means either this thread sees
++/* Pairs with spu_resv_clear: seq_cst on both sides means either this thread sees
 + * resv_valid == 0 or the notifier sees resv_waiting == 1. A clear after the load
 + * is caught by the kernel, which compares resv_valid again before it sleeps. */
 +static void getllar_park(spu_context* ctx)
@@ -47543,7 +47543,7 @@ index 2d3d93a4..3cfa8d07 100644
      spu_lockline_unlock();
  }
  
-@@ -341,24 +566,45 @@ void spu_coh_unregister(spu_context* ctx)
+@@ -341,24 +566,47 @@ void spu_coh_unregister(spu_context* ctx)
  void spu_coh_forget_range(uintptr_t lo, uintptr_t hi)
  {
      spu_lockline_lock();
@@ -47583,20 +47583,22 @@ index 2d3d93a4..3cfa8d07 100644
 +    return (__atomic_load_n(&g_spu_coh_bitmap[line >> 3], __ATOMIC_ACQUIRE) >> (line & 7)) & 1u;
 +}
 +
-+/* After the seq_cst clear of resv_valid; see getllar_park. The lock-line lock is
-+ * held, so the owner cannot reserve and park again before a late wake. */
-+static void spu_resv_wake(spu_context* c)
++/* Reservation lost. The clear is seq_cst only where the owner can park; see
++ * getllar_park. The lock-line lock is held, so the owner cannot reserve and park
++ * again before a late wake. */
++static void spu_resv_clear(spu_context* c)
 +{
 +#if HOST_WORD_ULOCK
++    __atomic_store_n(&c->resv_valid, 0, __ATOMIC_SEQ_CST);
 +    if (__atomic_load_n(&c->resv_waiting, __ATOMIC_SEQ_CST))
 +        (void)os_sync_wake_by_address_all(&c->resv_valid, 4, OS_SYNC_WAKE_BY_ADDRESS_NONE);
 +#else
-+    (void)c;
++    __atomic_store_n(&c->resv_valid, 0, __ATOMIC_RELEASE);
 +#endif
  }
  
  /* A DMA PUT is issued BY an SPU, and hardware does not take that SPU's own
-@@ -371,102 +617,18 @@ int spu_coh_is_reserved(uint32_t addr)
+@@ -371,102 +619,17 @@ int spu_coh_is_reserved(uint32_t addr)
   *
   * The PUTLLC path already guards this case by dropping its own reservation
   * before notifying; this gives the DMA path the same ability. */
@@ -47700,14 +47702,13 @@ index 2d3d93a4..3cfa8d07 100644
 -            g_spu_lr_raise++;
 +        if (__atomic_load_n(&c->resv_valid, __ATOMIC_ACQUIRE) &&(c->resv_ea & ~127u) == line) {
 +            c->event_status |= SPU_EVENT_LR;
-+            __atomic_store_n(&c->resv_valid, 0, __ATOMIC_SEQ_CST);
-+            spu_resv_wake(c);
++            spu_resv_clear(c);
 +            __atomic_fetch_add(&g_spu_lr_raise, 1, __ATOMIC_RELAXED);
 +            spu_host_resv_notify(c);
              spu_ch_wake(c);
          }
      }
-@@ -475,28 +637,30 @@ void spu_coh_notify_write_except(uint32_t ea, const void* self)
+@@ -475,28 +638,29 @@ void spu_coh_notify_write_except(uint32_t ea, const void* self)
  void spu_coh_notify_write(uint32_t ea)
  {
      uint32_t line = ea & ~127u;
@@ -47728,8 +47729,7 @@ index 2d3d93a4..3cfa8d07 100644
 +        if (__atomic_load_n(&c->resv_valid, __ATOMIC_ACQUIRE) &&(c->resv_ea & ~127u) == line) {
 +            c->event_status |= SPU_EVENT_LR;
 +            /* reservation lost, PUTLLC must fail */
-+            __atomic_store_n(&c->resv_valid, 0, __ATOMIC_SEQ_CST);
-+            spu_resv_wake(c);
++            spu_resv_clear(c);
              /* SPU_PUTLLC_WHY=1: name the agent that killed it. A PUTLLC that
               * always fails for "no reservation" is useless without knowing who
               * took it away -- a peer SPU, or the PPU committing to the line. */
@@ -47880,7 +47880,7 @@ index 55a2cbe0..d0f5a456 100644
  /* Count of LR events delivered. A parked SPURS service that never wakes with
   * this at zero is a coherence miss; nonzero moves the question downstream. */
 diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
-index 859aa6bd..da120a19 100644
+index 859aa6bd..29a334a3 100644
 --- a/runtime/spu/spu_context.h
 +++ b/runtime/spu/spu_context.h
 @@ -10,8 +10,14 @@
@@ -47948,7 +47948,7 @@ index 859aa6bd..da120a19 100644
       * claims corrupt the queue. */
      uint32_t resv_ea;          /* reserved 128-byte line EA, aligned (0 = none) */
 -    int      resv_valid;
-+    int      resv_valid;       /* peers clear it: __atomic acquire/release only */
++    int      resv_valid;       /* peers clear it: __atomic only, seq_cst when paired with resv_waiting */
      uint32_t atomic_stat;      /* last atomic op result -> MFC_RdAtomicStat */
 +    uint8_t  getllar_fast_hits; /* spu_getllar_fast uses since the last locked GETLLAR */
 +    uint8_t  resv_waiting;     /* owner parks on resv_valid (SPU_GETLLAR_WAIT): __atomic only */
@@ -55908,10 +55908,10 @@ index a5e75948..1f77ffc6 100644
  
      printf("SPU channel semantics: %d passed, %d failed\n", g_pass, g_fail);
 diff --git a/runtime/spu/tests/test_spu_coherency.c b/runtime/spu/tests/test_spu_coherency.c
-index 68dbe195..dec9109d 100644
+index 68dbe195..0a8e7322 100644
 --- a/runtime/spu/tests/test_spu_coherency.c
 +++ b/runtime/spu/tests/test_spu_coherency.c
-@@ -15,23 +15,57 @@
+@@ -15,23 +15,60 @@
   * fires too eagerly is a livelock (the SPURS kernel re-enters selection on
   * every unrelated PPU store), not a safe over-approximation.
   *
@@ -55926,8 +55926,11 @@ index 68dbe195..dec9109d 100644
   * Exit code: 0 if all passed, 1 if any failed. Final line prints summary.
   */
  
-+/* Count the kernel wakes a commit issues. */
++/* Count the kernel wakes a commit issues. macOS only, like HOST_WORD_ULOCK. */
 +#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
 +#include <errno.h>
 +#include <os/os_sync_wait_on_address.h>
 +static int g_kernel_wakes;
@@ -55973,7 +55976,7 @@ index 68dbe195..dec9109d 100644
  
  /* ---------------------------------------------------------------------------
   * The runtime pieces a real build supplies, stubbed.
-@@ -58,6 +92,16 @@ void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width)
+@@ -58,6 +95,16 @@ void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width)
  static int g_wakes;
  void spu_ch_wake(spu_context* ctx) { (void)ctx; g_wakes++; }
  
@@ -55990,7 +55993,7 @@ index 68dbe195..dec9109d 100644
  /* ---------------------------------------------------------------------------
   * Harness
   * -----------------------------------------------------------------------*/
-@@ -95,21 +139,22 @@ static const char* g_current = "(none)";
+@@ -95,21 +142,22 @@ static const char* g_current = "(none)";
  static spu_context g_spu_a;   /* 256 KB of local store each: not on the stack */
  static spu_context g_spu_b;
  
@@ -56018,7 +56021,7 @@ index 68dbe195..dec9109d 100644
      spu_context_init(ctx, 0);
      ctx->spu_id = spu_id;
  }
-@@ -423,11 +468,595 @@ static void test_many_contexts(void)
+@@ -423,11 +471,629 @@ static void test_many_contexts(void)
      spu_coh_unregister(&g_spu_a);
  }
  
@@ -56495,6 +56498,26 @@ index 68dbe195..dec9109d 100644
 +    CHECK(vm_read32(TICKET_SERVE) == s_ticket_guarded);
 +}
 +
++static int wait_enabled_for(const char* wait, const char* lockstep)
++{
++    if (wait) setenv("SPU_GETLLAR_WAIT", wait, 1); else unsetenv("SPU_GETLLAR_WAIT");
++    if (lockstep) setenv("SPU_LOCKSTEP", lockstep, 1); else unsetenv("SPU_LOCKSTEP");
++    s_getllar_wait_mode = 0;
++    return getllar_wait_enabled();
++}
++
++static void test_getllar_wait_gate(void)
++{
++    int supported = 0;
++    if (__builtin_available(macOS 14.4, *)) supported = 1;
++    TEST("SPU_GETLLAR_WAIT defaults on; =0 and SPU_LOCKSTEP turn it off");
++    CHECK(wait_enabled_for(NULL, NULL) == supported);
++    CHECK(wait_enabled_for("1", "0") == supported);
++    CHECK(wait_enabled_for("0", NULL) == 0);
++    CHECK(wait_enabled_for(NULL, "1") == 0);
++    unsetenv("SPU_LOCKSTEP");
++}
++
 +static void test_getllar_wait(void)
 +{
 +    uint32_t v = 0;
@@ -56529,7 +56552,21 @@ index 68dbe195..dec9109d 100644
 +        uint32_t next = 100 + i;
 +        vm_write32(LINE_A, 0);
 +        if (pthread_create(&t, NULL, parked_spu, &next)) abort();
-+        while (!__atomic_load_n(&g_spu_a.resv_waiting, __ATOMIC_ACQUIRE)) sched_yield();
++        int parked;
++        clock_gettime(CLOCK_MONOTONIC, &t0);
++        do {
++            sched_yield();
++            clock_gettime(CLOCK_MONOTONIC, &t1);
++            parked = __atomic_load_n(&g_spu_a.resv_waiting, __ATOMIC_ACQUIRE);
++        } while (!parked && elapsed_us(&t0, &t1) < 5000000);
++        CHECK(parked);
++        if (!parked) {   /* the store releases the worker, parked or not */
++            fprintf(stderr, "  worker %u never set resv_waiting in 5 s (%d kernel waits)\n",
++                    i, __atomic_load_n(&g_kernel_waits, __ATOMIC_RELAXED));
++            vm_write32(LINE_A, next);
++            pthread_join(t, NULL);
++            break;
++        }
 +        usleep(100);   /* let it reach the kernel */
 +        if (i & 1) spu_getllar(&g_spu_b, LINE_A);
 +        clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -56614,7 +56651,7 @@ index 68dbe195..dec9109d 100644
      test_bitmap();
      test_ppu_store_raises_lr();
      test_no_false_raise();
-@@ -437,6 +1066,23 @@ int main(void)
+@@ -437,6 +1103,24 @@ int main(void)
      spu_coh_unregister(&g_spu_a);
      spu_coh_unregister(&g_spu_b);
      test_many_contexts();
@@ -56629,6 +56666,7 @@ index 68dbe195..dec9109d 100644
 +#endif
 +    test_host_wait();
 +#if HOST_WORD_ULOCK
++    test_getllar_wait_gate();
 +    s_getllar_wait_mode = 2;
 +    test_getllar_fast();
 +    test_getllar_wait();
