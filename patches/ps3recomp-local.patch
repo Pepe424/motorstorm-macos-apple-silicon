@@ -55908,7 +55908,7 @@ index a5e75948..1f77ffc6 100644
  
      printf("SPU channel semantics: %d passed, %d failed\n", g_pass, g_fail);
 diff --git a/runtime/spu/tests/test_spu_coherency.c b/runtime/spu/tests/test_spu_coherency.c
-index 68dbe195..0a8e7322 100644
+index 68dbe195..f4341214 100644
 --- a/runtime/spu/tests/test_spu_coherency.c
 +++ b/runtime/spu/tests/test_spu_coherency.c
 @@ -15,23 +15,60 @@
@@ -55993,7 +55993,19 @@ index 68dbe195..0a8e7322 100644
  /* ---------------------------------------------------------------------------
   * Harness
   * -----------------------------------------------------------------------*/
-@@ -95,21 +142,22 @@ static const char* g_current = "(none)";
+@@ -76,6 +123,11 @@ static const char* g_current = "(none)";
+     }                                                             \
+ } while (0)
+ 
++static void print_totals(void)
++{
++    printf("\nSPU lock-line coherence tests: %d passed, %d failed\n", g_pass, g_fail);
++}
++
+ #define CHECK_EQ_U32(actual, expected) do {                       \
+     uint32_t _a = (uint32_t)(actual), _e = (uint32_t)(expected);  \
+     if (_a == _e) { g_pass++; }                                   \
+@@ -95,21 +147,22 @@ static const char* g_current = "(none)";
  static spu_context g_spu_a;   /* 256 KB of local store each: not on the stack */
  static spu_context g_spu_b;
  
@@ -56021,7 +56033,7 @@ index 68dbe195..0a8e7322 100644
      spu_context_init(ctx, 0);
      ctx->spu_id = spu_id;
  }
-@@ -423,11 +471,629 @@ static void test_many_contexts(void)
+@@ -423,11 +476,629 @@ static void test_many_contexts(void)
      spu_coh_unregister(&g_spu_a);
  }
  
@@ -56560,12 +56572,12 @@ index 68dbe195..0a8e7322 100644
 +            parked = __atomic_load_n(&g_spu_a.resv_waiting, __ATOMIC_ACQUIRE);
 +        } while (!parked && elapsed_us(&t0, &t1) < 5000000);
 +        CHECK(parked);
-+        if (!parked) {   /* the store releases the worker, parked or not */
++        if (!parked) {   /* a stalled worker cannot be joined, and still uses g_spu_a */
 +            fprintf(stderr, "  worker %u never set resv_waiting in 5 s (%d kernel waits)\n",
 +                    i, __atomic_load_n(&g_kernel_waits, __ATOMIC_RELAXED));
-+            vm_write32(LINE_A, next);
-+            pthread_join(t, NULL);
-+            break;
++            print_totals();
++            fflush(stdout);
++            _exit(1);
 +        }
 +        usleep(100);   /* let it reach the kernel */
 +        if (i & 1) spu_getllar(&g_spu_b, LINE_A);
@@ -56651,7 +56663,7 @@ index 68dbe195..0a8e7322 100644
      test_bitmap();
      test_ppu_store_raises_lr();
      test_no_false_raise();
-@@ -437,6 +1103,24 @@ int main(void)
+@@ -437,8 +1108,25 @@ int main(void)
      spu_coh_unregister(&g_spu_a);
      spu_coh_unregister(&g_spu_b);
      test_many_contexts();
@@ -56674,8 +56686,11 @@ index 68dbe195..0a8e7322 100644
 +#endif
 +    test_getllar_fast();
  
-     printf("\nSPU lock-line coherence tests: %d passed, %d failed\n",
-            g_pass, g_fail);
+-    printf("\nSPU lock-line coherence tests: %d passed, %d failed\n",
+-           g_pass, g_fail);
++    print_totals();
+     return g_fail == 0 ? 0 : 1;
+ }
 diff --git a/runtime/spu/tests/test_spu_drain_launch.c b/runtime/spu/tests/test_spu_drain_launch.c
 index f2a1d36a..d0a52250 100644
 --- a/runtime/spu/tests/test_spu_drain_launch.c
