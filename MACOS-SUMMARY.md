@@ -5,9 +5,17 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
 ## Handoff (state on 2026-12-30)
 
-- **Stage 3d installed game (`build/game/MotorStormRecomp`, `157,388,176 B`):** Ad-hoc-signed Clang PGO build from stack commit `5c9aeff`, equivalent to `main` `1240c70` with `vendor/ps3recomp` `c6f94bfe`. SHA-256 `b835d900ef02bb158efd9efec44008383572f687c8ec285c2bdddc9f544dee27`. Profile: `~/Developer/motorstorm-work/profiles/2026-12-30-stage3d-cpu4k.profdata`. Strict signature verification passed.
+- **Stage 4 installed game (`build/game/MotorStormRecomp`, `157,500,496 B`):** PR `#556`, `main` @ `3ae3f2a`, `vendor/ps3recomp` @ `e1311708`. SHA-256 `e9e2c20994cd2305f96a9a0bac2e1547c54eb96f0157409d10a124c59883b997`. Profile: `~/Developer/motorstorm-work/profiles/2026-12-30-stage4-cpu4k.profdata`. Strict signature verification (`codesign --verify --deep --strict`) passed.
+  - **Contents (`#51` stack):** WWS classify NEON (`c8639a8`), SPU NEON/memset leaves (`426d336` + `5cdc69c`), SPU per-image overlay dispatch cache plus `e1CD90`/`e12230` guarded tail-call BI fusion (`271de3c`, vendor `b0e35e6d`).
+  - **`bench-stage4-cpu-abba` (`r-867f799ffc97`, `KEEP`) vs Stage 3d:**
+    - `720p cpu`: `6/6` pair wins, `109.60 -> 111.86 FPS` (`+2.27 FPS` / `-0.20 ms/f`), `min_1s` `98.38 -> 104.52 FPS` (`+6.14 FPS`). `e12230` fell `25.8%` (`127.6 -> 94.7 us/job`, same-session baseline) and its tail wait drained to `0.003–0.007 ms/f`. `~0.62 ms/f` remains to `8.333 ms/f` (`120 FPS`).
+    - `4k`: neutral (normal-route runs: Stage 3d `98.71`, n=1; Stage 4 `97.58`, n=2; GPU-bound).
+    - `multi_race.py`: `2/2` PASS; `0` errors across all `21` `native.log` files.
+    - FPS is comparable only within the session: the same Stage 3d binary measured `113.57` earlier and `109.60` in this ABBA.
+  - **`verify-stage4-side-findings`:** pre-existing `TEST_SANITIZE=thread sh tools/test_spu.sh` races and thread leak, filed as `#555`.
+- **Stage 3d (previous install; `157,388,176 B`):** Ad-hoc-signed Clang PGO build from stack commit `5c9aeff`, equivalent to `main` `1240c70` with `vendor/ps3recomp` `c6f94bfe`. SHA-256 `b835d900ef02bb158efd9efec44008383572f687c8ec285c2bdddc9f544dee27`. Profile: `~/Developer/motorstorm-work/profiles/2026-12-30-stage3d-cpu4k.profdata`. Strict signature verification passed.
   - **`bench-stage3d-abba` vs Stage 3c:** Mean `720p cpu` rose from **`107.78` to `113.57 FPS`** (`+5.79 FPS`, `-0.49 ms/f`, `3/3` pair wins), peaking at `115.50 FPS`. The logged `4k` means were `95.22` vs `94.13 FPS`, with thermal ramp across both arms and a slow-route baseline run (`#517`). All 11 native logs had zero failure-signature hits.
-  - **`b-ftrace`:** `e1CD90` fell `31.1%` to `0.972 ms/f`. Havok join wait fell `0.163 ms/f` to `1.587 ms/f`, and `cellSyncMutexLock` fell `0.126 ms/f` to `0.330 ms/f`.
+  - **`b-ftrace`:** `e1CD90` fell `31.1%` to `0.972 ms/f` (not reproduced at Stage 4 ABBA: Stage 3d gave `20.2` / `21.9 us/job`). Havok join wait fell `0.163 ms/f` to `1.587 ms/f`, and `cellSyncMutexLock` fell `0.126 ms/f` to `0.330 ms/f`.
   - **Stage 3c backup:** `~/Developer/motorstorm-work/backups/2026-12-30-stage3c-682d60f-MotorStormRecomp` (SHA-256 `f966590220511dc4c0185bce7047c5b2146e3d14ecbec6d4762782c61b0f31b0`).
   - **Stage 3b backup:** `~/Developer/motorstorm-work/backups/2026-12-29-stage3b-10202a3-MotorStormRecomp` (SHA-256 `21654fcb5cef8a249ab8d37f3ac46d39fc852c83ba3c879a1b8bdce521104ea7`).
   - **Earlier backups:** `~/Developer/motorstorm-work/backups/2026-12-29-497b0f8-MotorStormRecomp` (`497b0f8` Stage 3, SHA-256 `0a1d9055523631c9c28da0e45784c75b8fa21bd0aacda2843e8ed52fe4dacef1`), `2026-12-29-fcc7813-MotorStormRecomp` (`a361c42e...`), `2026-12-28-e85352f-MotorStormRecomp`, `2026-12-25-1af0355-MotorStormRecomp`, `2026-12-23-4121f7e-MotorStormRecomp`, `2026-12-19-ce283e0-MotorStormRecomp`.
@@ -28,7 +36,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
   - Ships `ppu-ctx-trampoline-60` (`#60`), `spu-bi-fusion-51` (`#51`, `49/64` BI sites), and `e1540-4be0-neon-51` (`#51`, inlined `ms_e1540_4cc4_native`); old `havok-sync-wake-52` (`47a994b`) replaced cleanly by PR `#502`.
   - **`bench-stage3-ship` vs `a361c42e` (`fcc7813`):** `720p cpu` (3 pairs) `106.07` vs `104.13 FPS` (`+1.94 FPS` / `+1.86%` mean; median `107.82` vs `104.67`, `+3.15 FPS` / `+3.01%`, `2/3` pair wins); combined 6 pairs (`bench-stage3-clean-abba` + `bench-stage3-ship`) `107.16` vs `104.63 FPS` (`+2.53 FPS` / `+2.42%`, `5/6` won). `4k` `Auto` particles Pair 1 `98.72` vs `97.94 FPS` (`+0.78 FPS`); Pair 2 (`89.17` vs `95.94 FPS`) hit a 3-sec in-race `cbs=248/270/235` event at secs `155–157` mid-window (matched baseline `87.61 FPS` at `cbs=258/282/235`). `multi_race.py` `2/2` PASS (`rc=0`, `0` `newer-alias` / `rejected colour feedback` hits).
 - **`#110` (`B26` B8 alias fix, PR `#487`, `main` `744bcec`, runtime `0ffb223f`):** Included in `10202a3`; `seed_serial` tracks `eng_surface_get` reads so stale dead B8 surfaces no longer lock new `MAIN` rut maps at `serial=0` (live multi-race verification ready for play-test).
-- **2026-12-25 state (now superseded in `build/game` by Stage 3d):**
+- **2026-12-25 state (now superseded in `build/game` by Stage 4):**
   - Earlier `c0f5c08` (`ef8fb719`) commits below are all included in `10202a3`. FPS pairs here are A/B within one session; do not compare them across entries.
   - `#226` (`#138`/`#199`/`#210`): `bench.sh`/`run_race.py` fail on driver failure, early exit or a short sample window; guest frame times also when minimized; the running-game guard sees `MotorStormRecomp-<variant>`; `multi_race.py --help` prints usage and exits instead of starting a run.
   - `#227` (`#144`, `#222`–`#225`): fail-closed launcher; native WWS overlays register only when `MOTORSTORM_NATIVE_JOBS` is exactly `1`; `build_macos_1080p60.sh` honours `PS3RECOMP_DIR` (`EXTRA_CMAKE_ARGS` still wins); more tests wired into `tools/test_runtime.sh`.
@@ -115,7 +123,7 @@ Layout rules: `AGENTS.md`, section "Workspace layout".
 | Branch | `main` (protected default branch) on `origin` = github.com/Pepe424/motorstorm-macos-apple-silicon (public, standalone); changes land via `<type>/<topic>` branches and PRs |
 | Runtime (ps3recomp) | `vendor/ps3recomp` in the work tree = git worktree of `~/Developer/motorstorm-ps3/vendor/ps3recomp`, local branch `main`, on top of upstream ps3recomp `e85647a3`. The repo carries it as `patches/ps3recomp-local.patch` against `research/ps3recomp-commit.txt` |
 | Generated sources | `port/recompiled`, `port/spu` (gitignored; copied from the last build; `ppu_recomp.h` carries the always_inline accessors) |
-| Current binaries | `build/game/MotorStormRecomp` (`157,388,176 B`), Stage 3d Clang PGO. See the handoff above for its checksum, profile, and backup. |
+| Current binaries | `build/game/MotorStormRecomp` (`157,500,496 B`), Stage 4 Clang PGO (installed path only; no Stage 4 copy in `~/Developer/motorstorm-work/backups`, latest is Stage 3c). SHA-256 and profile are in `HANDOFF.md`. |
 | PGO profiles, traces, logs, benchmark output | `~/Developer/motorstorm-work/{profiles,traces,logs,bench}` |
 | Archived lines of work | tags `archive/macos-1080p60`, `archive/macos-1080p60-perf`, `archive/macos-translator-opt` (Antigravity), `archive/codex-macos-window-input` (pre-upstream fire and bike-shake fixes); runtime tags `archive/*` in the vendor repo |
 | Perf scripts | `tools/perf/` |
@@ -150,7 +158,7 @@ codesign --force --sign - build/pgo/MotorStormRecomp
 ./tools/play-1080p60.command
 ```
 
-`build/game/MotorStormRecomp` (`157,388,176 B`) is the installed Stage 3d binary. See the handoff above for its checksum, profile, and benchmarks.
+`build/game/MotorStormRecomp` (`157,500,496 B`) is the installed Stage 4 binary. See the handoff above for its checksum, profile, and benchmarks.
 
 ## Benchmarks (tools/perf)
 
@@ -289,7 +297,7 @@ out-of-line `vm_*_mm` accessors ~7% (fixed in 6fe73e8, not yet measured);
 
 View menu items are saved in the `com.motorstorm.ps3recomp` defaults suite;
 the env var overrides the saved value. "Off" switches exist for A/B tests.
-Rows tagged `#105`, `#181`, `#209`, `#215` or `#219` (along with `#110` PR `#487`, Stage 3 PR `#492`, `#369` PR `#496`, and `#52` PR `#502`) are all included in the installed Stage 3d game.
+Rows tagged `#105`, `#181`, `#209`, `#215` or `#219` (along with `#110` PR `#487`, Stage 3 PR `#492`, `#369` PR `#496`, and `#52` PR `#502`) are all included in the installed Stage 4 game.
 
 | Menu / env | What | Default |
 |---|---|---|
