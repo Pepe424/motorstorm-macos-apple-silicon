@@ -65,7 +65,7 @@ class Value:
         return self.checked[0]
 
 
-def translate(pc, body, fi_modes, early_exit):
+def translate(pc, body, fi_modes, early_exit, region=None):
     """Lifted function text -> native function text."""
     fi_modes = list(fi_modes)
     regs, live_in, written, out = {}, [], [], []
@@ -124,7 +124,7 @@ def translate(pc, body, fi_modes, early_exit):
         sources = [int(reg) for reg in GPR.findall(args)]
         values = [use(reg) for reg in sources]
         if op in FAST:
-            if any(v.scalar and not v.safe for v in values):
+            if not region and any(v.scalar and not v.safe for v in values):
                 # Neighbouring words may be integers: use the full exact helper.
                 define(dest, Value(scalar=True, clean=True), f'ms_e1cd90_v(ms_thread_{op[4:]}({text(args)}))')
                 continue
@@ -137,6 +137,26 @@ def translate(pc, body, fi_modes, early_exit):
                     value.ready = True
             operands = ', '.join(f'w{reg}' for reg in sources)
             define(dest, Value(safe=True, clean=True), f'ms_e1cd90_{op[4:]}(&seen, {operands})', fast=True)
+        elif op in MOVES and (not region or int(args.split(', ')[1]) == 0
+                              or (op == 'spu_rotqbyi' and int(args.split(', ')[1]) % 4 == 0)):
+            value, amount = values[0], int(args.split(', ')[1])
+            if amount == 0:
+                expr, control = f'r{sources[0]}', value.control
+            elif op == 'spu_rotqbyi' and amount % 4 == 0:
+                expr, control = f'vextq_u32(r{sources[0]}, r{sources[0]}, {amount // 4})', None
+            else:
+                raise ValueError(f'Unsupported move {line}')
+            moved = Value(scalar=value.scalar, control=control, clean=value.clean)
+            moved.checked = value.checked
+            define(dest, moved, expr)
+            if moved.control == 'loaded':
+                out.append(f'c{dest} = c{sources[0]};')
+        elif region:
+            # Regions allow arbitrary SHUFB controls and live-in bits. An
+            # integer operation may synthesize a fresh FP exponent.
+            if op == 'spu_shufb':
+                op = 'ms_spu_shufb_neon'
+            define(dest, Value(), f'ms_e1cd90_v({op}({text(args)}))')
         elif op == 'spu_fi':
             mode, x = fi_modes.pop(0), sources[0]
             estimates = [e for e in re.findall(r'/\* (\w+) (\d+) -> (\d+) \*/', '\n'.join(out))
@@ -161,19 +181,6 @@ def translate(pc, body, fi_modes, early_exit):
                 define(dest, merged, f'ms_e1cd90_shufb(r{a}, r{b}, c{control})')
             else:
                 raise ValueError(f'Unknown shuffle control {line}')
-        elif op in MOVES:
-            value, amount = values[0], int(args.split(', ')[1])
-            if amount == 0:
-                expr, control = f'r{sources[0]}', value.control
-            elif op == 'spu_rotqbyi' and amount % 4 == 0:
-                expr, control = f'vextq_u32(r{sources[0]}, r{sources[0]}, {amount // 4})', None
-            else:
-                raise ValueError(f'Unsupported move {line}')
-            moved = Value(scalar=value.scalar, control=control, clean=value.clean)
-            moved.checked = value.checked
-            define(dest, moved, expr)
-            if moved.control == 'loaded':
-                out.append(f'c{dest} = c{sources[0]};')
         elif op == 'spu_ls_read128':
             loaded = re.fullmatch(r'ctx, 0x210[678]0', args)
             define(dest, Value(control='loaded' if loaded else None), f'ms_e1cd90_v({op}({text(args)}))')
@@ -198,24 +205,25 @@ def translate(pc, body, fi_modes, early_exit):
                 out[-1] += f' /* {op} {sources[0]} -> {dest} */'
         else:
             raise ValueError(f'Unsupported operation {line}')
-    if early_exit is not None or fi_modes or not exits:
+    if early_exit is not None or fi_modes or (not region and not exits):
         raise ValueError(f'0x{pc:X} no longer matches its audited shape')
 
     used = sorted(regs)
     declare = ', '.join(f'r{r}, w{r}' for r in used)
     controls = ', '.join(f'c{r}' for r in sorted({int(r) for r in re.findall(r'\bc(\d+) =', '\n'.join(out))}))
-    lines = ['uint32_t next_pc; void (*next)(spu_context*);',
-             'if (!ms_e1cd90_rtz()) return 0;',
-             'ms_e1cd90_range seen = {vdupq_n_u32(0), vdupq_n_u32(~0u)};',
-             f'uint32x4_t {declare};', f'uint8x16_t {controls};',
+    lines = ([] if region else ['uint32_t next_pc; void (*next)(spu_context*);',
+                                'if (!ms_e1cd90_rtz()) return 0;'])
+    lines += ['ms_e1cd90_range seen = {vdupq_n_u32(0), vdupq_n_u32(~0u)};',
+             f'uint32x4_t {declare};', *([f'uint8x16_t {controls};'] if controls else []),
              *(f'r{r} = w{r} = vld1q_u32(ctx->gpr[{r}]._u32);' for r in live_in), *out,
              'if (!ms_e1cd90_exact(seen)) goto bail;',
              *(f'vst1q_u32(ctx->gpr[{r}]._u32, r{r});' for r in written),
-             'ctx->pc = next_pc; g_spu_trampoline_fn = next;', 'return 1;']
+             *([] if region else ['ctx->pc = next_pc; g_spu_trampoline_fn = next;']), 'return 1;']
     # Undo in reverse order: two stores may hit the same quadword.
     undo = [f'spu_ls_write128(ctx, at{i}, was{i});' for i in reversed(range(stores))]
     tail = ['bail:', *undo, 'return 0;']
-    return (f'static __attribute__((noinline)) int ms_e1cd90_native_{pc:08X}(spu_context* ctx) {{\n'
+    helper = region or f'ms_e1cd90_native_{pc:08X}'
+    return (f'static __attribute__((noinline)) int {helper}(spu_context* ctx) {{\n'
             + ''.join(line + '\n' if line.endswith(':') else f'    {line}\n' for line in lines + tail) + '}\n')
 
 
