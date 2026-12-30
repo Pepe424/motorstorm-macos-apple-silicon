@@ -758,6 +758,24 @@ if(MOTORSTORM_SPU_4BE0_NATIVE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IO
     endif()
 endif()
 
+# Runs on the #358 output, which then stands in for SUPPORT_SPECIALIZED below.
+option(MOTORSTORM_SPU_E1CD90_NEON "Native ARM64 NEON bodies for e1CD90 1CA70/1D008 on macOS" ON)
+if(MOTORSTORM_SPU_E1CD90_NEON AND MOTORSTORM_SPU_THREAD_RTZ AND SUPPORT_SPECIALIZED AND NOT IOS AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(E1CD90_SPECIALIZED "${CMAKE_CURRENT_BINARY_DIR}/spu_e1cd90_neon.c")
+    add_custom_command(OUTPUT "${E1CD90_SPECIALIZED}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1cd90_neon.py"
+            --input "${SUPPORT_SPECIALIZED}" --output "${E1CD90_SPECIALIZED}"
+        DEPENDS "${SUPPORT_SPECIALIZED}" "${CMAKE_CURRENT_SOURCE_DIR}/spu_e1cd90_neon.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1cd90_neon.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_lift_compat.py"
+        VERBATIM)
+    list(REMOVE_ITEM SPU_SOURCES "${SUPPORT_SPECIALIZED}")
+    list(APPEND SPU_SOURCES "${E1CD90_SPECIALIZED}")
+    set(SUPPORT_SPECIALIZED "${E1CD90_SPECIALIZED}")
+endif()
+
 add_library(${PROJECT_NAME} STATIC
     main.cpp
     gpu_read_sync.cpp

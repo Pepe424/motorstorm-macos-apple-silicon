@@ -1,8 +1,8 @@
 #pragma once
 /* Exact SPU float helpers for a host thread whose FPCR is already
  * round-toward-zero. Ordinary singles use one NEON instruction; rare
- * extended/overflow lanes use a wider exact ARM operation, with the integer
- * SPU implementation retained for comparison. These are
+ * extended/overflow lanes run the same exact operation at 1/4 scale, with the
+ * integer SPU implementation retained for comparison. These are
  * not IEEE round-to-nearest approximations.
  *
  * Bind the rounding mode only around lifted/interpreted SPU execution
@@ -91,6 +91,57 @@ static inline __attribute__((always_inline)) uint32x4_t ms_thread_fix3(
 static inline __attribute__((always_inline)) uint32x4_t ms_thread_normalize(uint32x4_t x)
 {
     return vandq_u32(x, vcgeq_u32(vshlq_n_u32(x, 1), vdupq_n_u32(0x01000000u)));
+}
+
+/* Exact SPU a+b (op 0), a*b (1), a*b+c (2), a*b-c (3), c-a*b (4) for the lanes
+ * the ordinary path rejects: an operand of biased exponent 255 (finite on the
+ * SPU, Inf/NaN to the host) or an ordinary result >= 0x7f7fffff. Other lanes
+ * are unspecified. One branch-free single-precision pass at 1/4 scale under
+ * FPCR=RTZ; the scale is taken off the larger factor and off the added term.
+ *  - A zero factor makes the result the addend itself, selected at the end.
+ *  - Otherwise the largest term has biased exponent >= 129: the least nonzero
+ *    product with a 255 operand is 0x7f800000 * 0x00800000 = 4.0. Cancellation
+ *    needs terms of similar size, and a product's lowest bit is at most 47
+ *    below its top, so a nonzero difference keeps exponent >= 129 - 47 = 82,
+ *    80 at 1/4 scale: nothing becomes subnormal. A term
+ *    of exponent 1 or 2 cannot be scaled and becomes the smallest normal; only
+ *    its sign and non-zeroness can reach a truncated result.
+ *  - Above the SPU range the scaled result has exponent 254 or RTZ-clamps to
+ *    0x7f7fffff; vqaddq_s32 then saturates it to Smax = 0x7fffffff.
+ *  - A smaller factor of exponent 255 implies a larger one of 255 and a
+ *    saturated product; clamping it to 0x7f7fffff keeps that and avoids NaN. */
+static inline __attribute__((always_inline)) uint32x4_t ms_spu_wide_op(
+    uint32x4_t a, uint32x4_t b, uint32x4_t c, unsigned op)
+{
+    const uint32x4_t sign = vdupq_n_u32(0x80000000u), smin = vdupq_n_u32(0x00800000u);
+    const uint32x4_t quarter = vdupq_n_u32(2u << 23);
+    if (op == 0) c = b;
+    if (op == 3) c = veorq_u32(c, sign);
+    if (op == 4) a = veorq_u32(a, sign);
+    const uint32x4_t am = vbicq_u32(a, sign), bm = vbicq_u32(b, sign), cm = vbicq_u32(c, sign);
+    const uint32x4_t term = vbslq_u32(sign, c, vandq_u32(vmaxq_u32(vqsubq_u32(cm, quarter), smin),
+                                                      vcgeq_u32(cm, smin)));
+    const uint32x4_t small = vminq_u32(am, bm), product = vcgeq_u32(small, smin);
+    const uint32x4_t big = vmaxq_u32(vqsubq_u32(op == 0 ? am : vmaxq_u32(am, bm), quarter), smin);
+    uint32x4_t r;
+    if (op == 0) {
+        r = vbslq_u32(sign, a, vandq_u32(big, vcgeq_u32(am, smin)));
+        __asm__ volatile("fadd %0.4s, %0.4s, %1.4s" : "+w"(r) : "w"(term));
+    } else {
+        const uint32x4_t factor = vbslq_u32(sign, veorq_u32(a, b), vminq_u32(small, vdupq_n_u32(0x7f7fffffu)));
+        if (op == 1) {
+            __asm__ volatile("fmul %0.4s, %1.4s, %2.4s" : "=w"(r) : "w"(big), "w"(factor));
+        } else {
+            r = term;
+            __asm__ volatile("fmla %0.4s, %1.4s, %2.4s" : "+w"(r) : "w"(big), "w"(factor));
+        }
+    }
+    const uint32x4_t mag = vbicq_u32(r, sign);
+    r = vbslq_u32(sign, r, vreinterpretq_u32_s32(vqaddq_s32(vreinterpretq_s32_u32(mag),
+                                                          vreinterpretq_s32_u32(quarter))));
+    if (op == 1) return vandq_u32(r, product);
+    r = vandq_u32(r, vtstq_u32(mag, mag));
+    return op == 0 ? r : vbslq_u32(product, r, vandq_u32(c, vcgeq_u32(cm, smin)));
 }
 
 #define MS_THREAD_BINARY(NAME, INSTRUCTION, OP) \
