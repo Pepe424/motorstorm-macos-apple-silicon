@@ -658,7 +658,7 @@ if(MOTORSTORM_JOB_MERGE)
     endforeach()
 endif()
 
-option(MOTORSTORM_SPU_BI_FUSION "Fuse constant-target bi edges in the macOS e1540 job (#51)" OFF)
+option(MOTORSTORM_SPU_BI_FUSION "Fuse constant-target bi edges in the macOS e1540, e1CD90 and e12230 jobs (#51)" OFF)
 if(MOTORSTORM_SPU_BI_FUSION)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         message(FATAL_ERROR "MOTORSTORM_SPU_BI_FUSION is restricted to macOS builds")
@@ -825,6 +825,47 @@ if(MOTORSTORM_SPU_NEON_LEAVES AND SPU_SOURCES AND CMAKE_SYSTEM_NAME STREQUAL "Da
     endforeach()
 endif()
 
+# Last pass of both chains: the hash checks of the passes above still see the
+# lift, and only bi statements change here.
+if(MOTORSTORM_SPU_BI_FUSION)
+    set(E12230_LIFT "${SPU_DIR}/jobmod_be896a6374ba_e12230/spu_recomp.c")
+    foreach(module IN ITEMS jobmod_cf284ea1fded_e1CD90 jobmod_be896a6374ba_e12230)
+        set(BI_LAST_INPUT "")
+        if(module STREQUAL "jobmod_cf284ea1fded_e1CD90")
+            set(candidates "${SUPPORT_SPECIALIZED}")
+        else()
+            set(candidates "${E12230_NEON_LEAVES}" "${WWS_CHAIN_OUTPUT}" "${GEOMETRY_OUTPUT}" "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c"
+                "${CMAKE_CURRENT_BINARY_DIR}/${module}_scopes.c" "${CULL_SPECIALIZED}" "${E12230_LIFT}")
+        endif()
+        foreach(candidate IN LISTS candidates)   # every pass replaces its input in SPU_SOURCES
+            if(candidate AND candidate IN_LIST SPU_SOURCES)
+                set(BI_LAST_INPUT "${candidate}")
+                break()
+            endif()
+        endforeach()
+        if(NOT BI_LAST_INPUT)
+            message(FATAL_ERROR "MOTORSTORM_SPU_BI_FUSION requires the lifted ${module} in SPU_DIR")
+        endif()
+        set(BI_LAST_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${module}_bi.c")
+        add_custom_command(OUTPUT "${BI_LAST_OUTPUT}"
+            BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/${module}_bi.json"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+                --module "${module}" --input "${BI_LAST_INPUT}" --original "${SPU_DIR}/${module}/spu_recomp.c"
+                --registry "${SPU_DIR}/jobmods_register.c" --generate "${BI_LAST_OUTPUT}"
+            DEPENDS "${BI_LAST_INPUT}" "${SPU_DIR}/${module}/spu_recomp.c" "${SPU_DIR}/jobmods_register.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_job_merge.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_native_geometry.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_lift_compat.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/spu_bi_fusion.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/spu_job_merge.h"
+            VERBATIM)
+        list(REMOVE_ITEM SPU_SOURCES "${BI_LAST_INPUT}")
+        list(APPEND SPU_SOURCES "${BI_LAST_OUTPUT}")
+        list(APPEND BI_LAST_OUTPUTS "${BI_LAST_OUTPUT}")
+    endforeach()
+endif()
+
 add_library(${PROJECT_NAME} STATIC
     main.cpp
     gpu_read_sync.cpp
@@ -929,6 +970,12 @@ endif()
 if(MOTORSTORM_SPU_BI_FUSION)
     set_property(SOURCE "${BI_FUSION_OUTPUT}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/jobmod_aeb1309d94e0_e1540")
+    foreach(module IN ITEMS jobmod_cf284ea1fded_e1CD90 jobmod_be896a6374ba_e12230)
+        set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${module}_bi.c" APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${module}")
+        set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${module}_bi.c" APPEND PROPERTY
+            COMPILE_OPTIONS "-ffp-contract=off")
+    endforeach()
 endif()
 
 if(MOTORSTORM_NATIVE_GEOMETRY)
@@ -1360,6 +1407,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
         "${SPU_DIR}/jobmod_cf284ea1fded_e1CD90/spu_recomp.c"
         "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c"
         "${BI_FUSION_OUTPUT}"
+        ${BI_LAST_OUTPUTS}
         "${E1540_SPECIALIZED}"
         "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
         if(hot_src AND (hot_src IN_LIST SPU_SOURCES OR EXISTS "${hot_src}"))
