@@ -99,8 +99,11 @@ static inline __attribute__((always_inline)) uint32x4_t ms_thread_normalize(uint
  * are unspecified. One branch-free single-precision pass at 1/4 scale under
  * FPCR=RTZ; the scale is taken off the larger factor and off the added term.
  *  - A zero factor makes the result the addend itself, selected at the end.
- *  - Otherwise the largest term has exponent >= 190, so every bit of the exact
- *    result has exponent >= 18: nothing becomes subnormal at 1/4 scale. A term
+ *  - Otherwise the largest term has biased exponent >= 129: the least nonzero
+ *    product with a 255 operand is 0x7f800000 * 0x00800000 = 4.0. Cancellation
+ *    needs terms of similar size, and a product's lowest bit is at most 47
+ *    below its top, so a nonzero difference keeps exponent >= 129 - 47 = 82,
+ *    80 at 1/4 scale: nothing becomes subnormal. A term
  *    of exponent 1 or 2 cannot be scaled and becomes the smallest normal; only
  *    its sign and non-zeroness can reach a truncated result.
  *  - Above the SPU range the scaled result has exponent 254 or RTZ-clamps to

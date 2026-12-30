@@ -14,8 +14,10 @@ BLOCKS = (0x1CDE8, 0x1CFB0, 0x1D1A8, 0x1D1D8)  # lifted blocks between the two n
 
 
 def find_source(explicit):
-    for path in filter(None, (explicit, ROOT / 'port/spu' / spec.MODULE / 'spu_recomp.c',
-                              ROOT.parent / 'macos/port/spu' / spec.MODULE / 'spu_recomp.c')):
+    if explicit:
+        return explicit  # reading it fails if it is missing; never test another file instead
+    for path in (ROOT / 'port/spu' / spec.MODULE / 'spu_recomp.c',
+                 ROOT.parent / 'macos/port/spu' / spec.MODULE / 'spu_recomp.c'):
         if path.is_file():
             return path
     raise SystemExit(f'Could not locate {spec.MODULE}/spu_recomp.c; pass --source')

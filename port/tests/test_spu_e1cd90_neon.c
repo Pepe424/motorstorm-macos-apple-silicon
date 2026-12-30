@@ -28,6 +28,7 @@ void FN(1D198)(spu_context* ctx) { (void)ctx; }
 
 static uint64_t rng = 0x9e3779b97f4a7c15ull;
 static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)(rng >> 16); }
+enum { FZ = 1 << 24 };
 static uint64_t read_fpcr(void) { uint64_t r; __asm__ volatile("mrs %0, fpcr" : "=r"(r)); return r; }
 static void write_fpcr(uint64_t v) { __asm__ volatile("msr fpcr, %0" :: "r"(v) : "memory"); }
 static double now(void)
@@ -66,8 +67,8 @@ static void setup(spu_context* ctx, uint8_t* ls, kind_t kind)
     u128 control[3] = {{._u32 = {0x04050607u, 0x08090A0Bu, 0x00010203u, 0x0C0D0E0Fu}},
                        {._u32 = {0x08090A0Bu, 0x00010203u, 0x04050607u, 0x0C0D0E0Fu}},
                        {._u32 = {0x00010203u, 0x04050607u, 0x08090A0Bu, 0x1C1D1E1Fu}}};
-    const uint32_t odd = rnd() & 63;
     for (unsigned k = 0; k < 3; ++k) {
+        const uint32_t odd = rnd() & 255;
         for (unsigned i = 0; odd < 2 && i < 16; ++i) control[k]._u8[i] = (uint8_t)(rnd() & (odd ? 0x1f : 0xff));
         if (odd == 2) for (unsigned i = 0; i < 4; ++i) control[k]._u32[i] = 0x00010203u + 0x04040404u * (rnd() & 7);
         spu_ls_write128(ctx, 0x21060u + k * 16u, control[k]);
@@ -105,19 +106,68 @@ static block_t run(spu_context* ctx, block_t start, int chain, int native)
 
 static uint8_t ls_init[SPU_LS_SIZE], ls_ref[SPU_LS_SIZE], ls_got[SPU_LS_SIZE], ls_try[SPU_LS_SIZE];
 
-static void check(uint64_t rtz, uint32_t id, kind_t kind, block_t start, int chain, uint32_t native[KINDS])
+/* Calls the native body alone on `init` with ls_init: it either completes or
+ * leaves local store, context, trampoline and FPCR untouched. */
+static int try_native(uint64_t fpcr, block_t start, const spu_context* init, const char* what)
 {
-    static spu_context ref, got, attempt;
+    static spu_context before, attempt;
+    memcpy(ls_try, ls_init, SPU_LS_SIZE);
+    before = *init;
+    before.ls = ls_try;
+    attempt = before;
+    g_spu_trampoline_fn = NULL;
+    write_fpcr(fpcr);
+    const int done = start == FN(1CA70) ? ms_e1cd90_native_0001CA70(&attempt) : ms_e1cd90_native_0001D008(&attempt);
+    if (!done && (g_spu_trampoline_fn || read_fpcr() != fpcr || memcmp(&before, &attempt, sizeof before) ||
+                  memcmp(ls_try, ls_init, SPU_LS_SIZE))) {
+        fprintf(stderr, "FAIL %s: declined run left state behind\n", what);
+        abort();
+    }
+    return done;
+}
+
+/* From a state the native body completes, one bad control word or a host
+ * rounding mode other than RTZ must each be enough to decline. */
+static void check_declines(uint64_t rtz, block_t start)
+{
+    /* Swapped bytes, a byte of another word, a constant selector: all in the low
+     * mantissa bytes, so that no range check can decline in the validator's place. */
+    static const uint32_t bad[] = {0x00000101u, 0x0000000cu, 0x00000080u};
+    const uint64_t nearest = rtz & ~0xc00000ull;
+    const uint64_t modes[] = {nearest, nearest | 0x400000u, nearest | 0x800000u, nearest | FZ};
+    static spu_context ctx;
+    do setup(&ctx, ls_init, PHYSICAL); while (!try_native(rtz, start, &ctx, "setup"));
+    for (uint32_t at = 0x21060u; at < 0x21090u; at += 4) for (unsigned k = 0; k < 3; ++k) {
+        char what[48];
+        snprintf(what, sizeof what, "control word 0x%x ^ 0x%x", at, bad[k]);
+        const uint32_t good = spu_ls_read32(&ctx, at);
+        spu_ls_write32(&ctx, at, good ^ bad[k]);
+        if (try_native(rtz, start, &ctx, what)) { fprintf(stderr, "FAIL %s accepted\n", what); abort(); }
+        spu_ls_write32(&ctx, at, good);
+    }
+    for (unsigned k = 0; k < sizeof modes / sizeof modes[0]; ++k) {
+        char what[48];
+        snprintf(what, sizeof what, "FPCR 0x%llx", (unsigned long long)modes[k]);
+        const int done = try_native(modes[k], start, &ctx, what);
+        write_fpcr(rtz);
+        if (done) { fprintf(stderr, "FAIL %s accepted\n", what); abort(); }
+    }
+    assert(try_native(rtz, start, &ctx, "restored"));
+}
+
+static void check(uint64_t fpcr, uint32_t id, kind_t kind, block_t start, int chain, uint32_t native[KINDS])
+{
+    static spu_context ref, got, init;
     setup(&ref, ls_init, kind);
     memcpy(ls_ref, ls_init, SPU_LS_SIZE);
     memcpy(ls_got, ls_init, SPU_LS_SIZE);
-    got = attempt = ref;
+    got = init = ref;
     ref.ls = ls_ref;
     got.ls = ls_got;
-    write_fpcr(rtz);
+    write_fpcr(fpcr);
     const block_t want = run(&ref, start, chain, 0), have = run(&got, start, chain, 1);
     got.ls = ref.ls;
-    const char* what = want != have ? "trampoline" : read_fpcr() != rtz ? "FPCR"
+    const char* what = want != have ? "trampoline" : read_fpcr() != fpcr ? "FPCR"
         : memcmp(ls_ref, ls_got, SPU_LS_SIZE) ? "local store" : memcmp(&ref, &got, sizeof ref) ? "context" : NULL;
     if (what) {
         fprintf(stderr, "FAIL case %u (%s, %s): %s differs\n", id, kind_name[kind],
@@ -129,19 +179,9 @@ static void check(uint64_t rtz, uint32_t id, kind_t kind, block_t start, int cha
         abort();
     }
     if (chain) return;
-    /* Call the native body alone: it either completes or leaves no trace. */
-    static spu_context before;
-    memcpy(ls_try, ls_init, SPU_LS_SIZE);
-    attempt.ls = ls_try;
-    before = attempt;
-    g_spu_trampoline_fn = NULL;
-    const int done = start == FN(1CA70) ? ms_e1cd90_native_0001CA70(&attempt) : ms_e1cd90_native_0001D008(&attempt);
-    native[kind] += (uint32_t)done;
-    if (!done && (g_spu_trampoline_fn || read_fpcr() != rtz || memcmp(&before, &attempt, sizeof before) ||
-                  memcmp(ls_try, ls_init, SPU_LS_SIZE))) {
-        fprintf(stderr, "FAIL case %u: declined run left state behind\n", id);
-        abort();
-    }
+    char what_case[24];
+    snprintf(what_case, sizeof what_case, "case %u", id);
+    native[kind] += (uint32_t)try_native(fpcr, start, &init, what_case);
 }
 
 /* Best of 9 over 64 states that the native body completes (or, for STILL,
@@ -191,9 +231,11 @@ int main(int argc, char** argv)
     uint32_t native_a[KINDS] = {0}, native_b[KINDS] = {0};
     for (uint32_t i = 0; i < cases; ++i) {
         const kind_t kind = (kind_t)(i % KINDS);
-        check(rtz, i, kind, FN(1CA70), 0, native_a);
-        check(rtz, i, kind, FN(1D008), 0, native_b);
-        check(rtz, i, kind, FN(1CA70), 1, NULL);
+        /* The guard accepts RTZ with FZ, as the SPU flushes tiny results too. */
+        const uint64_t mode = i / KINDS % 8 ? rtz : rtz | FZ;
+        check(mode, i, kind, FN(1CA70), 0, native_a);
+        check(mode, i, kind, FN(1D008), 0, native_b);
+        check(mode, i, kind, FN(1CA70), 1, NULL);
     }
     printf("PASS %u cases (1CA70, 1D008 and the 1CA70..1D198 chain): local store, context, trampoline, FPCR\n", cases * 3);
     for (unsigned k = 0; k < KINDS; ++k)
@@ -202,13 +244,9 @@ int main(int argc, char** argv)
     /* The comparison above means nothing if the native bodies always decline. */
     assert(native_a[PHYSICAL] > cases / KINDS * 9 / 10 && native_b[PHYSICAL] > cases / KINDS * 9 / 10);
 
-    /* Round-to-nearest host mode: both must decline untouched. */
-    static spu_context ctx, before;
-    setup(&ctx, ls_init, PHYSICAL);
-    before = ctx;
-    write_fpcr(host & ~0xc00000ull);
-    assert(!ms_e1cd90_native_0001CA70(&ctx) && !ms_e1cd90_native_0001D008(&ctx));
-    assert(!memcmp(&before, &ctx, sizeof ctx));
+    check_declines(rtz, FN(1CA70));
+    check_declines(rtz, FN(1D008));
+    puts("PASS 36 single bad control words and 4 non-RTZ host modes per body: declined, complete state untouched");
 
     bench(rtz, PHYSICAL, FN(1CA70), "1CA70");
     bench(rtz, PHYSICAL, FN(1D008), "1D008");
