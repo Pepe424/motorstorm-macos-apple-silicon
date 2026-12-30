@@ -78,7 +78,8 @@ PPU stores must invalidate SPU reservations (`GETLLAR`/`PUTLLC`) on the same
   starving lock holders or QoS-33 Havok PPU workers.
 - `SPU_LOCKLINE_SPIN=N` (default 64, macOS) tries each of those host locks up to
   N times before parking; 0 parks at once. N is digits only and is clamped to
-  1024; any other text is reported on stderr and means 64. `bench.sh cpu`, 64
+  1024; any other text is reported on stderr and means 64. `bench.sh cpu` on the
+  screening build (an earlier binary, see the SPURS handoff section below), 64
   against 0: 114.67 vs 110.47 FPS, p95 11.60 vs 12.48 ms (two pairs, both
   positive). 16 gained 3.4 FPS in its own two pairs; 16 and 64 were not compared
   directly. The synthetic lock fixture shows the opposite: 64 and 256 are 2 to 4
@@ -122,13 +123,21 @@ shutdown can arrive before the worker parks without being lost
 (`spurs_slot_signal`, `spurs_slot_take`). Shipped in runtime `7ab974fd`, not
 measured in isolation. `SPURS_TARGETED_WAKE=1` wakes only the worker given work,
 not all five (race start 41 -> 43 FPS).
-A finishing worker in this mode always unlocks the instance once, then signals
-without relocking. `bench.sh cpu` against the old relock: 112.47 vs 110.56 FPS,
-p95 11.69 vs 12.50 ms (two pairs, both positive). Together with
-`SPU_LOCKLINE_SPIN=64`, against the build before both: 114.10 vs 109.49 FPS over
-four pairs (three positive, one -0.90), and in one trace each, Havok mutex wait
-0.079 vs 0.262 ms per frame (#51). A spin of 64 on the instance lock itself was
-flat (-0.03 FPS) and was removed.
+With targeted wake and inline admission (`SPURS_INLINE_ADMIT=1`, the default), a
+finishing worker admits the next work under the instance lock, unlocks once, then
+signals the chosen workers without relocking. With `SPURS_INLINE_ADMIT=0`, or
+while stopping, it wakes the coordinator under the lock instead.
+
+These `bench.sh cpu` numbers come from the screening build: an earlier binary
+that still had the since-removed `SPURS_SIGNAL_RELOCK` and `SPURS_LOCK_SPIN`
+switches. The final code has not been benchmarked yet (#51).
+
+- `SPURS_SIGNAL_RELOCK=0` (now the only behavior) against the old relock: 112.47
+  vs 110.56 FPS, p95 11.69 vs 12.50 ms (two pairs, both positive).
+- `SPURS_SIGNAL_RELOCK=0` with `SPU_LOCKLINE_SPIN=64`, against the build before
+  both: 114.10 vs 109.49 FPS over four pairs (three wins, one loss of 0.90). In
+  one trace each, Havok mutex wait was 0.079 vs 0.262 ms per frame.
+- A spin of 64 on the instance lock itself was flat (-0.03 FPS) and was removed.
 
 ### SPU glue fast paths
 

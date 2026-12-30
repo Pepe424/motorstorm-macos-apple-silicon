@@ -44552,7 +44552,7 @@ index d683c247..424619a7 100644
  extern "C" uint8_t  vm_read8 (uint64_t a){ return *(uint8_t*) (vm_base + a); }
 diff --git a/runtime/spu/lockline_spin.h b/runtime/spu/lockline_spin.h
 new file mode 100644
-index 00000000..ab159281
+index 00000000..7cadb999
 --- /dev/null
 +++ b/runtime/spu/lockline_spin.h
 @@ -0,0 +1,28 @@
@@ -44560,7 +44560,6 @@ index 00000000..ab159281
 +#ifndef PS3RECOMP_LOCKLINE_SPIN_H
 +#define PS3RECOMP_LOCKLINE_SPIN_H
 +
-+#include <limits.h>
 +#include <stdio.h>
 +#include <stdlib.h>
 +#include <string.h>
@@ -44570,12 +44569,13 @@ index 00000000..ab159281
 +#define SPU_LOCKLINE_SPIN_MAX 1024u
 +
 +/* Decimal digits only, clamped to the maximum. NULL (unset) gives the default;
-+ * any other text, including a value that overflows, is reported and gives it too. */
++ * any other text is reported and gives it too. */
 +static inline unsigned spu_lockline_spin_parse(const char* text)
 +{
 +    if (!text) return SPU_LOCKLINE_SPIN_DEFAULT;
++    /* Overflow saturates at ULONG_MAX, so the clamp below covers it. */
 +    const unsigned long n = strtoul(text, NULL, 10);
-+    if (!*text || text[strspn(text, "0123456789")] || n == ULONG_MAX) {
++    if (!*text || text[strspn(text, "0123456789")]) {
 +        fprintf(stderr, "[lock] SPU_LOCKLINE_SPIN=\"%s\" is not a spin count; using %u\n",
 +                text, SPU_LOCKLINE_SPIN_DEFAULT);
 +        return SPU_LOCKLINE_SPIN_DEFAULT;
@@ -57598,7 +57598,7 @@ index e1e0287f..79dedf17 100644
                                 uint64_t d2, uint64_t d3)
 diff --git a/runtime/spu/tests/test_spu_lockline_host.c b/runtime/spu/tests/test_spu_lockline_host.c
 new file mode 100644
-index 00000000..60c8f801
+index 00000000..1af22853
 --- /dev/null
 +++ b/runtime/spu/tests/test_spu_lockline_host.c
 @@ -0,0 +1,96 @@
@@ -57660,7 +57660,7 @@ index 00000000..60c8f801
 +    static const struct { const char* text; unsigned n; } cases[] = {
 +        {NULL, 64}, {"0", 0}, {"16", 16}, {"1024", 1024}, {"1025", 1024}, {"2147483647", 1024},
 +        {"", 64}, {"-1", 64}, {"+1", 64}, {" 1", 64}, {"junk", 64}, {"256junk", 64}, {"256 ", 64},
-+        {"18446744073709551615", 64}, {"99999999999999999999999", 64},
++        {"18446744073709551615", 1024}, {"99999999999999999999999", 1024},
 +    };
 +    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i)
 +        assert(spu_lockline_spin_parse(cases[i].text) == cases[i].n);
