@@ -79,6 +79,11 @@ PPU stores must invalidate SPU reservations (`GETLLAR`/`PUTLLC`) on the same
 - `SPU_GETLLAR_FAST=0` turns off the lock-free re-issued `GETLLAR` (default on,
   macOS): while the reservation is live, up to 64 repeats in a row are served
   from its snapshot. Not benchmarked yet (#52).
+- `SPU_GETLLAR_WAIT=0` turns off the wait inside that path (default on, macOS
+  14.4+): after 8 repeats the SPU polls its own `resv_valid` for ~45 us without
+  the lock, then parks on it for at most 50 us. A coherent write wakes it, and
+  a timeout reads memory again (~110 us in total). Off, it takes the lock after 64 repeats. Not
+  benchmarked in the game yet (#52).
 - `SPU_HOST_WAIT_ULOCK=0` returns parked PPU word waits (`cellSyncMutexLock`,
   the Havok counting semaphore) to the condition variable. The default on macOS
   14.4+ is `os_sync_wait_on_address`, woken by SPU `PUTLLC` as well as PPU
