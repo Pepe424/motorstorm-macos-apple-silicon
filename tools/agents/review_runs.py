@@ -24,7 +24,7 @@ THRESHOLD = 0.8
 STAMP_VERSION = 1
 # (regex on failure cause, signature, advice); first match wins.
 SIGNATURES = (
-    (r"sandbox blocked|sandbox.*(not permitted|permission denied)|operation not permitted|worktree directory not found|no_credential",
+    (r"sandbox[ -]blocked|sandbox-(?:claude|codex-config)|sandbox[^\n;:]*(?:not permitted|permission denied)|operation not permitted|worktree directory not found|no_credential",
      "sandbox block",  # before permission: "sandbox permission denied" is a sandbox block
      "Launch headless executors outside the sandbox; sandboxed runs cannot read ~/.claude or ~/.codex."),
     (r"usage limit|rate limit|hit your limit|\bquota\b|\b429\b", "quota limit",
@@ -43,8 +43,21 @@ def _s(v):
 def _n(v):
     if not isinstance(v, (int, float)) or isinstance(v, bool):
         return None
+    return _fin(v)
+
+
+def _fin(v):
+    """v if finite and float-representable, else None (NaN/inf/huge ints would crash or print Infinity)."""
     try:
-        return v if math.isfinite(float(v)) else None  # NaN/inf/huge ints would crash or print Infinity
+        return v if v is not None and math.isfinite(float(v)) else None
+    except OverflowError:
+        return None
+
+
+def _agg(fn, xs):
+    """Aggregate that overflows to None (unknown) instead of inf or OverflowError."""
+    try:
+        return _fin(fn(xs)) if xs else None
     except OverflowError:
         return None
 
@@ -121,8 +134,8 @@ def routing(runs: list[dict], min_samples: int) -> list[dict]:
             "runs": len(g), "unmarked": sum(r["outcome"] is None for r in g),
             "graded": graded, "limit": n["limit"], "fixed": n["fixed"],
             "pass_rate": n["kept"] / graded if graded else None,
-            "median_wall_s": statistics.median(wall) if wall else None, "total_wall_s": sum(wall),
-            "median_cost": statistics.median(cost) if cost else None, "total_cost": sum(cost) if cost else None, "cost_n": len(cost),
+            "median_wall_s": _agg(statistics.median, wall), "total_wall_s": _agg(sum, wall) if wall else 0,
+            "median_cost": _agg(statistics.median, cost), "total_cost": _agg(sum, cost), "cost_n": len(cost),
         })
     best: dict[str, tuple] = {}
     for row in rows:
@@ -164,10 +177,10 @@ def failures(runs: list[dict]) -> list[dict]:
     advice = {name: text for _, name, text in SIGNATURES}
     rows = []
     for s, g in groups.items():
-        cost = _nums(g, "cost")
-        rows.append({"signature": s, "count": len(g), "wasted_cost": sum(cost) if cost else None, "cost_n": len(cost),
-                     "wasted_wall_s": sum(_nums(g, "wall_s")), "advice": advice.get(s)})
-    return sorted(rows, key=lambda x: (-x["count"], -(x["wasted_cost"] or 0.0), -x["wasted_wall_s"], x["signature"]))
+        cost, wall = _nums(g, "cost"), _nums(g, "wall_s")
+        rows.append({"signature": s, "count": len(g), "wasted_cost": _agg(sum, cost), "cost_n": len(cost),
+                     "wasted_wall_s": _agg(sum, wall) if wall else 0, "advice": advice.get(s)})
+    return sorted(rows, key=lambda x: (-x["count"], -(x["wasted_cost"] or 0.0), -(x["wasted_wall_s"] or 0.0), x["signature"]))
 
 
 def advisory(routes: list[dict], fails: list[dict]) -> list[str]:
@@ -210,12 +223,12 @@ def markdown(rep: dict) -> str:
            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rep["routing"]:
         out.append(f"| {r['task_type']} | {r['agent']} | {r['model']} | {r['effort']} | {r['runs']} | {r['graded']} | "
-                   f"{_f(r['pass_rate'], '{:.0%}')} | {r['limit']} | {_f(r['median_wall_s'])} | {r['total_wall_s']:.0f} | "
+                   f"{_f(r['pass_rate'], '{:.0%}')} | {r['limit']} | {_f(r['median_wall_s'])} | {_f(r['total_wall_s'], '{:.0f}')} | "
                    f"{_f(r['median_cost'], '{:.3f}')} | {_cost(r['total_cost'], r['cost_n'], r['runs'])} | "
                    f"{'**yes**' if r['recommended'] else ''} |")
     out += ["", "## Failure signatures", "", "| signature | count | wasted cost | wasted wall s |", "|---|---|---|---|"]
     out += [f"| {f['signature']} | {f['count']} | {_cost(f['wasted_cost'], f['cost_n'], f['count'])} | "
-            f"{f['wasted_wall_s']:.0f} |"
+            f"{_f(f['wasted_wall_s'], '{:.0f}')} |"
             for f in rep["failures"]]
     out += ["", "## Advisory (read-only proposals; edit WORKFLOW.md / task.md yourself)", ""]
     out += [f"- {a}" for a in rep["advice"]] or ["- none"]

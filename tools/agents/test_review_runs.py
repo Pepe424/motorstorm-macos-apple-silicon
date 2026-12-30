@@ -81,7 +81,7 @@ class ReviewRunsTest(unittest.TestCase):
 
     def test_failure_clusters(self):
         recs = [run("a", exit_code=125, wall=900), run("b"), run("c"), run("d", exit_code=2), run("e")]
-        marks = [mark("b", "escalated", "Sandbox blocked ~/.claude"), mark("c", "escalated", "sandbox blocked codex config"),
+        marks = [mark("b", "escalated", "Sandbox blocked ~/.claude"), mark("c", "escalated", "sandbox-codex-config"),
                  mark("e", "limit", "usage limit")]
         self.write(recs + marks)
         runs, _ = review_runs.load(self.log.read_text())
@@ -206,6 +206,26 @@ class ReviewRunsTest(unittest.TestCase):
         self.assertNotIn("Infinity", out)
         self.assertIsNone(json.loads(out)["routing"][0]["median_cost"])
         self.assertEqual(self.cli()[0], 0)
+
+    def test_578_explicit_sandbox_causes(self):
+        for cause in ("sandbox-blocked", "sandbox-claude", "sandbox-codex-config"):
+            self.assertEqual(review_runs.signature({"failure_cause": cause, "outcome": "rejected"}), "sandbox block")
+        cause = "sandboxing disabled; compile failed: permission denied"
+        self.assertEqual(review_runs.signature({"failure_cause": cause, "outcome": "rejected"}), "permission denial")
+
+    def test_579_aggregate_overflow(self):
+        for v in ("1e308", "1" + "0" * 308):
+            raw = ['{"type":"run","run_id":"%s","cost":%s,"wall_s":%s}' % (i, v, v) for i in "ab"]
+            raw += ['{"type":"mark","run_id":"%s","outcome":"rejected","failure_cause":"x"}' % i for i in "ab"]
+            self.write([], raw=raw)
+            rc, out = self.cli("--json")
+            rep = json.loads(out)
+            self.assertNotIn("Infinity", out)
+            self.assertIsNone(rep["routing"][0]["total_cost"])
+            self.assertIsNone(rep["failures"][0]["wasted_cost"])
+            rc, md = self.cli()
+            self.assertEqual(rc, 0)
+            self.assertIn("n/a (unpriced)", md)
 
     def test_575_incidental_words_not_misclassified(self):
         for cause in ("sandboxing disabled; compile failed", "denied by reviewer"):
