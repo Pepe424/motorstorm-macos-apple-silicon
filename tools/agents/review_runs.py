@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import statistics
 import sys
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -19,15 +21,42 @@ GRADED = ("kept", "rejected", "escalated")  # `limit` is quota, not model qualit
 THRESHOLD = 0.8
 # (regex on failure cause, signature, advice); first match wins.
 SIGNATURES = (
-    (r"limit|quota|429", "quota limit",
-     "Check usage quota before dispatch; relaunch after reset instead of escalating."),
-    (r"permission|denied|bash|allow-tools", "permission denial",
-     "Put multi-step shell in a Write-created python3 runner script; avoid chained &&/;/| and cp -R under --allow-tools."),
-    (r"sandbox", "sandbox block",
+    (r"\bsandbox", "sandbox block",  # before permission: "sandbox permission denied" is a sandbox block
      "Launch headless executors outside the sandbox; sandboxed runs cannot read ~/.claude or ~/.codex."),
-    (r"stall|125", "stall (exit 125)",
+    (r"usage limit|rate limit|hit your limit|\bquota\b|\b429\b", "quota limit",
+     "Check usage quota before dispatch; relaunch after reset instead of escalating."),
+    (r"permission[ -]denied|permission denial|\bdenied\b|allow-tools", "permission denial",
+     "Put multi-step shell in a Write-created python3 runner script; avoid chained &&/;/| and cp -R under --allow-tools."),
+    (r"\bstall(ed)?\b|\bexit 125\b", "stall (exit 125)",
      "Confirm network or a growing session log within 2 minutes of launch; relaunch on the same model."),
 )
+
+
+def _s(v):
+    return v if isinstance(v, str) else None
+
+
+def _n(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else None
+
+
+def clean_run(rec: dict) -> dict:
+    """Coerce schema-invalid fields to None so one bad record cannot abort the report."""
+    run = dict(rec)
+    for k in ("task_id", "task_type", "agent", "model", "effort", "failure_cause"):
+        run[k] = _s(rec.get(k))
+    for k in ("cost", "wall_s"):
+        run[k] = _n(rec.get(k))
+    ex = rec.get("exit")
+    run["exit"] = ex if isinstance(ex, int) and not isinstance(ex, bool) else None
+    run["ts"] = _s(rec.get("ts")) or ""
+    return run
+
+
+def task_count(log: Path) -> int:
+    """Distinct tasks in the whole log (task_id, falling back to run_id): the unit WORKFLOW.md counts."""
+    runs, _ = load(log)
+    return len({r["task_id"] or r["run_id"] for r in runs})
 
 
 def load(log: Path, since: str | None = None, workflow_version: str | None = None) -> tuple[list[dict], int]:
@@ -43,15 +72,18 @@ def load(log: Path, since: str | None = None, workflow_version: str | None = Non
         if not isinstance(rec, dict):
             continue
         kind = rec.get("type")
-        if kind == "run" and rec.get("run_id"):
-            runs[rec["run_id"]] = dict(rec)
-        elif kind == "mark" and rec.get("run_id"):
-            marks[rec["run_id"]] = rec  # last mark wins
+        rid = rec.get("run_id")
+        if not isinstance(rid, str) or not rid:
+            rid = None
+        if kind == "run" and rid:
+            runs[rid] = clean_run(rec)
+        elif kind == "mark" and rid:  # last mark wins
+            marks[rid] = {"outcome": _s(rec.get("outcome")), "failure_cause": _s(rec.get("failure_cause"))}
         elif kind == "orchestrator_usage":
             usage += 1
     out = []
     for rid, run in runs.items():
-        if since and str(run.get("ts", "")) < since:
+        if since and run["ts"] < since:
             continue
         if workflow_version and str(run.get("workflow_version")) != workflow_version:
             continue
@@ -63,7 +95,7 @@ def load(log: Path, since: str | None = None, workflow_version: str | None = Non
 
 
 def _nums(runs: list[dict], key: str) -> list[float]:
-    return [r[key] for r in runs if isinstance(r.get(key), (int, float))]
+    return [r[key] for r in runs if isinstance(r.get(key), (int, float)) and not isinstance(r.get(key), bool)]
 
 
 def routing(runs: list[dict], min_samples: int) -> list[dict]:
@@ -81,7 +113,7 @@ def routing(runs: list[dict], min_samples: int) -> list[dict]:
             "graded": graded, "limit": n["limit"], "fixed": n["fixed"],
             "pass_rate": n["kept"] / graded if graded else None,
             "median_wall_s": statistics.median(wall) if wall else None, "total_wall_s": sum(wall),
-            "median_cost": statistics.median(cost) if cost else None, "total_cost": sum(cost), "cost_n": len(cost),
+            "median_cost": statistics.median(cost) if cost else None, "total_cost": sum(cost) if cost else None, "cost_n": len(cost),
         })
     best: dict[str, tuple] = {}
     for row in rows:
@@ -121,9 +153,12 @@ def failures(runs: list[dict]) -> list[dict]:
         if sig:
             groups[sig].append(r)
     advice = {name: text for _, name, text in SIGNATURES}
-    rows = [{"signature": s, "count": len(g), "wasted_cost": sum(_nums(g, "cost")),
-             "wasted_wall_s": sum(_nums(g, "wall_s")), "advice": advice.get(s)} for s, g in groups.items()]
-    return sorted(rows, key=lambda x: (-x["count"], x["signature"]))
+    rows = []
+    for s, g in groups.items():
+        cost = _nums(g, "cost")
+        rows.append({"signature": s, "count": len(g), "wasted_cost": sum(cost) if cost else None, "cost_n": len(cost),
+                     "wasted_wall_s": sum(_nums(g, "wall_s")), "advice": advice.get(s)})
+    return sorted(rows, key=lambda x: (-x["count"], -(x["wasted_cost"] or 0.0), -x["wasted_wall_s"], x["signature"]))
 
 
 def advisory(routes: list[dict], fails: list[dict]) -> list[str]:
@@ -151,20 +186,27 @@ def _f(v, spec="{:.1f}"):
     return "-" if v is None else spec.format(v)
 
 
+def _cost(total, priced, n):
+    if total is None:
+        return "n/a (unpriced)"
+    return f"{total:.2f}" if priced == n else f"{total:.2f} ({priced}/{n} priced)"
+
+
 def markdown(rep: dict) -> str:
     out = [f"# Run review: {rep['runs']} runs, {rep['unmarked']} unmarked, "
            f"{rep['orchestrator_usage_records']} orchestrator_usage records (min samples {rep['min_samples']})", "",
            "## Routing (pass = kept/(kept+rejected+escalated); `limit` and `fixed` excluded)", "",
            "| task_type | agent | model | effort | runs | graded | pass | limit | med wall s | tot wall s "
-           "| med cost | tot cost (priced n) | pick |",
+           "| med cost | tot cost | pick |",
            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rep["routing"]:
         out.append(f"| {r['task_type']} | {r['agent']} | {r['model']} | {r['effort']} | {r['runs']} | {r['graded']} | "
                    f"{_f(r['pass_rate'], '{:.0%}')} | {r['limit']} | {_f(r['median_wall_s'])} | {r['total_wall_s']:.0f} | "
-                   f"{_f(r['median_cost'], '{:.3f}')} | {r['total_cost']:.2f} ({r['cost_n']}) | "
+                   f"{_f(r['median_cost'], '{:.3f}')} | {_cost(r['total_cost'], r['cost_n'], r['runs'])} | "
                    f"{'**yes**' if r['recommended'] else ''} |")
     out += ["", "## Failure signatures", "", "| signature | count | wasted cost | wasted wall s |", "|---|---|---|---|"]
-    out += [f"| {f['signature']} | {f['count']} | {f['wasted_cost']:.2f} | {f['wasted_wall_s']:.0f} |"
+    out += [f"| {f['signature']} | {f['count']} | {_cost(f['wasted_cost'], f['cost_n'], f['count'])} | "
+            f"{f['wasted_wall_s']:.0f} |"
             for f in rep["failures"]]
     out += ["", "## Advisory (read-only proposals; edit WORKFLOW.md / task.md yourself)", ""]
     out += [f"- {a}" for a in rep["advice"]] or ["- none"]
@@ -181,30 +223,37 @@ def main(argv: list[str] | None = None) -> int:
     fmt.add_argument("--json", action="store_true")
     fmt.add_argument("--markdown", action="store_true", help="default")
     p.add_argument("--every", type=int, metavar="N",
-                   help="print a banner only if >= N runs since the stamp, then exit 0")
+                   help="print a banner only if >= N tasks since the stamp, then exit 0")
     p.add_argument("--stamp", type=Path, help="stamp file (default: review.stamp next to the log)")
     p.add_argument("--update-stamp", action="store_true",
-                   help="after reporting, record the current run count in the stamp")
+                   help="after reporting, record the unfiltered task count in the stamp")
     a = p.parse_args(argv)
     if not a.log.is_file():
         sys.stderr.write(f"log not found: {a.log}\n")
         return 2
-    runs, usage = load(a.log, a.since, a.workflow_version)
-    stamp = a.stamp or a.log.with_name("review.stamp")
-    try:
-        last = int(stamp.read_text().strip())
-    except (OSError, ValueError):
-        last = 0
-    if a.every:
-        due = len(runs) - last
+    stamp = (a.stamp or a.log.with_name("review.stamp")).resolve()
+    if a.update_stamp and stamp == a.log.resolve():
+        sys.stderr.write(f"refusing to overwrite the log with the stamp: {stamp}\n")
+        return 2
+    if a.every:  # cadence counts distinct tasks over the whole log; --since/--workflow-version never apply
+        try:
+            last = int(stamp.read_text().strip())
+        except (OSError, ValueError):
+            last = 0
+        due = task_count(a.log) - last
         if due >= a.every:
-            print(f"Run log review due: {due} runs since last review. "
-                  "Run: python3 tools/agents/review_runs.py --update-stamp")
+            extra = f" --log {a.log}" + (f" --stamp {a.stamp}" if a.stamp else "")
+            print(f"Run log review due: {due} tasks since last review. "
+                  f"Run: python3 tools/agents/review_runs.py{extra} --update-stamp")
         return 0
+    runs, usage = load(a.log, a.since, a.workflow_version)
     rep = build_report(runs, usage, a.min_samples)
     sys.stdout.write(json.dumps(rep, indent=2) + "\n" if a.json else markdown(rep))
-    if a.update_stamp:
-        stamp.write_text(f"{len(runs)}\n")
+    if a.update_stamp:  # always the unfiltered task count, so filters cannot corrupt the baseline
+        fd, tmp = tempfile.mkstemp(dir=stamp.parent, prefix=stamp.name + ".")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(f"{task_count(a.log)}\n")
+        os.replace(tmp, stamp)
     return 0
 
 

@@ -118,7 +118,7 @@ Provide `--cause` for every outcome other than `kept` (`fixed`, `rejected`, `esc
 
 `python3 tools/agents/review_runs.py [--since <date>] [--workflow-version <v>] [--min-samples 3] [--json]` joins each run with its final mark and prints a routing table by `(task_type, agent, model, effort)`, failure signatures ranked by count and wasted cost and wall time, and advice for this file and `tools/agents/templates/task.md`. Pass rate is `kept / (kept + rejected + escalated)`; `limit` runs are counted apart so quota stops do not penalise a model. It only prints proposals: the orchestrator reviews them and the user approves any edit.
 
-Every N tasks, run `review_runs.py --every N` (prints a banner only when due), then `--update-stamp` after reviewing.
+Every N tasks (distinct task ids over the whole log; filters do not apply), run `review_runs.py --every N` (prints a banner only when due), then `--update-stamp` after reviewing.
 
 ## Later (off in v1)
 

@@ -100,6 +100,74 @@ class ReviewRunsTest(unittest.TestCase):
         rc, out = self.cli("--every", "3")
         self.assertEqual((rc, out), (0, ""))
 
+    def test_570_stamp_never_overwrites_log_and_is_atomic(self):
+        self.write([run("a")])
+        before = self.log.read_text()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc, _ = self.cli("--update-stamp", "--stamp", str(self.log))
+        self.assertEqual((rc, self.log.read_text()), (2, before))
+        self.cli("--update-stamp")
+        self.assertTrue(self.log.with_name("review.stamp").is_file())
+        self.assertFalse([p for p in self.log.parent.iterdir() if p.name.startswith("review.stamp.")])
+
+    def test_571_cadence_counts_tasks_unfiltered(self):
+        recs = [run(f"r{i}", ts="2026-11-01T00:00:00Z" if i < 3 else "2026-12-20T00:00:00Z") for i in range(6)]
+        for r, t in zip(recs, "AABBCC"):  # six runs, three tasks
+            r["task_id"] = t
+        self.write(recs)
+        self.cli("--update-stamp", "--since", "2026-12")  # filtered report must not set a filtered baseline
+        self.assertEqual(self.log.with_name("review.stamp").read_text().strip(), "3")
+        rc, out = self.cli("--every", "1", "--since", "2026-12")
+        self.assertEqual(out, "")
+        self.write(recs + [run("r9")])
+        _, out = self.cli("--every", "1", "--stamp", str(self.log.with_name("review.stamp")))
+        self.assertIn("1 tasks since", out)
+        self.assertIn(f"--log {self.log}", out)
+        self.assertIn("--stamp", out)
+
+    def test_572_unpriced_cost_not_zero(self):
+        recs = [run("a", cost=None), run("b", cost=None), run("c", model="p", cost=2.0), run("d", model="p", cost=None)]
+        self.write(recs + [mark("a", "rejected", "sandbox blocked")])
+        runs, _ = review_runs.load(self.log)
+        rows = {r["model"]: r for r in review_runs.routing(runs, 3)}
+        self.assertIsNone(rows["sonnet"]["total_cost"])
+        self.assertEqual(rows["p"]["total_cost"], 2.0)
+        self.assertIsNone(review_runs.failures(runs)[0]["wasted_cost"])
+        md = review_runs.markdown(review_runs.build_report(runs, 0, 3))
+        self.assertIn("n/a (unpriced)", md)
+        self.assertIn("2.00 (1/2 priced)", md)
+
+    def test_573_schema_invalid_records_do_not_crash(self):
+        bad = [[1], 5, "x", {"type": ["run"], "run_id": "z"}, {"type": "run", "run_id": ["u"]},
+               {"type": "mark", "run_id": {"k": 1}, "outcome": "kept"},
+               {"type": "run", "run_id": "m", "task_id": 7, "agent": 3, "model": ["x"], "task_type": {},
+                "cost": "free", "wall_s": "slow", "exit": "no", "ts": 5},
+               {"type": "mark", "run_id": "m", "outcome": 4, "failure_cause": 9}]
+        self.write(bad + [run("ok")])
+        rc, out = self.cli()
+        self.assertEqual(rc, 0)
+        self.assertIn("2 runs", out)
+        self.assertEqual(self.cli("--since", "2026-01")[0], 0)
+        rc, out = self.cli("--every", "99")
+        self.assertEqual(rc, 0)
+
+    def test_574_cluster_ties_break_by_cost_then_wall(self):
+        recs = [run("a", cost=1.0, wall=5), run("b", cost=9.0, wall=5), run("c", cost=None, wall=99)]
+        self.write(recs + [mark("a", "rejected", "alpha"), mark("b", "rejected", "beta"), mark("c", "rejected", "gamma")])
+        runs, _ = review_runs.load(self.log)
+        self.assertEqual([f["signature"] for f in review_runs.failures(runs)], ["beta", "alpha", "gamma"])
+
+    def test_575_signatures_are_specific(self):
+        def sig(cause, **kw):
+            return review_runs.signature({"failure_cause": cause, "outcome": "rejected", **kw})
+        self.assertEqual(sig("local unit test hits boundary limit"), "local unit test hits boundary limit")
+        self.assertEqual(sig("bash unit tests failed"), "bash unit tests failed")
+        self.assertEqual(sig("sandbox permission denied"), "sandbox block")
+        self.assertEqual(sig("usage limit reached"), "quota limit")
+        self.assertEqual(sig("permission denied for Bash(cp -R)"), "permission denial")
+        self.assertEqual(sig("took 1250 ms"), "took 1250 ms")
+
     def test_cli_json_and_markdown(self):
         self.write([run("a")] + [mark("a", "kept")])
         rc, out = self.cli("--json", "--min-samples", "1")
