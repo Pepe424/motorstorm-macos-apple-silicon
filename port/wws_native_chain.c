@@ -9,6 +9,7 @@
 #include "spu_thread_rtz.h"
 #include "spu_job_scope.h"
 #include "native_geometry.h"
+#include <TargetConditionals.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -181,7 +182,6 @@ static inline WWS_ALWAYS_INLINE Vec transform_rtz(const Vec matrix[4],Vec point,
     Vec a=mul(matrix[0],lane(point,0)),b=mul(matrix[1],lane(point,1));
     return add(madd(matrix[2],lane(point,2),a),madd(matrix[3],lane(point,3),b));
 }
-static inline WWS_ALWAYS_INLINE Vec transform(const Vec matrix[4],Vec point) { return transform_rtz(matrix,point,0); }
 static inline WWS_ALWAYS_INLINE Vec dot3(Vec a,Vec b) {
     return lane(madd(spu_rotqbyi(a,8),spu_rotqbyi(b,8),
         madd(spu_rotqbyi(a,4),spu_rotqbyi(b,4),mul(a,b))),0);
@@ -228,7 +228,8 @@ static void box_corners(const Vec box[4],Vec corners[8]) {
     corners[4]=sub(high,diff);corners[5]=sub(low,diff);
     corners[6]=sub(high,sum);corners[7]=sub(low,sum);
 }
-static int box_plane_test(const Vec corners[8],const uint8_t* p,unsigned planes,unsigned count,int any_negative) {
+static int box_plane_test(const Vec corners[8],const uint8_t* p,unsigned planes,
+                          const Vec* decoded,unsigned count,int any_negative) {
     /* Across-corner SIMD: each lane is a different corner. The retained
      * geometry range proof permits plain ARM RTZ here; other inputs use the
      * exact extended-SPU path below. No scratch GPR reconstruction is needed. */
@@ -242,7 +243,7 @@ static int box_plane_test(const Vec corners[8],const uint8_t* p,unsigned planes,
         packed.z[half]=vld1q_u32(xyz[2]+4*half);
     }
     for(unsigned i=0;i<count;i++) {
-        Vec plane=quad(p,planes+16*i);int hit=any_negative?0:1;
+        Vec plane=decoded?decoded[i]:quad(p,planes+16*i);int hit=any_negative?0:1;
         if(vector_ok&&ms_geometry_in_range(ms_geometry_vec(plane))) {
             if(ms_geometry_plane(&packed,plane,any_negative))return 1;
             continue;
@@ -255,17 +256,69 @@ static int box_plane_test(const Vec corners[8],const uint8_t* p,unsigned planes,
     }
     return 0;
 }
-static int frustum_sphere_reject(const uint8_t* p,Vec sphere) {
-    Vec radius=lane(sphere,3),axis=quad(p,0x16870),origin=quad(p,0x16860);
-    Vec cone=quad(p,0x16880),cap=mul(radius,quad(p,0x16890));
+typedef struct ClassifyView {
+    Vec view[4], projection[4], offsets[2], size_scale;
+    int view_ok, projection_ok;
+} ClassifyView;
+
+typedef struct ClassifyFrustum {
+    Vec axis, origin, cone, cap, planes[5];
+#if !TARGET_OS_IPHONE && defined(__aarch64__) && defined(__ARM_NEON)
+    uint32x4_t plane_columns[4];
+    int planes_ok;
+#endif
+} ClassifyFrustum;
+
+#if !TARGET_OS_IPHONE && defined(__aarch64__) && defined(__ARM_NEON)
+static atomic_int classify_neon=-1;
+
+static int classify_neon_enabled(void) {
+    int active=atomic_load_explicit(&classify_neon,memory_order_relaxed);
+    if(active<0) {
+        const char* value=getenv("MOTORSTORM_WWS_CLASSIFY_NEON");
+        active=!value||strcmp(value,"0");
+        atomic_store_explicit(&classify_neon,active,memory_order_relaxed);
+    }
+    return active;
+}
+
+static void pack_frustum_planes(ClassifyFrustum* frustum) {
+    frustum->planes_ok=1;
+    for(unsigned i=0;i<4;i++)
+        frustum->planes_ok&=ms_geometry_in_range(ms_geometry_vec(frustum->planes[i]));
+    for(unsigned i=0;i<4;i++) {
+        const uint32_t column[]={frustum->planes[0]._u32[i],frustum->planes[1]._u32[i],
+                                 frustum->planes[2]._u32[i],frustum->planes[3]._u32[i]};
+        frustum->plane_columns[i]=vld1q_u32(column);
+    }
+}
+#endif
+
+static int frustum_sphere_reject(const ClassifyFrustum* frustum,Vec sphere,int neon) {
+    Vec radius=lane(sphere,3),axis=frustum->axis,origin=frustum->origin;
+    Vec cone=frustum->cone,cap=mul(radius,frustum->cap);
     Vec offset=sub(sphere,nms(axis,lane(cap,0),origin));
     Vec projection=dot3(axis,offset),distance=dot3(offset,offset);
     if(!gt(projection,zero()) || gt(mul(mul(lane(cone,2),lane(cone,2)),distance),mul(projection,projection)))return 1;
     offset=sub(sphere,origin);projection=negate(dot3(axis,offset));distance=dot3(offset,offset);
     if(gt(projection,zero()) && !gt(mul(mul(lane(cone,3),lane(cone,3)),distance),mul(projection,projection)) &&
        gt(distance,mul(radius,radius)))return 1;
-    sphere=with_w(sphere,0x3f800000);
-    for(unsigned i=0;i<5;i++)if(!gt(zero(),sub(plane_distance(quad(p,0x168A0+16*i),sphere),radius)))return 1;
+    unsigned first=0;
+#if !TARGET_OS_IPHONE && defined(__aarch64__) && defined(__ARM_NEON)
+    if(neon&&frustum->planes_ok&&ms_geometry_in_range(ms_geometry_vec(sphere))) {
+        const uint32x4_t* pl=frustum->plane_columns;
+        uint32x4_t d=ms_geometry_dot(vdupq_n_u32(sphere._u32[0]),vdupq_n_u32(sphere._u32[1]),
+            vdupq_n_u32(sphere._u32[2]),pl[0],pl[1],pl[2],pl[3]);
+        /* The geometry bound also covers subtracting a radius on the same lattice. */
+        d=ms_geometry_add(d,vdupq_n_u32(sphere._u32[3]^0x80000000u));
+        if(!spu__nv_all4(ms_geometry_side(d,1)))return 1;
+        first=4;
+    }
+#else
+    (void)neon;
+#endif
+    for(unsigned i=first;i<5;i++)
+        if(!gt(zero(),sub(plane_distance(frustum->planes[i],sphere),radius)))return 1;
     return 0;
 }
 typedef struct LazyBox { Vec corners[8];int ready,m_in_range,rtz_ok;const Vec* matrix;unsigned address; } LazyBox;
@@ -303,22 +356,41 @@ static int occluded(const uint8_t* p,Vec sphere,LazyBox* box,int rtz_ok) {
                 sphere_outside=1;break;
             }
         }
-        if(!sphere_outside || !box_plane_test(get_corners(box,p),p,planes,n,1))return 1;
+        if(!sphere_outside || !box_plane_test(get_corners(box,p),p,planes,NULL,n,1))return 1;
     }
     return 0;
 }
-static int projected_size_reject(const uint8_t* p,Vec sphere,Vec weight) {
-    Vec view[4],projection[4];read_matrix(p,0x169B0,view);read_matrix(p,0x16970,projection);
-    Vec centre=with_w(transform(view,with_w(sphere,0x3f800000)),0x3f800000);
+static inline WWS_ALWAYS_INLINE Vec projected_ndc(Vec point,Vec w) {
+    Vec inverse=reciprocal(w);
+    Vec correction=nms(w,inverse,splat(0x3f800001));
+    Vec scaled=mul(point,inverse);
+    return madd(correction,scaled,scaled);
+}
+
+static int projected_size_reject(const ClassifyView* camera,Vec sphere,Vec weight,int neon) {
+    Vec centre=with_w(transform_rtz(camera->view,with_w(sphere,0x3f800000),camera->view_ok),0x3f800000);
     Vec radius=lane(sphere,3);
-    Vec a=with_w(madd(radius,quad(p,0x163B0),centre),0x3f800000);
-    Vec b=with_w(madd(radius,quad(p,0x163C0),centre),0x3f800000);
-    a=transform(projection,a);b=transform(projection,b);
-    Vec aw=lane(a,3),bw=lane(b,3),ai=reciprocal(aw),bi=reciprocal(bw);
-    Vec ac=nms(aw,ai,splat(0x3f800001)),bc=nms(bw,bi,splat(0x3f800001));
-    a=mul(a,ai);b=mul(b,bi);a=madd(ac,a,a);b=madd(bc,b,b);
+    Vec a=with_w(madd(radius,camera->offsets[0],centre),0x3f800000);
+    Vec b=with_w(madd(radius,camera->offsets[1],centre),0x3f800000);
+    a=transform_rtz(camera->projection,a,camera->projection_ok);
+    b=transform_rtz(camera->projection,b,camera->projection_ok);
+#if !TARGET_OS_IPHONE && defined(__aarch64__) && defined(__ARM_NEON)
+    if(neon) {
+        /* XY from both points share one exact reciprocal/refinement sequence. */
+        Vec xy=ms_geometry_u128(vcombine_u32(vget_low_u32(ms_geometry_vec(a)),vget_low_u32(ms_geometry_vec(b))));
+        Vec w=ms_geometry_u128(vcombine_u32(vdup_n_u32(a._u32[3]),vdup_n_u32(b._u32[3])));
+        a=projected_ndc(xy,w);
+        b=spu_rotqbyi(a,8);
+    } else
+#else
+    (void)neon;
+#endif
+    {
+        a=projected_ndc(a,lane(a,3));
+        b=projected_ndc(b,lane(b,3));
+    }
     a._u32[2]=b._u32[2]=0;
-    Vec delta=sub(a,b);weight=mul(weight,quad(p,0x16800));
+    Vec delta=sub(a,b);weight=mul(weight,camera->size_scale);
     return gt(mul(weight,weight),dot3(delta,delta));
 }
 
@@ -369,6 +441,38 @@ int ms_wws_classify_batch(uint8_t* p,unsigned count) {
 #else
     const int rtz_ok=0;
 #endif
+    int neon=0;
+    ClassifyView camera;
+    ClassifyFrustum frustum;
+#if !TARGET_OS_IPHONE && defined(__aarch64__) && defined(__ARM_NEON)
+    neon=rtz_ok && ((do_size&&!do_depth)||do_frustum) && classify_neon_enabled();
+#endif
+    /* All constants lie in the protected input range 0x16370..0x16AC0.
+     * The loop writes records, stats, lists and their fixed counters only. */
+    if(do_size&&!do_depth) {
+        read_matrix(p,0x169B0,camera.view);
+        read_matrix(p,0x16970,camera.projection);
+        camera.offsets[0]=quad(p,0x163B0);camera.offsets[1]=quad(p,0x163C0);
+        camera.size_scale=quad(p,0x16800);
+        camera.view_ok=camera.projection_ok=0;
+#if !TARGET_OS_IPHONE && defined(__aarch64__) && defined(__ARM_NEON)
+        if(neon) {
+            camera.view_ok=camera.projection_ok=1;
+            for(unsigned i=0;i<4;i++) {
+                camera.view_ok&=ms_geometry_in_range(ms_geometry_vec(camera.view[i]));
+                camera.projection_ok&=ms_geometry_in_range(ms_geometry_vec(camera.projection[i]));
+            }
+        }
+#endif
+    }
+    if(do_frustum) {
+        frustum.origin=quad(p,0x16860);frustum.axis=quad(p,0x16870);
+        frustum.cone=quad(p,0x16880);frustum.cap=quad(p,0x16890);
+        for(unsigned i=0;i<5;i++)frustum.planes[i]=quad(p,0x168A0+16*i);
+#if !TARGET_OS_IPHONE && defined(__aarch64__) && defined(__ARM_NEON)
+        if(neon)pack_frustum_planes(&frustum);
+#endif
+    }
     for(unsigned i=0;i<count;i++) {
         unsigned record=records+20*i,flags=word(p,record+12),type=word(p,record+8);
         if(!(flags&1))continue;
@@ -405,7 +509,7 @@ int ms_wws_classify_batch(uint8_t* p,unsigned count) {
         if(!(type&lod)) { increment(p,stats+8);continue; }
         if(do_size) {
             if(!do_depth) {
-                if(projected_size_reject(p,world,weight)) { increment(p,stats+8);continue; }
+                if(projected_size_reject(&camera,world,weight,neon)) { increment(p,stats+8);continue; }
             } else {
                 depth=plane_distance_rtz(depth_plane,world,world_ok);
                 Vec inv=reciprocal(depth),approx=mul(one(),inv);
@@ -426,8 +530,8 @@ int ms_wws_classify_batch(uint8_t* p,unsigned count) {
         /* The old transform only writes private callee scratch. Delay it
          * until a sphere test actually needs the more expensive box test. */
         LazyBox box={.ready=0,.m_in_range=m_in_range,.rtz_ok=rtz_ok,.matrix=matrix,.address=boxes+64*i};
-        if(do_frustum&&(frustum_sphere_reject(p,world)||
-           box_plane_test(get_corners(&box,p),p,0x168A0,5,0))) { increment(p,stats+4);continue; }
+        if(do_frustum&&(frustum_sphere_reject(&frustum,world,neon)||
+           box_plane_test(get_corners(&box,p),p,0,frustum.planes,5,0))) { increment(p,stats+4);continue; }
         if(do_occlude&&occluded(p,world,&box,rtz_ok)) { increment(p,stats);continue; }
         increment(p,stats+12);
         unsigned index=base_idx+i;

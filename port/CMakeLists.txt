@@ -658,7 +658,7 @@ if(MOTORSTORM_JOB_MERGE)
     endforeach()
 endif()
 
-option(MOTORSTORM_SPU_BI_FUSION "Fuse constant-target bi edges in the macOS e1540 job (#51)" OFF)
+option(MOTORSTORM_SPU_BI_FUSION "Fuse constant-target bi edges in the macOS e1540, e1CD90 and e12230 jobs (#51)" OFF)
 if(MOTORSTORM_SPU_BI_FUSION)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         message(FATAL_ERROR "MOTORSTORM_SPU_BI_FUSION is restricted to macOS builds")
@@ -776,6 +776,96 @@ if(MOTORSTORM_SPU_E1CD90_NEON AND MOTORSTORM_SPU_THREAD_RTZ AND SUPPORT_SPECIALI
     set(SUPPORT_SPECIALIZED "${E1CD90_SPECIALIZED}")
 endif()
 
+option(MOTORSTORM_SPU_NEON_LEAVES "Native ARM64 WWS SPU leaf regions on macOS" ON)
+if(MOTORSTORM_SPU_NEON_LEAVES AND SPU_SOURCES AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT IOS AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    foreach(module IN ITEMS "${SUPPORT_IMAGE}" jobmod_be896a6374ba_e12230)
+        if(module STREQUAL SUPPORT_IMAGE)
+            set(leaf_candidates
+                "${SUPPORT_SPECIALIZED}"
+                "${SPU_DIR}/${module}/spu_recomp.c")
+        elseif(MOTORSTORM_JOB_ARITHMETIC OR MOTORSTORM_APPROX_HOT_SPU)
+            # These opt-in experiments own the e12230 arithmetic path.
+            continue()
+        else()
+            set(leaf_candidates
+                "${WWS_CHAIN_OUTPUT}"
+                "${GEOMETRY_OUTPUT}"
+                "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c"
+                "${CULL_SPECIALIZED}"
+                "${SPU_DIR}/${module}/spu_recomp.c")
+        endif()
+        set(leaf_input "")
+        foreach(candidate IN LISTS leaf_candidates)
+            if(candidate AND candidate IN_LIST SPU_SOURCES)
+                set(leaf_input "${candidate}")
+                break()
+            endif()
+        endforeach()
+        if(NOT leaf_input)
+            message(FATAL_ERROR
+                "MOTORSTORM_SPU_NEON_LEAVES is enabled but no SPU_SOURCES input was found for ${module}")
+        endif()
+        set(leaf_output "${CMAKE_CURRENT_BINARY_DIR}/${module}_neon_leaves.c")
+        add_custom_command(OUTPUT "${leaf_output}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_neon_leaves.py"
+                --module "${module}" --input "${leaf_input}" --output "${leaf_output}"
+            DEPENDS "${leaf_input}" "${CMAKE_CURRENT_SOURCE_DIR}/spu_neon_leaves.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_neon_leaves.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_e1cd90_neon.py"
+            VERBATIM)
+        list(REMOVE_ITEM SPU_SOURCES "${leaf_input}")
+        list(APPEND SPU_SOURCES "${leaf_output}")
+        if(module STREQUAL SUPPORT_IMAGE)
+            set(SUPPORT_SPECIALIZED "${leaf_output}")
+        else()
+            set(E12230_NEON_LEAVES "${leaf_output}")
+        endif()
+    endforeach()
+endif()
+
+# Last pass of both chains: the hash checks of the passes above still see the
+# lift, and only bi statements change here.
+if(MOTORSTORM_SPU_BI_FUSION)
+    set(E12230_LIFT "${SPU_DIR}/jobmod_be896a6374ba_e12230/spu_recomp.c")
+    foreach(module IN ITEMS jobmod_cf284ea1fded_e1CD90 jobmod_be896a6374ba_e12230)
+        set(BI_LAST_INPUT "")
+        if(module STREQUAL "jobmod_cf284ea1fded_e1CD90")
+            set(candidates "${SUPPORT_SPECIALIZED}")
+        else()
+            set(candidates "${E12230_NEON_LEAVES}" "${WWS_CHAIN_OUTPUT}" "${GEOMETRY_OUTPUT}" "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c"
+                "${CMAKE_CURRENT_BINARY_DIR}/${module}_scopes.c" "${CULL_SPECIALIZED}" "${E12230_LIFT}")
+        endif()
+        foreach(candidate IN LISTS candidates)   # every pass replaces its input in SPU_SOURCES
+            if(candidate AND candidate IN_LIST SPU_SOURCES)
+                set(BI_LAST_INPUT "${candidate}")
+                break()
+            endif()
+        endforeach()
+        if(NOT BI_LAST_INPUT)
+            message(FATAL_ERROR "MOTORSTORM_SPU_BI_FUSION requires the lifted ${module} in SPU_DIR")
+        endif()
+        set(BI_LAST_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${module}_bi.c")
+        add_custom_command(OUTPUT "${BI_LAST_OUTPUT}"
+            BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/${module}_bi.json"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+                --module "${module}" --input "${BI_LAST_INPUT}" --original "${SPU_DIR}/${module}/spu_recomp.c"
+                --registry "${SPU_DIR}/jobmods_register.c" --generate "${BI_LAST_OUTPUT}"
+            DEPENDS "${BI_LAST_INPUT}" "${SPU_DIR}/${module}/spu_recomp.c" "${SPU_DIR}/jobmods_register.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_spu_bi.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_job_merge.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/specialize_native_geometry.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../tools/spu_lift_compat.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/spu_bi_fusion.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/spu_job_merge.h"
+            VERBATIM)
+        list(REMOVE_ITEM SPU_SOURCES "${BI_LAST_INPUT}")
+        list(APPEND SPU_SOURCES "${BI_LAST_OUTPUT}")
+        list(APPEND BI_LAST_OUTPUTS "${BI_LAST_OUTPUT}")
+    endforeach()
+endif()
+
 add_library(${PROJECT_NAME} STATIC
     main.cpp
     gpu_read_sync.cpp
@@ -862,6 +952,12 @@ if(SPU_SOURCES)
     endif()
 endif()
 
+if(E12230_NEON_LEAVES)
+    set_property(SOURCE "${E12230_NEON_LEAVES}" APPEND PROPERTY
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/jobmod_be896a6374ba_e12230")
+    set_property(SOURCE "${E12230_NEON_LEAVES}" APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 if(MOTORSTORM_JOB_MERGE)
     foreach(module IN ITEMS jobmod_e5d3c4d056fe_e12E10 jobmod_be896a6374ba_e12230)
         set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${module}_merged.c" APPEND PROPERTY
@@ -874,6 +970,12 @@ endif()
 if(MOTORSTORM_SPU_BI_FUSION)
     set_property(SOURCE "${BI_FUSION_OUTPUT}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/jobmod_aeb1309d94e0_e1540")
+    foreach(module IN ITEMS jobmod_cf284ea1fded_e1CD90 jobmod_be896a6374ba_e12230)
+        set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${module}_bi.c" APPEND PROPERTY
+            INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${module}")
+        set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${module}_bi.c" APPEND PROPERTY
+            COMPILE_OPTIONS "-ffp-contract=off")
+    endforeach()
 endif()
 
 if(MOTORSTORM_NATIVE_GEOMETRY)
@@ -937,6 +1039,8 @@ endif()
 if(SUPPORT_SPECIALIZED)
     set_property(SOURCE "${SUPPORT_SPECIALIZED}" APPEND PROPERTY
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR};${SPU_DIR}/${SUPPORT_IMAGE}")
+    set_property(SOURCE "${SUPPORT_SPECIALIZED}" APPEND PROPERTY
+        COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 if(SEMAPHORE_SPECIALIZED)
     set_property(SOURCE "${SEMAPHORE_SPECIALIZED}" APPEND PROPERTY
@@ -1293,6 +1397,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
         "${AUDIO_FILTER_SPECIALIZED}"
         "${SEMAPHORE_SPECIALIZED}"
         "${SUPPORT_SPECIALIZED}"
+        "${E12230_NEON_LEAVES}"
         "${CMAKE_CURRENT_BINARY_DIR}/jobmod_e5d3c4d056fe_e12E10_merged.c"
         "${WWS_CHAIN_OUTPUT}"
         "${GEOMETRY_OUTPUT}"
@@ -1302,6 +1407,7 @@ if(MOTORSTORM_MACOS_HOT_THINLTO)
         "${SPU_DIR}/jobmod_cf284ea1fded_e1CD90/spu_recomp.c"
         "${SPU_DIR}/jobmod_aeb1309d94e0_e1540/spu_recomp.c"
         "${BI_FUSION_OUTPUT}"
+        ${BI_LAST_OUTPUTS}
         "${E1540_SPECIALIZED}"
         "${PS3RECOMP_DIR}/runtime/spu/spu_dispatch_mt.c")
         if(hot_src AND (hot_src IN_LIST SPU_SOURCES OR EXISTS "${hot_src}"))

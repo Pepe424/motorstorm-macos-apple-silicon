@@ -84,6 +84,16 @@ PPU stores must invalidate SPU reservations (`GETLLAR`/`PUTLLC`) on the same
   the lock, then parks on it for at most 50 us. A coherent write wakes it, and
   a timeout reads memory again (~110 us in total). Off, it takes the lock after 64 repeats. Not
   benchmarked in the game yet (#52).
+- `PS3_SPU_OVERLAY_CACHE=0` turns off the per-overlay PC table that serves
+  indirect branches into a streamed WWS job module (default on, macOS). Every
+  branch still rechecks the module header in local store, and any unusual state
+  or resolver diagnostic uses the full resolver. Tests and microbenchmark:
+  `tools/test_spu_overlay_cache.sh [bench]`. Not benchmarked in the game yet (#51).
+- `-DMOTORSTORM_SPU_BI_FUSION=ON` (CMake, default off, macOS) turns proven
+  constant-target `bi` branches into guarded direct transfers: 49 of 64 sites in
+  e1540, 8 of 26 in e1CD90 and 51 of 64 in e12230. The other constant sites have
+  a guest call in the source or target block. e1CD90 and e12230 are not
+  benchmarked in the game yet (#51).
 - `SPU_HOST_WAIT_ULOCK=0` returns parked PPU word waits (`cellSyncMutexLock`,
   the Havok counting semaphore) to the condition variable. The default on macOS
   14.4+ is `os_sync_wait_on_address`, woken by SPU `PUTLLC` as well as PPU

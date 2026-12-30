@@ -1,6 +1,6 @@
-/* Replays the e1540 job against the real SPU resolver, drain loop and channel
- * code. tools/test_spu_bi.py builds this once with the unmodified lift and once
- * with the fused one, then compares the printed state of every trial.
+/* Replays one WWS job against the real SPU resolver, drain loop and channel
+ * code. tools/test_spu_bi.py builds this once without bi fusion and once with
+ * it, then compares the printed state of every trial.
  *
  * SPU_BI_WRAP_DRAIN builds the runtime drain loop with a hop limit, so both
  * builds can stop after the same number of guest hops. */
@@ -56,13 +56,14 @@ SIZE_T VirtualQuery(LPCVOID p, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 
 extern spu_lifted_fn (*g_spu_port_overlay_lookup)(const spu_context*, uint32_t);
 void spu_wrch(spu_context* ctx, uint32_t channel, u128 value);
+u128 spu_rdch(spu_context* ctx, uint32_t channel);
 extern void spu_begin_image(int image);
 extern void spu_register_function(uint32_t addr, spu_lifted_fn fn);
 extern spu_lifted_fn spu_lookup(uint32_t addr, int image);
 extern void spu_overlay_register_sig(const uint8_t sig[16], int image);
 extern void MODULE_REGISTER(void);
 
-enum { IMAGE = 203, RETURN_PC = 0x3F00, VECTOR = 0x100, ARENA = 0x10000000, ARENA_SIZE = 0x40000 };
+enum { IMAGE = MODULE_IMAGE, RETURN_PC = 0x3F00, VECTOR = 0x100, ARENA = 0x10000000, ARENA_SIZE = 0x40000 };
 enum { PLAIN, PENDING, PENDING_ENABLED, BAD_VECTOR, IRQ_SAVED, NO_POLICY, OTHER_OVERLAY, OTHER_HEADER,
        CODE_SPAN, TASK, TRACE_PC, FLOW_TRACE, SLOW_HOOKS, NO_BASE, MODES };
 
@@ -101,6 +102,10 @@ int test_clock(clockid_t id, struct timespec* t)
 /* Lifted channel writes: keep DMA inside the arena and log every command. */
 void test_wrch(spu_context* ctx, uint32_t channel, u128 value)
 {
+    if (channel == SPU_WrOutMbox || channel == SPU_WrOutIntrMbox) {   /* nobody empties these either */
+        log_hash = hash(log_hash, &value, sizeof value);
+        return;
+    }
     if (channel == MFC_EAL) value._u32[0] = ARENA + (value._u32[0] & (ARENA_SIZE / 2 - 1));
     if (channel == MFC_Size) value._u32[0] &= 0x3F8;
     if (channel == MFC_Cmd) {
@@ -121,6 +126,15 @@ void test_wrch(spu_context* ctx, uint32_t channel, u128 value)
         ++dma_commands;
     }
     spu_wrch(ctx, channel, value);
+}
+
+/* Lifted channel reads: no PPU is there to fill the mailbox a job would block on. */
+u128 test_rdch(spu_context* ctx, uint32_t channel)
+{
+    if (channel != SPU_RdInMbox) return spu_rdch(ctx, channel);
+    const uint32_t record[] = { channel, ctx->steps, (uint32_t)ctx->pc };
+    log_hash = hash(log_hash, record, sizeof record);
+    return spu_make_preferred_u32(ctx->steps & 1);
 }
 
 /* Unlifted code: end the trial at the hand-off, random operands could spin there. */
@@ -152,7 +166,7 @@ static void handler(spu_context* ctx)
     if (!keep_pending) ctx->event_status = 0;
     g_spu_trampoline_fn = spu_indirect_branch;
 }
-/* Other images registered at the e1540 block addresses, one per residency
+/* Other images registered at the job's block addresses, one per residency
  * guard. Reaching one proves the resolver ran and picked the conflicting owner. */
 #define OWNER_IMAGE(mode) (IMAGE + 1 + (mode) - OTHER_OVERLAY)
 static void sentinel(spu_context* ctx, unsigned image_id)
@@ -171,7 +185,7 @@ static const spu_lifted_fn owners[] = { overlay_owner, header_owner, span_owner,
 static spu_lifted_fn overlay(const spu_context* ctx, uint32_t pc)
 { (void)ctx; return pc == VECTOR ? handler : leaf; }
 
-static uint8_t *ls, *ls_seed, *arena_seed, image[0x4000];
+static uint8_t *ls, *ls_seed, *arena_seed, image[0x20000];
 static size_t image_size;
 static const uint8_t code_marker[4] = { 0xC0, 0xDE, 0xC0, 0xDE };
 
@@ -207,6 +221,8 @@ static void setup(spu_context* ctx, uint32_t entry, unsigned mode, unsigned tria
     ctx->resident_ovl = IMAGE;
     for (int r = 0; r < 128; ++r)
         for (int w = 0; w < 4; ++w) ctx->gpr[r]._u32[w] = operand();
+    if ((trial & 3) == 3)   /* equal operands, for blocks that compare two registers */
+        for (int r = 0; r < 128; ++r) if (random32() & 1) memset(&ctx->gpr[r], 0, sizeof ctx->gpr[r]);
     ctx->gpr[0]._u32[0] = RETURN_PC;
     ctx->gpr[1]._u32[0] = 0x3E000;
     ctx->pc = entry;
@@ -219,7 +235,7 @@ static void setup(spu_context* ctx, uint32_t entry, unsigned mode, unsigned tria
     } else ctx->int_enable = random32() & 1;
     if (mode == IRQ_SAVED) {
         ctx->irq_saved = 1;
-        ctx->irq_resume_pc = 0x4000 + (random32() % 0x1600 & ~3u);
+        ctx->irq_resume_pc = 0x4000 + (random32() % (uint32_t)image_size & ~3u);
         for (int r = 0; r < 128; ++r) ctx->irq_gpr[r]._u32[0] = operand();
     }
     /* The policy base is unset here, so the resolver keeps this overlay. */
@@ -227,7 +243,7 @@ static void setup(spu_context* ctx, uint32_t entry, unsigned mode, unsigned tria
     if (mode == OTHER_HEADER) ls[0x4000] ^= 0x10;
     if (mode == CODE_SPAN) {
         ctx->resident_code[random32() & 3] = (__typeof__(ctx->resident_code[0])){
-            .image_id = OWNER_IMAGE(mode), .lsa = 0x4000, .size = 0x1730 };
+            .image_id = OWNER_IMAGE(mode), .lsa = 0x4000, .size = (uint32_t)image_size };
     }
     if (mode == TASK) ctx->resident_task = OWNER_IMAGE(mode);
     if (mode == TRACE_PC) ctx->gpr[0]._u32[0] = 0x30A8;
@@ -313,7 +329,7 @@ int main(int argc, char** argv)
             for (unsigned t = 0; t < trials; ++t) {
                 setup(&ctx, entry, mode, t + a * 1000u);
                 const unsigned hops = 1 + random32() % (t & 1 ? 600 : 12);
-                /* With a conflicting owner the resolver would never enter e1540,
+                /* With a conflicting owner the resolver would never enter the job,
                  * so start in its block: the first bi is then the conflicting edge. */
                 const int direct = mode >= OTHER_OVERLAY && mode <= TASK;
                 if (direct) ctx.wws_overlay_sig_slot = 1;   /* as a resolved entry leaves it */
