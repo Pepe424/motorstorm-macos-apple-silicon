@@ -84,6 +84,8 @@ Pass `--needs-lock` for builds, game runs, benchmarks, and Metal tests so GPU/be
 
 Repeat `--add-dir <path>` for extra workspace directories on Claude, Codex, or Antigravity. Treat paths listed as read-only in the task as read-only even when the harness grants write access. Repeat `--allow-tools <spec>` on Claude to allow tool permission specs such as `'Bash(git diff *)'`. Other harnesses reject `--allow-tools`.
 
+Pass `--no-sandbox` on Codex when the task needs Metal, game runs, `ps`, or commits from a linked worktree. The default `workspace-write` sandbox blocks these. Keep the sandbox for reviews that only read and run unit tests. Other harnesses reject `--no-sandbox`.
+
 Record orchestrator token counts in `runs.jsonl` with `--orchestrator-usage`. Supply a task ID and non-negative integer counts:
 
 ```sh

@@ -15,6 +15,7 @@ CLI probes verified 2026-12-16:
   * new:    codex exec --json -m <M> -c model_reasoning_effort=<E> -s workspace-write -C <cwd> [--add-dir <dir>] <prompt>
   * resume: codex exec resume --json -m <M> -c model_reasoning_effort=<E> <id> <prompt>
     (note: `codex exec resume` rejects -C/--cd, -s/--sandbox, and --add-dir; caller sets subprocess cwd)
+  * --no-sandbox: new uses -s danger-full-access. The runner never resumes Codex; reuse starts a new session.
   * compact: NOT supported headless (sending "/compact" runs as a plain chat prompt).
     compact_cmd returns None; runner uses summary-note fallback.
   * output: JSONL events; session_id=thread.started.thread_id,
@@ -227,12 +228,17 @@ def build_cmd(
     *,
     add_dirs: list[str] | None = None,
     allow_tools: list[str] | None = None,
+    no_sandbox: bool = False,
 ) -> list[str]:
     """Build headless CLI command args for claude, codex, or agy."""
     if allow_tools and agent != "claude":
         raise ValueError(f"--allow-tools is not supported by {agent}")
+    if no_sandbox and agent != "codex":
+        raise ValueError(f"--no-sandbox is not supported by {agent}")
     if add_dirs and agent == "codex" and session_id:
         raise ValueError("--add-dir is not supported by codex exec resume")
+    if no_sandbox and session_id:
+        raise ValueError("--no-sandbox is not supported by codex exec resume")
     directories = [str(task_dir)] if task_dir is not None else []
     directories.extend(add_dirs or [])
 
@@ -281,7 +287,7 @@ def build_cmd(
             "-c",
             f"model_reasoning_effort={effort}",
             "-s",
-            "workspace-write",
+            "danger-full-access" if no_sandbox else "workspace-write",
             "-C",
             str(cwd),
         ]
@@ -894,6 +900,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--worktree", default=".", help="Working directory for the executor")
     parser.add_argument("--add-dir", action="append", help="Extra workspace directory (repeatable)")
     parser.add_argument("--allow-tools", action="append", help="Claude tool permission spec (repeatable)")
+    parser.add_argument("--no-sandbox", action="store_true", help="Run Codex without its sandbox (Metal, ps, shared .git)")
     parser.add_argument("--needs-lock", action="store_true", help="Acquire global agent lock")
     parser.add_argument("--lock-timeout", type=float, default=3600.0, help="Lock wait timeout in s")
     parser.add_argument("--max-wall", type=_seconds_arg, default=None, help="CLI timeout in seconds")
@@ -961,7 +968,7 @@ def main(argv: list[str] | None = None) -> int:
 
     log_path = Path(args.log)
     if args.mark is not None or args.orchestrator_usage:
-        for flag, values in (("--add-dir", args.add_dir), ("--allow-tools", args.allow_tools)):
+        for flag, values in (("--add-dir", args.add_dir), ("--allow-tools", args.allow_tools), ("--no-sandbox", args.no_sandbox)):
             if values:
                 sys.stderr.write(f"{flag} is only supported for executor runs\n")
                 return 2
@@ -987,6 +994,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.allow_tools and args.agent != "claude":
         sys.stderr.write(f"--allow-tools is not supported by {args.agent}\n")
+        return 2
+    if args.no_sandbox and args.agent != "codex":
+        sys.stderr.write(f"--no-sandbox is not supported by {args.agent}\n")
         return 2
 
     try:
@@ -1095,6 +1105,7 @@ def main(argv: list[str] | None = None) -> int:
                 task_dir=task_dir,
                 add_dirs=[str(d) for d in add_dirs],
                 allow_tools=args.allow_tools,
+                no_sandbox=args.no_sandbox,
             )
             rc, stdout, stderr, wall_s = _execute_cli(cmd, worktree, timeout=args.max_wall, stall_timeout=args.stall_timeout, kill_leftovers=args.needs_lock)
     except TimeoutError:
