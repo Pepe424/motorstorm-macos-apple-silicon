@@ -3,9 +3,14 @@
 Rules: `AGENTS.md`. Read this, then `MACOS-TODO.md` (the plan; every item there is
 mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
 
-## Handoff (state on 2026-12-30)
+## Handoff (state on 2027-01-01)
 
-- **Stage 4 installed game (`build/game/MotorStormRecomp`, `157,500,496 B`):** PR `#556`, `main` @ `3ae3f2a`, `vendor/ps3recomp` @ `e1311708`. SHA-256 `e9e2c20994cd2305f96a9a0bac2e1547c54eb96f0157409d10a124c59883b997`. Profile: `~/Developer/motorstorm-work/profiles/2026-12-30-stage4-cpu4k.profdata`. Strict signature verification (`codesign --verify --deep --strict`) passed.
+- **Installed game (`build/game/MotorStormRecomp`, `157,419,600 B`):** Stage 4b PR A plus the `e1540` denormal fix, `main` @ `6fc572c`, `vendor/ps3recomp` @ `624d6328`. SHA-256 `29d2c051677393eb98252f3c854d2781a4be2e4c1d4bfdf5d330755520e066ee`. Profile: `~/Developer/motorstorm-work/profiles/2026-12-31-e1540-cpu4k.profdata`. Strict signature verification passed.
+  - **PR `#610` (`#51`, closed `#605`, `#606`):** the native `e1540` 4BE0/4CC4 loop runs with `FPCR.FZ`, so the ~29% of bones with tiny or `-0` inputs stay on it. Job replay: `16.02 -> 12.32 us/job`, bit-exact (projected `~0.063 ms/f`).
+  - **No proven FPS gain.** `720p cpu` (8 pairs): `112.34 -> 113.43 FPS`, 95% CI `-0.334` to `+0.162 ms/f`. `4k` (8 pairs, two sessions): `87.21 -> 86.68 FPS`, paired 95% CI `-4.74%` to `+3.77%`. The first 2-pair `4k` run failed its gate; the 6-pair confirmation passed.
+  - **Watch:** `4k` p95 was `0.92 ms` higher over the 8 pairs (95% CI `-0.21` to `+2.06`), not statistically established. If `4k` pacing feels worse, compare with `MOTORSTORM_SPU_4BE0_FZ=0` or the backup.
+- **Stage 4b PR A (previous install, PR `#581`, `431b49b`):** backup `~/Developer/motorstorm-work/backups/2027-01-01-pre-e1540-431b49b-MotorStormRecomp` (SHA-256 `6dc685721f7376bab26956d587a832a1ca5aa0f248f7cb44a7b374cfceb0904f`). `720p cpu` `111.76 -> 115.16 FPS` (`3/3` pair wins).
+- **Stage 4 (earlier install, `build/game/MotorStormRecomp`, `157,500,496 B`):** PR `#556`, `main` @ `3ae3f2a`, `vendor/ps3recomp` @ `e1311708`. SHA-256 `e9e2c20994cd2305f96a9a0bac2e1547c54eb96f0157409d10a124c59883b997`. Profile: `~/Developer/motorstorm-work/profiles/2026-12-30-stage4-cpu4k.profdata`. Strict signature verification (`codesign --verify --deep --strict`) passed.
   - **Contents (`#51` stack):** WWS classify NEON (`c8639a8`), SPU NEON/memset leaves (`426d336` + `5cdc69c`), SPU per-image overlay dispatch cache plus `e1CD90`/`e12230` guarded tail-call BI fusion (`271de3c`, vendor `b0e35e6d`).
   - **`bench-stage4-cpu-abba` (`r-867f799ffc97`, `KEEP`) vs Stage 3d:**
     - `720p cpu`: `6/6` pair wins, `109.60 -> 111.86 FPS` (`+2.27 FPS` / `-0.20 ms/f`), `min_1s` `98.38 -> 104.52 FPS` (`+6.14 FPS`). `e12230` fell `25.8%` (`127.6 -> 94.7 us/job`, same-session baseline) and its tail wait drained to `0.003–0.007 ms/f`. `~0.62 ms/f` remains to `8.333 ms/f` (`120 FPS`).
@@ -13,7 +18,7 @@ mandatory) and `MACOS-PERF-BACKLOG.md` (older measurement log).
     - `multi_race.py`: `2/2` PASS; `0` errors across all `21` `native.log` files.
     - FPS is comparable only within the session: the same Stage 3d binary measured `113.57` earlier and `109.60` in this ABBA.
   - **`verify-stage4-side-findings`:** pre-existing `TEST_SANITIZE=thread sh tools/test_spu.sh` races and thread leak, filed as `#555`.
-- **Stage 3d (previous install; `157,388,176 B`):** Ad-hoc-signed Clang PGO build from stack commit `5c9aeff`, equivalent to `main` `1240c70` with `vendor/ps3recomp` `c6f94bfe`. SHA-256 `b835d900ef02bb158efd9efec44008383572f687c8ec285c2bdddc9f544dee27`. Profile: `~/Developer/motorstorm-work/profiles/2026-12-30-stage3d-cpu4k.profdata`. Strict signature verification passed.
+- **Stage 3d (earlier install; `157,388,176 B`):** Ad-hoc-signed Clang PGO build from stack commit `5c9aeff`, equivalent to `main` `1240c70` with `vendor/ps3recomp` `c6f94bfe`. SHA-256 `b835d900ef02bb158efd9efec44008383572f687c8ec285c2bdddc9f544dee27`. Profile: `~/Developer/motorstorm-work/profiles/2026-12-30-stage3d-cpu4k.profdata`. Strict signature verification passed.
   - **`bench-stage3d-abba` vs Stage 3c:** Mean `720p cpu` rose from **`107.78` to `113.57 FPS`** (`+5.79 FPS`, `-0.49 ms/f`, `3/3` pair wins), peaking at `115.50 FPS`. The logged `4k` means were `95.22` vs `94.13 FPS`, with thermal ramp across both arms and a slow-route baseline run (`#517`). All 11 native logs had zero failure-signature hits.
   - **`b-ftrace`:** `e1CD90` fell `31.1%` to `0.972 ms/f` (not reproduced at Stage 4 ABBA: Stage 3d gave `20.2` / `21.9 us/job`). Havok join wait fell `0.163 ms/f` to `1.587 ms/f`, and `cellSyncMutexLock` fell `0.126 ms/f` to `0.330 ms/f`.
   - **Stage 3c backup:** `~/Developer/motorstorm-work/backups/2026-12-30-stage3c-682d60f-MotorStormRecomp` (SHA-256 `f966590220511dc4c0185bce7047c5b2146e3d14ecbec6d4762782c61b0f31b0`).

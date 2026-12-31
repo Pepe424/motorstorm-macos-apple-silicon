@@ -102,6 +102,9 @@ PPU stores must invalidate SPU reservations (`GETLLAR`/`PUTLLC`) on the same
   e1540, 8 of 26 in e1CD90 and 51 of 64 in e12230. The other constant sites have
   a guest call in the source or target block. e1CD90 and e12230 are not
   benchmarked in the game yet (#51).
+- `MOTORSTORM_SPU_4BE0_FZ=0` turns off `FPCR.FZ` in the native e1540 4BE0/4CC4
+  loop (default on, macOS). Off, bones with tiny or -0 inputs run the lifted
+  code. Replay: 16.02 -> 12.32 us/job, bit-exact; no proven FPS gain (#51).
 - `SPU_HOST_WAIT_ULOCK=0` returns parked PPU word waits (`cellSyncMutexLock`,
   the Havok counting semaphore) to the condition variable. The default on macOS
   14.4+ is `os_sync_wait_on_address`, woken by SPU `PUTLLC` as well as PPU
