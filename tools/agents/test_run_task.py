@@ -388,9 +388,8 @@ class TestCLICommandsAndParsing(unittest.TestCase):
         wt = Path("/tmp/wt")
         new = run_task.build_cmd("codex", "m", "low", "Do work", None, wt, no_sandbox=True)
         self.assertEqual(new[new.index("-s") + 1], "danger-full-access")
-        resumed = run_task.build_cmd("codex", "m", "low", "Do work", "thread-1", wt, no_sandbox=True)
-        self.assertIn("sandbox_mode=danger-full-access", resumed)
-        self.assertEqual(resumed[-2:], ["thread-1", "Do work"])
+        with self.assertRaisesRegex(ValueError, "--no-sandbox is not supported by codex exec resume"):
+            run_task.build_cmd("codex", "m", "low", "Do work", "thread-1", wt, no_sandbox=True)
         for agent in ("claude", "agy"):
             with self.assertRaisesRegex(ValueError, "--no-sandbox is not supported"):
                 run_task.build_cmd(agent, "m", "low", "Do work", None, wt, no_sandbox=True)
@@ -1026,6 +1025,37 @@ class TestRunnerMain(unittest.TestCase):
             self.assertIn("PREV_NOTE_SENTINEL", calls_text)
             lines = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines()]
             self.assertEqual(lines[0]["session_mode"], "reuse-fallback")
+
+    def test_main_codex_sandbox_policy(self):
+        for session in ("new", "reuse:thread-999"):
+            for flags, policy in (([], "workspace-write"), (["--no-sandbox"], "danger-full-access")):
+                with self.subTest(session=session, flags=flags), tempfile.TemporaryDirectory() as tmp:
+                    root, tasks_dir, workflow, log, lock_file, bin_dir, argv_log = self._setup_env(tmp)
+                    (tasks_dir / "t-001" / "result.md").write_text("Done.\n", encoding="utf-8")
+                    fixture = self.FIXTURES / "codex.jsonl"
+                    self._make_fake_cli(bin_dir, "codex", f'printf "%s\\n" "$@" > "{argv_log}"\ncat "{fixture}"\n')
+                    rc, _, _ = self._run_main(
+                        [
+                            "--task", "t-001",
+                            "--step", "fix",
+                            "--task-type", "code",
+                            "--agent", "codex",
+                            "--model", "gpt-6.2-sol",
+                            "--effort", "low",
+                            "--session", session,
+                            "--worktree", str(root),
+                            "--tasks-dir", str(tasks_dir),
+                            "--log", str(log),
+                            "--lock-file", str(lock_file),
+                            "--workflow", str(workflow),
+                            *flags,
+                        ],
+                        bin_dir=bin_dir,
+                    )
+                    self.assertEqual(rc, 0)
+                    args = argv_log.read_text(encoding="utf-8").splitlines()
+                    self.assertEqual(args.count("-s"), 1)
+                    self.assertEqual(args[args.index("-s") + 1], policy)
 
     def test_main_reuse_fallback_requires_note(self):
         with tempfile.TemporaryDirectory() as tmp:

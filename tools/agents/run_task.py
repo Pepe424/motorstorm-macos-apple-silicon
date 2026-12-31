@@ -15,7 +15,7 @@ CLI probes verified 2026-12-16:
   * new:    codex exec --json -m <M> -c model_reasoning_effort=<E> -s workspace-write -C <cwd> [--add-dir <dir>] <prompt>
   * resume: codex exec resume --json -m <M> -c model_reasoning_effort=<E> <id> <prompt>
     (note: `codex exec resume` rejects -C/--cd, -s/--sandbox, and --add-dir; caller sets subprocess cwd)
-  * --no-sandbox: new uses -s danger-full-access; resume uses -c sandbox_mode=danger-full-access
+  * --no-sandbox: new uses -s danger-full-access. The runner never resumes Codex; reuse starts a new session.
   * compact: NOT supported headless (sending "/compact" runs as a plain chat prompt).
     compact_cmd returns None; runner uses summary-note fallback.
   * output: JSONL events; session_id=thread.started.thread_id,
@@ -237,6 +237,8 @@ def build_cmd(
         raise ValueError(f"--no-sandbox is not supported by {agent}")
     if add_dirs and agent == "codex" and session_id:
         raise ValueError("--add-dir is not supported by codex exec resume")
+    if no_sandbox and session_id:
+        raise ValueError("--no-sandbox is not supported by codex exec resume")
     directories = [str(task_dir)] if task_dir is not None else []
     directories.extend(add_dirs or [])
 
@@ -273,7 +275,6 @@ def build_cmd(
                 model,
                 "-c",
                 f"model_reasoning_effort={effort}",
-                *(["-c", "sandbox_mode=danger-full-access"] if no_sandbox else []),
                 session_id,
                 prompt,
             ]
