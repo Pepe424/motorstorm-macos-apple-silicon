@@ -384,6 +384,17 @@ class TestCLICommandsAndParsing(unittest.TestCase):
         self.assertIn("model_reasoning_effort=medium", cmd)
         self.assertEqual(cmd[-2:], ["thread-1", "Do work"])
 
+    def test_no_sandbox_codex_only(self):
+        wt = Path("/tmp/wt")
+        new = run_task.build_cmd("codex", "m", "low", "Do work", None, wt, no_sandbox=True)
+        self.assertEqual(new[new.index("-s") + 1], "danger-full-access")
+        resumed = run_task.build_cmd("codex", "m", "low", "Do work", "thread-1", wt, no_sandbox=True)
+        self.assertIn("sandbox_mode=danger-full-access", resumed)
+        self.assertEqual(resumed[-2:], ["thread-1", "Do work"])
+        for agent in ("claude", "agy"):
+            with self.assertRaisesRegex(ValueError, "--no-sandbox is not supported"):
+                run_task.build_cmd(agent, "m", "low", "Do work", None, wt, no_sandbox=True)
+
     def test_build_cmd_resume_agy(self):
         task_dir = Path("/tmp/tasks/t-1")
         cmd_new = run_task.build_cmd("agy", "gemini-4-carbon-low", "low", "Do work", None, Path("/tmp/wt"), task_dir)
