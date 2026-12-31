@@ -20,6 +20,8 @@ SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
 SPU_THREAD_LOCAL unsigned g_spu_pch_n;
 int ms_e1540_4be0_test_enabled, ms_e1540_4be0_test_fz;
 unsigned ms_e1540_4be0_test_exact;
+/* 0x4CC4 <-> 0x4BE0 transfers made by the lifted code; the native loop makes none. */
+static unsigned lifted_hops;
 
 void spu_ls_watch_slow(uint32_t lsa, int write, const uint8_t* p, uint32_t pc, uint32_t lr)
 { (void)lsa; (void)write; (void)p; (void)pc; (void)lr; }
@@ -31,7 +33,12 @@ void jobmod_aeb1309d94e0_e1540_spu_func_00004BE0(spu_context* ctx);
 void jobmod_aeb1309d94e0_e1540_spu_func_00004CC4(spu_context* ctx);
 void jobmod_aeb1309d94e0_e1540_spu_func_00004D28(spu_context* ctx);
 /* Keep the continuation outside the replay window even when reached inside a fused region. */
-int ms_job_merge_test_hop(spu_context* ctx) { return ctx->pc != 0x4D28; }
+int ms_job_merge_test_hop(spu_context* ctx)
+{
+    if (ctx->pc == 0x4D28) return 0;
+    ++lifted_hops;
+    return 1;
+}
 u128 spu_rdch(spu_context* ctx, uint32_t channel)
 { fprintf(stderr, "Unexpected channel read %u at 0x%X\n", channel, (unsigned)ctx->pc); abort(); }
 void spu_wrch(spu_context* ctx, uint32_t channel, u128 value)
@@ -139,6 +146,7 @@ static uint32_t rand_small_f32(void)
 static void run_4cc4_loop(spu_context* ctx)
 {
     g_spu_trampoline_fn = NULL;
+    lifted_hops = 0;
     ctx->pc = 0x4CC4;
     jobmod_aeb1309d94e0_e1540_spu_func_00004CC4(ctx);
     while (g_spu_trampoline_fn &&
@@ -146,6 +154,7 @@ static void run_4cc4_loop(spu_context* ctx)
         void (*fn)(spu_context*) = g_spu_trampoline_fn;
         g_spu_trampoline_fn = NULL;
         ++ctx->steps;
+        ++lifted_hops;
         g_spu_pch[g_spu_pch_n++ & 7u] = (uint32_t)(ctx->pc & SPU_LS_MASK);
         fn(ctx);
     }
@@ -293,6 +302,11 @@ static void verify_fz(spu_context* ref, spu_context* got,
     g_spu_pch_n = pch_n_init;
     ms_e1540_4be0_test_enabled = 0;
     run_4cc4_loop(ref);
+    if (lifted_hops != ref->steps - (100u + case_id)) {
+        fprintf(stderr, "FAIL case=%u nbones=%u kind=%d lifted hops=%u not all counted\n",
+                case_id, nbones, kind, lifted_hops);
+        abort();
+    }
     void (*ref_tramp)(spu_context*) = g_spu_trampoline_fn;
     const uint64_t ref_fpcr = read_fpcr();
     uint32_t ref_pch[8];
@@ -305,6 +319,12 @@ static void verify_fz(spu_context* ref, spu_context* got,
     ms_e1540_4be0_test_enabled = 1;
     ms_e1540_4be0_test_exact = 0;
     run_4cc4_loop(got);
+    /* Bit-exact results could come from the lifted code: every case with a child must run natively. */
+    if (lifted_hops != 0) {
+        fprintf(stderr, "FAIL case=%u nbones=%u kind=%d fz=%d native path not entered (%u lifted hops)\n",
+                case_id, nbones, kind, ms_e1540_4be0_test_fz, lifted_hops);
+        abort();
+    }
     child_total[ms_e1540_4be0_test_fz] += (got->steps - (100u + case_id) + 1u) / 2u;
     exact_total[ms_e1540_4be0_test_fz] += ms_e1540_4be0_test_exact;
     if (kind == HIER_ROTATION_NOISE) noise_exact[ms_e1540_4be0_test_fz] += ms_e1540_4be0_test_exact;
@@ -369,55 +389,82 @@ static void verify_case(spu_context* ref, spu_context* got,
     ms_e1540_4be0_test_fz = 1;
 }
 
+/* One decline, with the FZ range off and on and FPCR.FZ clear and set on entry:
+ * nothing may change, FPCR included. */
+static void expect_decline(spu_context* ctx, uint8_t* ls_snap, uint64_t mode, const char* why)
+{
+    static const uint32_t pch_snap[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    void (*const tramp)(spu_context*) = g_spu_trampoline_fn;
+    spu_context snap;
+    memcpy(&snap, ctx, sizeof(snap));
+    memcpy(ls_snap, ctx->ls, SPU_LS_SIZE);
+    for (unsigned c = 0; c < 4; ++c) {
+        const uint64_t entry = (mode & ~(1ull << 24)) | ((uint64_t)(c >> 1) << 24);
+        ms_e1540_4be0_test_fz = (int)(c & 1u);
+        memcpy(g_spu_pch, pch_snap, sizeof(pch_snap));
+        g_spu_pch_n = 13u;
+        write_fpcr(entry);
+        const int taken = ms_e1540_4cc4_native(ctx);
+        const uint64_t after = read_fpcr();
+        if (taken || after != entry) {
+            fprintf(stderr, "FAIL decline '%s' fz=%u: taken=%d fpcr=0x%08llx -> 0x%08llx\n",
+                    why, c & 1u, taken, (unsigned long long)entry, (unsigned long long)after);
+            abort();
+        }
+        assert(memcmp(&snap, ctx, sizeof(snap)) == 0 && memcmp(ls_snap, ctx->ls, SPU_LS_SIZE) == 0);
+        assert(g_spu_pch_n == 13u && memcmp(g_spu_pch, pch_snap, sizeof(pch_snap)) == 0);
+        assert(g_spu_trampoline_fn == tramp);
+    }
+}
+
+/* Each case breaks one condition of an otherwise accepted context, then repairs it. */
 static void check_guard_declines(spu_context* ctx, uint8_t* ls, uint8_t* ls_snap)
 {
-    spu_context snap;
-    const uint64_t rtz = (read_fpcr() & ~0x9f02ull) | 0xc00000ull;
-    const uint64_t rne = read_fpcr() & ~0xc09f02ull;
+    const uint64_t saved = read_fpcr();
+    const uint64_t rtz = (saved & ~0x9f02ull) | 0xc00000ull;
 
-    /* 0 bones: must decline cleanly without mutating state or PC history. */
-    setup_case(ctx, ls, 0, HIER_RANDOM, 9999);
-    memcpy(&snap, ctx, sizeof(snap));
-    memcpy(ls_snap, ls, SPU_LS_SIZE);
-    uint32_t pch_snap[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-    memcpy(g_spu_pch, pch_snap, sizeof(pch_snap));
-    g_spu_pch_n = 13u;
-    write_fpcr(rtz);
-    assert(ms_e1540_4cc4_native(ctx) == 0);
-    assert(memcmp(&snap, ctx, sizeof(snap)) == 0 && memcmp(ls_snap, ls, SPU_LS_SIZE) == 0);
-    assert(g_spu_pch_n == 13u && memcmp(g_spu_pch, pch_snap, sizeof(pch_snap)) == 0);
+    setup_case(ctx, ls, 8, HIER_RANDOM, 9999);
+    ctx->pc = 0x4CC4;    /* PC 0 is a decline of its own and would hide the others */
 
-    /* 4097 bones (above 4096 max): must decline cleanly without mutating state. */
+    ctx->gpr[31]._u32[0] = 0u;
+    expect_decline(ctx, ls_snap, rtz, "0 bones");
     ctx->gpr[31]._u32[0] = 4097u;
-    memcpy(&snap, ctx, sizeof(snap));
-    assert(ms_e1540_4cc4_native(ctx) == 0);
-    assert(memcmp(&snap, ctx, sizeof(snap)) == 0 && memcmp(ls_snap, ls, SPU_LS_SIZE) == 0);
-    assert(g_spu_pch_n == 13u && memcmp(g_spu_pch, pch_snap, sizeof(pch_snap)) == 0);
+    expect_decline(ctx, ls_snap, rtz, "4097 bones");
+    ctx->gpr[31]._u32[0] = 8u;
 
-    /* Non-RTZ FPCR: must decline. */
-    setup_case(ctx, ls, 8, HIER_RANDOM, 9998);
-    write_fpcr(rne);
-    assert(ms_e1540_4cc4_native(ctx) == 0);
+    expect_decline(ctx, ls_snap, rtz & ~0xc00000ull, "FPCR not RTZ");
+    expect_decline(ctx, ls_snap, rtz | 0x100ull, "FPCR trap enabled");
 
-    /* policy_mode == 0: must decline. */
-    write_fpcr(rtz);
     ctx->policy_mode = 0;
-    assert(ms_e1540_4cc4_native(ctx) == 0);
+    expect_decline(ctx, ls_snap, rtz, "policy_mode 0");
     ctx->policy_mode = 1;
 
-    /* Pending interrupt: must decline. */
+    g_spu_trampoline_fn = jobmod_aeb1309d94e0_e1540_spu_func_00004D28;
+    expect_decline(ctx, ls_snap, rtz, "pending transfer");
+    g_spu_trampoline_fn = NULL;
+
+    ctx->pc = 0;
+    expect_decline(ctx, ls_snap, rtz, "PC 0");
+    ctx->pc = 0x4CC4;
+
     ctx->int_enable = 1; ctx->event_status = 1; ctx->event_mask = 1;
-    assert(ms_e1540_4cc4_native(ctx) == 0);
+    expect_decline(ctx, ls_snap, rtz, "pending interrupt");
     ctx->int_enable = 0;
 
-    /* Misaligned parent pointer: must decline. */
     ctx->gpr[23]._u32[0] += 1u;
-    assert(ms_e1540_4cc4_native(ctx) == 0);
+    expect_decline(ctx, ls_snap, rtz, "misaligned parent pointer");
     ctx->gpr[23]._u32[0] -= 1u;
 
-    /* Altered shuffle mask: must decline. */
-    ctx->gpr[28]._u32[2] ^= 1u;
-    assert(ms_e1540_4cc4_native(ctx) == 0);
+    for (unsigned r = 26; r <= 29; ++r) {
+        ctx->gpr[r]._u32[2] ^= 1u;
+        expect_decline(ctx, ls_snap, rtz, "altered shuffle mask");
+        ctx->gpr[r]._u32[2] ^= 1u;
+    }
+
+    /* The repaired context is accepted, so each decline above had only its own cause. */
+    write_fpcr(rtz);
+    assert(ms_e1540_4cc4_native(ctx) == 1);
+    write_fpcr(saved);
 }
 
 static void run_microbench(spu_context* ctx, uint8_t* ls, uint32_t nbones, uint32_t iters, hier_kind_t kind)
