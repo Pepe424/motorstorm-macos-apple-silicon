@@ -5,11 +5,16 @@
  * macOS-only, guarded by !TARGET_OS_IPHONE && __aarch64__ && __ARM_NEON.
  * Runs only when FPCR is already in hardware RTZ mode, no interrupts or
  * pending transfers are active, and loop-invariant shuffle masks match 0x4B98.
- * Hot path uses indexed NEON fmul/fmla/fadd when all 8 matrix quadwords lie
- * in {+0} U [2^-30, 2^30) (proven bit-exact on the 2^-106 lattice with no
- * overflow or subnormal intermediates, plus +0 canonicalization); out-of-range
- * bones fall back per-bone to exact spu_fm/spu_fma/spu_fa so the entire loop
- * completes with 100% bit-exact LS, GPR, PC, trampoline, and step parity. */
+ * Hot path uses indexed NEON fmul/fmla/fadd when every lane of the 8 matrix
+ * quadwords is below 2^30 in magnitude. The loop runs with FPCR.FZ set, which
+ * is the SPU rule: a subnormal operand counts as zero and a result below 2^-126
+ * becomes zero. Sums stay below 2^62, so nothing overflows, and +0
+ * canonicalization removes the only other difference. Real skeletons need the
+ * small values: 31% of child bones hold rotation noise below 2^-30 (#51).
+ * Other bones fall back per-bone to exact spu_fm/spu_fma/spu_fa so the entire
+ * loop completes with 100% bit-exact LS, GPR, PC, trampoline, and step parity.
+ * MOTORSTORM_SPU_4BE0_FZ=0 restores the older {+0} U [2^-30, 2^30) range, where
+ * no intermediate is subnormal and FPCR is left alone. */
 
 #include <TargetConditionals.h>
 #if !TARGET_OS_IPHONE && defined(__aarch64__) && defined(__ARM_NEON)
@@ -31,6 +36,23 @@ static inline int ms_e1540_4be0_enabled(void)
         const char* s = getenv("MOTORSTORM_SPU_4BE0_NATIVE");
         value = (s && strcmp(s, "0") == 0) ? 0 : 1;
         if (getenv("SPU_PCHIST") || getenv("SPU_HOST_DEPTH_MAX")) value = 0;
+        atomic_store_explicit(&cached, value, memory_order_relaxed);
+    }
+    return value;
+#endif
+}
+
+static inline int ms_e1540_4be0_fz(void)
+{
+#ifdef MOTORSTORM_SPU_4BE0_TEST
+    extern int ms_e1540_4be0_test_fz;
+    return ms_e1540_4be0_test_fz;
+#else
+    static atomic_int cached = -1;
+    int value = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (__builtin_expect(value < 0, 0)) {
+        const char* s = getenv("MOTORSTORM_SPU_4BE0_FZ");
+        value = !(s && strcmp(s, "0") == 0);
         atomic_store_explicit(&cached, value, memory_order_relaxed);
     }
     return value;
@@ -67,6 +89,11 @@ static inline __attribute__((always_inline)) uint32x4_t ms_e1540_range_mask(uint
     const uint32x4_t mag = vandq_u32(v, vdupq_n_u32(0x7fffffffu));
     const uint32x4_t off = vsubq_u32(mag, vdupq_n_u32(0x30800000u));
     return vorrq_u32(vceqzq_u32(v), vcltq_u32(off, vdupq_n_u32(0x1e000000u)));
+}
+
+static inline __attribute__((always_inline)) uint32x4_t ms_e1540_max2(uint32x4_t a, uint32x4_t b)
+{
+    return vmaxq_u32(vshlq_n_u32(a, 1), vshlq_n_u32(b, 1));
 }
 
 #define MS_E1540_FMUL_LANE(r, p, l, idx) \
@@ -121,6 +148,10 @@ static __attribute__((noinline, cold)) void ms_e1540_child_exact(
     uint32x4_t p0v, uint32x4_t p1v, uint32x4_t p2v, uint32x4_t p3v,
     uint32_t par_next_u, uint32_t idx_next_u, int is_last)
 {
+#ifdef MOTORSTORM_SPU_4BE0_TEST
+    extern unsigned ms_e1540_4be0_test_exact;
+    ++ms_e1540_4be0_test_exact;
+#endif
     const u128 p0 = spu__nv_u128(p0v), p1 = spu__nv_u128(p1v);
     const u128 p2 = spu__nv_u128(p2v), p3 = spu__nv_u128(p3v);
 
@@ -220,6 +251,8 @@ static inline int ms_e1540_4cc4_native(spu_context* ctx)
 
     uint32_t child_count = 0;
     uint32_t last_is_child = 0;
+    const int fz = ms_e1540_4be0_fz();
+    if (fz) __asm__ volatile("msr fpcr, %0" :: "r"(mode | (1ull << 24)));
 
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t parent_idx = ms_e1540_ls_word(ls, par_u);
@@ -240,14 +273,22 @@ static inline int ms_e1540_4cc4_native(spu_context* ctx)
             const uint32x4_t p2 = ms_e1540_ls_load(ls, p_addr + 0x20u);
             const uint32x4_t p3 = ms_e1540_ls_load(ls, p_addr + 0x30u);
 
-            const uint32x4_t ok_l = vandq_u32(
-                vandq_u32(ms_e1540_range_mask(l0), ms_e1540_range_mask(l1)),
-                vandq_u32(ms_e1540_range_mask(l2), ms_e1540_range_mask(l3)));
-            const uint32x4_t ok_p = vandq_u32(
-                vandq_u32(ms_e1540_range_mask(p0), ms_e1540_range_mask(p1)),
-                vandq_u32(ms_e1540_range_mask(p2), ms_e1540_range_mask(p3)));
+            int ok;
+            if (__builtin_expect(fz, 1)) {
+                ok = vmaxvq_u32(vmaxq_u32(vmaxq_u32(ms_e1540_max2(l0, l1), ms_e1540_max2(l2, l3)),
+                                          vmaxq_u32(ms_e1540_max2(p0, p1), ms_e1540_max2(p2, p3))))
+                     < 0x4e800000u << 1;
+            } else {
+                const uint32x4_t ok_l = vandq_u32(
+                    vandq_u32(ms_e1540_range_mask(l0), ms_e1540_range_mask(l1)),
+                    vandq_u32(ms_e1540_range_mask(l2), ms_e1540_range_mask(l3)));
+                const uint32x4_t ok_p = vandq_u32(
+                    vandq_u32(ms_e1540_range_mask(p0), ms_e1540_range_mask(p1)),
+                    vandq_u32(ms_e1540_range_mask(p2), ms_e1540_range_mask(p3)));
+                ok = vminvq_u32(vandq_u32(ok_l, ok_p)) != 0u;
+            }
 
-            if (__builtin_expect(vminvq_u32(vandq_u32(ok_l, ok_p)) != 0u, 1)) {
+            if (__builtin_expect(ok, 1)) {
                 uint32x4_t a0, b0, a1, b1, a2, b2, a3, b3, w0, w1, w2, w3;
 
                 MS_E1540_FMUL_LANE(a0, p0, l0, 0);
@@ -317,6 +358,7 @@ static inline int ms_e1540_4cc4_native(spu_context* ctx)
         src_u += 64u;
         dst_u += 64u;
     }
+    if (fz) __asm__ volatile("msr fpcr, %0" :: "r"(mode));
 
     ctx->gpr[20] = spu__nv_u128(vaddq_u32(vld1q_u32(ctx->gpr[20]._u32), vdupq_n_u32(count * 64u)));
     ctx->gpr[21] = spu__nv_u128(vaddq_u32(vld1q_u32(ctx->gpr[21]._u32), vdupq_n_u32(count * 64u)));
