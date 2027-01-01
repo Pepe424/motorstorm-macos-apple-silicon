@@ -289,13 +289,25 @@ never matched the translator's `.msl` files, so every boot logged
 log the number, so a silent zero is caught.
 
 Issue #567: with a texture LOD bias set (MetalFX, or the View menu), a background queue
-also makes the mip-bias variant of every cached fragment program, so the first
-biased draw finds it. A live menu change applies the bias when that is done.
-With no bias the variants are skipped. MetalFX Temporal's scaler is created in the
-background at boot for the same reason: its create call compiles MetalFX's own
-pipelines, 12-16 s when the system's Metal cache lacks them. Not covered: a first
-run with an empty MSL cache still translates on demand, and pipeline state objects
-are made at the first draw.
+also makes the mip-bias variant of every cached fragment program, and compiles the
+variants that are cached already. The bias, at boot or from the menu, applies only
+when those libraries are compiled, and only if it is still the latest one chosen.
+With no bias the variants are skipped.
+
+MetalFX Temporal's scaler is always created in the background, from boot: its create
+call compiles MetalFX's own pipelines, 12-16 s when the system's Metal cache lacks
+them, and the guest gives up on a present after about 4 s. Until the scaler is there,
+frames are drawn without jitter and take the spatial fallback; the first Temporal
+frame starts with a reset history. Other sizes or another format start one new
+background creation; one that MetalFX refuses is not retried.
+
+`RsxSession` owns all of this (device, lock, libraries, queues, scaler). Background
+work keeps the session it began with and does nothing once that is closed.
+`rsx_shader_msl.cpp` runs one translation at a time (glslang's process state is not
+documented as thread-safe), but memory and disk hits do not wait for it.
+
+Not covered: a first run with an empty MSL cache still translates on demand, and
+pipeline state objects are made at the first draw.
 
 ### 3.10 HD texture packs: dump -> upscale -> load (#469)
 
