@@ -71,6 +71,7 @@ static const u8 *memory_ptr(void *unused,u32 loc,u32 offset,u32 size) {
     return vm_base + (loc==0 ? BANK_SIZE : 0) + offset;
 }
 u32 cellGcmResolveLocated(int local,u32 offset) { return (local?BANK_SIZE:0)+offset; }
+u32 cellGcmResolveRange(int local, u32 offset, u32 bytes) { (void)bytes; return cellGcmResolveLocated(local, offset); }
 u32 cellGcmResolveIO(u32 offset) { return offset; }
 u32 cellGcmResolveOffset(u32 offset) { return BANK_SIZE+offset; }
 int cellGcmOffsetIsDisplay(u32 offset) { for(int i=0;i<8;i++) if(display_offsets[i]==offset) return 1; return 0; }
