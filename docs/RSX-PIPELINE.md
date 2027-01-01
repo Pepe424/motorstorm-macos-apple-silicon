@@ -288,6 +288,28 @@ never matched the translator's `.msl` files, so every boot logged
 `pre-compiling 0`. Rule for any backend: count pre-warmed pipelines at boot and
 log the number, so a silent zero is caught.
 
+Issue #567: with a texture LOD bias set (MetalFX, or the View menu), a background queue
+also makes the mip-bias variant of every cached fragment program, and compiles the
+variants that are cached already. The bias, at boot or from the menu, applies only
+when Metal has compiled or refused each of them, and only if it is still the latest one
+chosen. A refused variant is logged, and its draws keep the game's own LOD.
+With no bias the variants are skipped.
+
+MetalFX Temporal's scaler is always created in the background, from boot: its create
+call compiles MetalFX's own pipelines, 12-16 s when the system's Metal cache lacks
+them, and the guest gives up on a present after about 4 s. Until the scaler is there,
+frames are drawn without jitter and take the spatial fallback; the first Temporal
+frame starts with a reset history. Other sizes or another format start one new
+background creation; one that MetalFX refuses is not retried.
+
+`RsxSession` owns all of this (device, lock, libraries, queues, scaler). Background
+work keeps the session it began with and does nothing once that is closed.
+`rsx_shader_msl.cpp` runs one translation at a time (glslang's process state is not
+documented as thread-safe), but memory and disk hits do not wait for it.
+
+Not covered: a first run with an empty MSL cache still translates on demand, and
+pipeline state objects are made at the first draw.
+
 ### 3.10 HD texture packs: dump -> upscale -> load (#469)
 
 Everything stays on the Mac. Dumps and packs are game-derived data: keep them

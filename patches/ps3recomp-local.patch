@@ -19577,7 +19577,7 @@ index f10654eb..f73be872 100644
  
  /* The clear colour most recently set via NV4097_SET_COLOR_CLEAR_VALUE, in the
 diff --git a/libs/video/rsx_metal_backend.m b/libs/video/rsx_metal_backend.m
-index 5dc2cfdd..01f1b446 100644
+index 5dc2cfdd..fb5bbc27 100644
 --- a/libs/video/rsx_metal_backend.m
 +++ b/libs/video/rsx_metal_backend.m
 @@ -47,32 +47,20 @@
@@ -20601,6 +20601,8 @@ index 5dc2cfdd..01f1b446 100644
 -/* Every in-flight frame finished: no completion handler can still touch the
 - * attachment. */
 -static void host_drain(void)
++static void set_mip_bias(float bias);
++
 +- (void)selectLodBias:(NSMenuItem*)sender
  {
 -    if (!s_inflight) return;
@@ -20613,10 +20615,8 @@ index 5dc2cfdd..01f1b446 100644
 +    s_lod_bias_saved = tag;
 +    rsx_macos_save_pref_string(kRsxLodBiasKey, tag == RSX_LOD_BIAS_AUTO ? @"auto"
 +                               : [NSString stringWithFormat:@"%.2f", tag / 100.0]);
-+    const float applied = tag == RSX_LOD_BIAS_AUTO ? s_lod_bias_auto : tag / 100.0f;
-+    atomic_store(&s_eng_lod_bias, applied);
++    set_mip_bias(tag == RSX_LOD_BIAS_AUTO ? s_lod_bias_auto : tag / 100.0f);
 +    rsx_macos_refresh_view_menu();
-+    fprintf(stderr, "[RSX metal] texture LOD bias: %.2f (applied live)\n", (double)applied);
  }
  
 -/* The vtable path renders straight into the surface, so the surface has to be
@@ -20816,7 +20816,10 @@ index 5dc2cfdd..01f1b446 100644
 +        [mi setTarget:s_menu_target];
 +        [mi setTag:i];
 +        [s_detail_distance_submenu addItem:mi];
-+    }
+     }
+-    if (s_host_port != MACH_PORT_NULL) {
+-        mach_port_deallocate(mach_task_self(), s_host_port);
+-        s_host_port = MACH_PORT_NULL;
 +    [detailParent setSubmenu:s_detail_distance_submenu];
 +    [viewMenu addItem:detailParent];
 +
@@ -20831,9 +20834,8 @@ index 5dc2cfdd..01f1b446 100644
 +        [mi setTag:pct];
 +        [s_motion_blur_submenu addItem:mi];
      }
--    if (s_host_port != MACH_PORT_NULL) {
--        mach_port_deallocate(mach_task_self(), s_host_port);
--        s_host_port = MACH_PORT_NULL;
+-    s_host_w = s_host_h = s_host_gen = 0;
+-    s_host = 0;
 +    [blurParent setSubmenu:s_motion_blur_submenu];
 +    [viewMenu addItem:blurParent];
 +
@@ -20847,9 +20849,7 @@ index 5dc2cfdd..01f1b446 100644
 +        [mi setTarget:s_menu_target];
 +        [mi setTag:deg];
 +        [s_fov_submenu addItem:mi];
-     }
--    s_host_w = s_host_h = s_host_gen = 0;
--    s_host = 0;
++    }
 +    [fovParent setSubmenu:s_fov_submenu];
 +    [viewMenu addItem:fovParent];
 +
@@ -20936,6 +20936,16 @@ index 5dc2cfdd..01f1b446 100644
 -            (void)note;
 -            atomic_store(&s_closed, 1);
 -        }];
+-}
+-
+-/* The menu's Quit item does what Cmd+Q does: it posts that key press, and the message pump (pump_messages_impl) turns it
+- * into ps3_host_quit. The one place that calls it is the pump, so a program that links the backend without the HLE
+- * modules (the Metal tests) needs no stub for it as long as it never pumps. */
+-@interface RsxQuitTarget : NSObject
+-- (void)quit:(id)sender;
+-@end
+-@implementation RsxQuitTarget
+-- (void)quit:(id)sender
 +    s_window_observers = [NSMutableArray array];
 +    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
 +    [s_window_observers addObject:
@@ -20974,16 +20984,8 @@ index 5dc2cfdd..01f1b446 100644
 +    [s_window_observers addObject:
 +        [nc addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil
 +                         queue:[NSOperationQueue mainQueue] usingBlock:retime]];
- }
- 
--/* The menu's Quit item does what Cmd+Q does: it posts that key press, and the message pump (pump_messages_impl) turns it
-- * into ps3_host_quit. The one place that calls it is the pump, so a program that links the backend without the HLE
-- * modules (the Metal tests) needs no stub for it as long as it never pumps. */
--@interface RsxQuitTarget : NSObject
--- (void)quit:(id)sender;
--@end
--@implementation RsxQuitTarget
--- (void)quit:(id)sender
++}
++
 +static void update_window_drawable_size(void)
  {
 -    (void)sender;
@@ -21183,7 +21185,7 @@ index 5dc2cfdd..01f1b446 100644
      /* IEEE comparisons. The decompilers flush a NaN result to zero with
       * `x == x`, and the alpha test compares with isunordered; Metal's default
       * fast math is free to fold both away. */
-@@ -1126,12 +1831,178 @@ static MTLCompileOptions* guest_compile_options(void)
+@@ -1126,30 +1831,401 @@ static MTLCompileOptions* guest_compile_options(void)
  
  /* MSL source -> its `main0` function, or nil with the compiler's diagnostic
   * on stderr. */
@@ -21192,13 +21194,107 @@ index 5dc2cfdd..01f1b446 100644
 + * the exact MSL text. A first-time library compile on the render thread is a
 + * multi-millisecond stall; at boot the whole cache compiles on other threads,
 + * so a race only compiles shaders it has never translated before. */
-+static NSMutableDictionary<NSString*, id>* s_prebuilt;   /* MSL -> library or in-flight group */
-+static NSLock* s_prebuilt_lock;
++#if !TARGET_OS_IPHONE
++typedef struct { NSUInteger w, h, ow, oh; MTLPixelFormat format; } RsxTemporalKey;
++#endif
++
++/* What one backend start shares with its background work. Blocks and completion
++ * handlers keep the session they began with, so one that ends after a shutdown
++ * changes nothing in the next session (#623). */
++@interface RsxSession : NSObject {
++@public
++    id<MTLDevice> device;
++    NSLock* lock;                                        /* everything below */
++    BOOL closed;
++    NSMutableDictionary<NSString*, id>* libraries;       /* MSL -> library, in-flight group, or NSNull: refused variant */
++#if !TARGET_OS_IPHONE
++    dispatch_group_t compiling;                          /* every library in flight */
++    dispatch_queue_t bias_queue, scaler_queue;           /* serial */
++    unsigned bias_request;                               /* the latest set_mip_bias */
++    RsxTemporalKey scaler_key;                           /* the last one asked for, even if MetalFX refused it */
++    NSMutableSet<NSData*>* refused_scalers;              /* keys MetalFX made nothing for */
++    id<MTLFXTemporalScaler> scaler;                      /* nil until made */
++#endif
++}
++@end
++@implementation RsxSession
++@end
++
++/* nil while closed: the work still running then holds the last references.
++ * The menu, the guest and the draw threads all reach it, hence the lock. */
++static RsxSession* s_session;
++static pthread_mutex_t s_session_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static RsxSession* current_session(void)
+ {
+-    NSError* err = nil;
+-    id<MTLLibrary> lib = [s_dev newLibraryWithSource:[NSString stringWithUTF8String:msl]
+-                                             options:guest_compile_options()
+-                                               error:&err];
+-    if (!lib) {
+-        fprintf(stderr, "[RSX metal] %s: MSL compile failed: %s\n", what,
+-                [[err localizedDescription] UTF8String]);
+-        return nil;
+-    }
+-    id<MTLFunction> fn = [lib newFunctionWithName:@"main0"];
+-    if (!fn) fprintf(stderr, "[RSX metal] %s: no main0 in the compiled MSL\n", what);
+-    return fn;
++    pthread_mutex_lock(&s_session_lock);
++    RsxSession* s = s_session;
++    pthread_mutex_unlock(&s_session_lock);
++    return s;
+ }
+ 
+-/* The vertex program the draw would run: a slot in s_vp_cache, or -1 when
+- * there is none, it could not be translated, or the cache is full. Follows
+- * the D3D12 backend's vp_get_vs: the program starts at the instruction
+- * SET_TRANSFORM_PROGRAM_START selects (the store holds every resident
+- * program), falling back to 0 when that lies past what was uploaded. */
+-static int vp_slot_for(const rsx_state* st, u32 vtex_mask)
++static void session_close(void)
+ {
+-    if (st->vp_ucode_bytes < 16) return -1;
++    pthread_mutex_lock(&s_session_lock);
++    RsxSession* s = s_session;
++    s_session = nil;
++    pthread_mutex_unlock(&s_session_lock);
++    if (!s) return;
++    [s->lock lock];
++    s->closed = YES;
++    s->libraries = nil;
++#if !TARGET_OS_IPHONE
++    s->scaler = nil;
++#endif
++    [s->lock unlock];
++#if !TARGET_OS_IPHONE
++    dispatch_sync(s->bias_queue, ^{});                   /* at most one translation; a scaler is not waited for */
++#endif
++}
++
++static void session_open(void)
++{
++    session_close();
++    RsxSession* s = [RsxSession new];
++    s->device = s_dev;
++    s->lock = [NSLock new];
++    s->libraries = [NSMutableDictionary new];
++#if !TARGET_OS_IPHONE
++    dispatch_queue_attr_t serial = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
++    s->compiling = dispatch_group_create();
++    s->bias_queue = dispatch_queue_create("rsx.mip-bias-variants", serial);
++    s->scaler_queue = dispatch_queue_create("rsx.temporal-scaler", serial);
++    s->refused_scalers = [NSMutableSet new];
++#endif
++    pthread_mutex_lock(&s_session_lock);
++    s_session = s;
++    pthread_mutex_unlock(&s_session_lock);
++}
 +
 +typedef struct {
 +    unsigned queued;
 +    unsigned legacy_purged, legacy_kept;   /* kept: not removable, or replaced meanwhile */
 +    unsigned other_translator;
++    unsigned unbiased;                     /* mip-bias variants, with no bias set */
 +    unsigned damaged;                      /* or not a cache file, or written under other MSL switches */
 +} PrebuildCounts;
 +
@@ -21268,13 +21364,148 @@ index 5dc2cfdd..01f1b446 100644
 +    return unlinkat(dir, name, 0);
 +}
 +
++#if !TARGET_OS_IPHONE
++/* In the HLSL of a mip-bias variant and in its MSL. */
++static BOOL is_mip_bias_variant(const char* text) { return strstr(text, "RsxMipBias") != NULL; }
++#endif
++
++/* NO when this MSL is already compiled, refused or in flight. */
++static BOOL queue_guest_library(RsxSession* s, NSString* msl, MTLCompileOptions* options)
++{
++    /* Earlier completion handlers mutate the dictionary concurrently. */
++    [s->lock lock];
++    if (s->closed || s->libraries[msl]) { [s->lock unlock]; return NO; }
++    dispatch_group_t group = dispatch_group_create();
++    dispatch_group_enter(group);
++    s->libraries[msl] = group;
++    [s->lock unlock];
++#if !TARGET_OS_IPHONE
++    dispatch_group_enter(s->compiling);
++#endif
++    [s->device newLibraryWithSource:msl options:options
++                  completionHandler:^(id<MTLLibrary> lib, NSError* error) {
++        id entry = lib;                                  /* nil: the draw compiles it */
++#if !TARGET_OS_IPHONE
++        /* A refused variant must not stall the draw: that draw goes on without the bias. */
++        if (!lib && is_mip_bias_variant(msl.UTF8String)) {
++            entry = NSNull.null;
++            fprintf(stderr, "[RSX metal] a mip-bias shader variant failed to compile, its draws keep the game's own LOD: %s\n",
++                    error.localizedDescription.UTF8String ?: "no reason given");
++        }
++#else
++        (void)error;
++#endif
++        [s->lock lock];
++        s->libraries[msl] = entry;
++        [s->lock unlock];
++        dispatch_group_leave(group);
++#if !TARGET_OS_IPHONE
++        dispatch_group_leave(s->compiling);
++#endif
++    }];
++    return YES;
++}
++
++/* eng_function puts this first in a program that reads its position. */
++#define WPOS_SCALE_CBUFFER "cbuffer RsxWposScale : register(b2) { float4 rsx_wpos_scale; };\n"
++
++#if !TARGET_OS_IPHONE
++/* The HUD ramp units of the program a cached one was made from. eng_pso_ms asks
++ * before eng_ms_tap_hlsl takes one sampled unit away, so count one more here. */
++static u32 cached_hud_ramp_units(const char* hlsl)
++{
++    if (!strstr(hlsl, "rsx_ms_tap(")) return rsx_hlsl_hud_ramp_units(hlsl);
++    const int unit = __builtin_ctz(~rsx_hlsl_sampled_units(hlsl));   /* unit 16 does not count: all in use is no HUD */
++    return rsx_hlsl_hud_ramp_units([NSString stringWithFormat:@"%s//rsx_samp[%d]", hlsl, unit].UTF8String);
++}
++
++static BOOL mip_bias_superseded(RsxSession* s, unsigned request)
++{
++    [s->lock lock];
++    const BOOL over = s->closed || s->bias_request != request;
++    [s->lock unlock];
++    return over;
++}
++
++/* The mip-bias variant of every cached fragment program, as eng_bind_textures,
++ * eng_pso_ms and eng_function would make it at the first biased draw (#567).
++ * Slow: a variant not in the cache yet is translated here. Stops when request
++ * is no longer the latest. Returns the number queued. */
++static unsigned prebuild_mip_bias_variants(RsxSession* s, unsigned request)
++{
++    const char* dir = getenv("PS3RECOMP_MSL_CACHE");
++    if (!dir || !*dir) return 0;
++    enum { kMslBytes = sizeof s_msl };
++    char* out = malloc(kMslBytes);                       /* s_msl belongs to the draw threads */
++    if (!out) return 0;
++    unsigned queued = 0;
++    NSString* path = [NSString stringWithUTF8String:dir];
++    MTLCompileOptions* options = guest_compile_options();
++    for (NSString* name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:path error:nil]) @autoreleasepool {
++        if (mip_bias_superseded(s, request)) break;
++        if (msl_cache_name(name.UTF8String) != kMslNameSuffixed || msl_cache_name_is_other(name.UTF8String)) continue;
++        char* text;
++        char* cached = rsx_hlsl_to_msl_cache_file([path stringByAppendingPathComponent:name].fileSystemRepresentation, &text);
++        if (cached && is_mip_bias_variant(cached)) {     /* skipped at boot if no bias was set then */
++            NSString* msl = [NSString stringWithUTF8String:cached];
++            if (msl) queued += queue_guest_library(s, msl, options);
++            free(text);
++            text = NULL;
++        }
++        free(cached);
++        if (!text) continue;
++        /* The draw path adds the position scale after the bias, so its line stays first. */
++        const BOOL wpos = strncmp(text, WPOS_SCALE_CBUFFER, sizeof WPOS_SCALE_CBUFFER - 1) == 0;
++        const char* hlsl = text + (wpos ? sizeof WPOS_SCALE_CBUFFER - 1 : 0);
++        u32 implicit, descriptor;
++        char* made = rsx_fp_mip_bias_variant(hlsl, cached_hud_ramp_units(hlsl), &implicit, &descriptor);
++        free(text);
++        if (!made) continue;
++        NSString* variant = [NSString stringWithFormat:@"%s%s", wpos ? WPOS_SCALE_CBUFFER : "", made];
++        free(made);
++        if (s_lod_bias_descriptor && !(implicit & ~descriptor)) continue;   /* the sampler carries the bias */
++        char log[256];
++        if (rsx_hlsl_to_msl(variant.UTF8String, RSX_SHADER_STAGE_FRAGMENT, out, kMslBytes, log, sizeof log) == 0)
++            queued += queue_guest_library(s, [NSString stringWithUTF8String:out], options);
++        usleep(1000);                                    /* let a draw waiting for the translator in */
++    }
++    free(out);
++    return queued;
++}
++
++/* The scene keeps its old bias, instead of stalling, until the libraries the
++ * new one needs are compiled; only the latest call takes effect (#622). */
++static void set_mip_bias(float bias)
++{
++    RsxSession* s = current_session();
++    if (!s) return;
++    [s->lock lock];
++    const unsigned request = ++s->bias_request;
++    [s->lock unlock];
++    dispatch_block_t apply = ^{
++        [s->lock lock];
++        const BOOL latest = !s->closed && s->bias_request == request;
++        if (latest) atomic_store(&s_eng_lod_bias, bias);
++        [s->lock unlock];
++        if (latest) fprintf(stderr, "[RSX metal] texture LOD bias: %.2f, shaders ready\n", (double)bias);
++    };
++    if (bias == 0.0f) { apply(); return; }
++    dispatch_async(s->bias_queue, ^{
++        const CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
++        const unsigned n = prebuild_mip_bias_variants(s, request);
++        fprintf(stderr, "[RSX metal] prepared %u more mip-bias shader variants in %.0f ms (background)\n",
++                n, (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
++        dispatch_group_notify(s->compiling, s->bias_queue, apply);
++    });
++}
++#endif
++
 +static PrebuildCounts prebuild_guest_libraries(void)
 +{
 +    PrebuildCounts n = {0};
 +    const char* dir = getenv("PS3RECOMP_MSL_CACHE");
-+    if (!dir || !*dir || !s_dev) return n;
-+    s_prebuilt = [NSMutableDictionary new];
-+    s_prebuilt_lock = [NSLock new];
++    RsxSession* s = current_session();
++    if (!dir || !*dir || !s) return n;
 +    NSString* path = [NSString stringWithUTF8String:dir];
 +    NSArray<NSString*>* names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:path error:nil];
 +    MTLCompileOptions* options = guest_compile_options();
@@ -21291,47 +21522,40 @@ index 5dc2cfdd..01f1b446 100644
 +                fprintf(stderr, "[RSX metal] cannot remove legacy shader cache file %s: %s\n", file, strerror(errno));
 +            continue;
 +        }
-+        char* text = kind == kMslNameSuffixed ? rsx_hlsl_to_msl_cache_file(file) : NULL;
++        char* text = kind == kMslNameSuffixed ? rsx_hlsl_to_msl_cache_file(file, NULL) : NULL;
 +        NSString* msl = text ? [NSString stringWithUTF8String:text] : nil;
++#if !TARGET_OS_IPHONE
++        /* Without a bias no draw uses these; set_mip_bias queues them if that changes. */
++        const BOOL unused = msl && atomic_load(&s_eng_lod_bias) == 0.0f && is_mip_bias_variant(text);
++#endif
 +        free(text);
 +        if (!msl) { n.damaged++; continue; }
-+        /* Earlier completion handlers mutate s_prebuilt concurrently. */
-+        [s_prebuilt_lock lock];
-+        if (s_prebuilt[msl]) { [s_prebuilt_lock unlock]; continue; }
-+        dispatch_group_t group = dispatch_group_create();
-+        dispatch_group_enter(group);
-+        s_prebuilt[msl] = group;
-+        [s_prebuilt_lock unlock];
-+        [s_dev newLibraryWithSource:msl options:options
-+                  completionHandler:^(id<MTLLibrary> lib, NSError* error) {
-+            (void)error;
-+            [s_prebuilt_lock lock];
-+            if (lib) s_prebuilt[msl] = lib; else [s_prebuilt removeObjectForKey:msl];
-+            [s_prebuilt_lock unlock];
-+            dispatch_group_leave(group);
-+        }];
-+        n.queued++;
++#if !TARGET_OS_IPHONE
++        if (unused) { n.unbiased++; continue; }
++#endif
++        n.queued += queue_guest_library(s, msl, options);
 +    }
 +    if (cache >= 0) close(cache);
 +    fprintf(stderr, "[RSX metal] pre-compiling %u cached guest shader libraries "
-+            "(legacy: %u purged, %u skipped; other-translator: %u skipped; damaged, unknown or other-switch: %u skipped)\n",
-+            n.queued, n.legacy_purged, n.legacy_kept, n.other_translator, n.damaged);
++            "(legacy: %u purged, %u skipped; other-translator: %u skipped; damaged, unknown or other-switch: %u skipped; unused mip-bias: %u skipped)\n",
++            n.queued, n.legacy_purged, n.legacy_kept, n.other_translator, n.damaged, n.unbiased);
 +    return n;
 +}
 +
-+static id<MTLLibrary> prebuilt_guest_library(NSString* msl)
++/* The library, NSNull for a variant that Metal refused, or nil. */
++static id prebuilt_guest_library(NSString* msl)
 +{
-+    if (!s_prebuilt) return nil;
-+    [s_prebuilt_lock lock];
-+    id entry = s_prebuilt[msl];
-+    [s_prebuilt_lock unlock];
-+    if ([entry conformsToProtocol:@protocol(MTLLibrary)]) return entry;
-+    if (!entry) return nil;
++    RsxSession* s = current_session();
++    if (!s) return nil;
++    [s->lock lock];
++    id entry = s->libraries[msl];
++    [s->lock unlock];
++    if (!entry || entry == NSNull.null || [entry conformsToProtocol:@protocol(MTLLibrary)]) return entry;
 +    dispatch_group_wait(entry, DISPATCH_TIME_FOREVER);   /* finish, don't compile twice */
-+    [s_prebuilt_lock lock];
-+    entry = s_prebuilt[msl];
-+    [s_prebuilt_lock unlock];
-+    return [entry conformsToProtocol:@protocol(MTLLibrary)] ? entry : nil;
++    [s->lock lock];
++    entry = s->libraries[msl];
++    [s->lock unlock];
++    return entry;
 +}
 +
 +static const char kMslFresh[] = "fresh translation", kMslDisk[] = "disk cache", kMslMemory[] = "memory cache";
@@ -21349,13 +21573,12 @@ index 5dc2cfdd..01f1b446 100644
 +}
 +
 +static id<MTLFunction> compile_guest_function(const char* msl, const char* origin, const char* what)
- {
-     NSError* err = nil;
--    id<MTLLibrary> lib = [s_dev newLibraryWithSource:[NSString stringWithUTF8String:msl]
--                                             options:guest_compile_options()
--                                               error:&err];
++{
++    NSError* err = nil;
 +    NSString* source = [NSString stringWithUTF8String:msl];
-+    id<MTLLibrary> lib = prebuilt_guest_library(source);
++    id prebuilt = prebuilt_guest_library(source);
++    if (prebuilt == NSNull.null) return nil;             /* logged when it failed */
++    id<MTLLibrary> lib = prebuilt;
 +    if (!lib) {
 +        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
 +        lib = [s_dev newLibraryWithSource:source options:guest_compile_options() error:&err];
@@ -21363,10 +21586,28 @@ index 5dc2cfdd..01f1b446 100644
 +        fprintf(stderr, "[RSX metal] %s: compiled on demand in %.1f ms (%zu bytes of MSL, %s)\n", what,
 +                (CFAbsoluteTimeGetCurrent() - t0) * 1000.0, strlen(msl), origin);
 +    }
-     if (!lib) {
-         fprintf(stderr, "[RSX metal] %s: MSL compile failed: %s\n", what,
-                 [[err localizedDescription] UTF8String]);
-@@ -1175,16 +2046,16 @@ static int vp_slot_for(const rsx_state* st, u32 vtex_mask)
++    if (!lib) {
++        fprintf(stderr, "[RSX metal] %s: MSL compile failed: %s\n", what,
++                [[err localizedDescription] UTF8String]);
++        return nil;
++    }
++    id<MTLFunction> fn = [lib newFunctionWithName:@"main0"];
++    if (!fn) fprintf(stderr, "[RSX metal] %s: no main0 in the compiled MSL\n", what);
++    return fn;
++}
++
++/* The vertex program the draw would run: a slot in s_vp_cache, or -1 when
++ * there is none, it could not be translated, or the cache is full. Follows
++ * the D3D12 backend's vp_get_vs: the program starts at the instruction
++ * SET_TRANSFORM_PROGRAM_START selects (the store holds every resident
++ * program), falling back to 0 when that lies past what was uploaded. */
++static int vp_slot_for(const rsx_state* st, u32 vtex_mask)
++{
++    if (st->vp_ucode_bytes < 16) return -1;
+     u32 vstart = st->transform_program_start * 16u;
+     if (vstart >= st->vp_ucode_bytes) vstart = 0;
+     const u8* uc = st->vp_ucode + vstart;
+@@ -1175,16 +2251,16 @@ static int vp_slot_for(const rsx_state* st, u32 vtex_mask)
          fprintf(stderr, "[RSX metal] %s: decompile failed (%d)\n", name, ni);
      } else {
          snprintf(name, sizeof name, "vp_%08x.hlsl", hash); dump_shader(name, s_hlsl);
@@ -21387,7 +21628,7 @@ index 5dc2cfdd..01f1b446 100644
          fprintf(stderr, "[RSX metal] vertex program %08X: %d instrs -> %s\n",
                  hash, ni, fn ? "ok" : "FAILED (built-in shader instead)"); }
  
-@@ -1272,18 +2143,18 @@ static int fp_slot_for(const rsx_state* st, const u8** uc, u32 cube_mask)
+@@ -1272,18 +2348,18 @@ static int fp_slot_for(const rsx_state* st, const u8** uc, u32 cube_mask)
      } else {
          snprintf(name, sizeof name, "fp_%016llx.hlsl", (unsigned long long)key);
          dump_shader(name, s_hlsl);
@@ -21410,7 +21651,7 @@ index 5dc2cfdd..01f1b446 100644
          fprintf(stderr, "[RSX metal] fragment program %016llX: %d instrs, %u constants -> %s\n",
                  (unsigned long long)key, ni, nconst,
                  fn ? "ok" : (shadow_mask ? "FAILED (depth comparison draw rejected)" :
-@@ -1592,7 +2463,7 @@ static int tex_slot_for(const rsx_texture_state* t)
+@@ -1592,7 +2668,7 @@ static int tex_slot_for(const rsx_texture_state* t)
  
      id<MTLTexture> tex = upload_texture(vm_base + ea, w, h, fmt, t->control1,
                                          levels, pitch, cube);
@@ -21419,7 +21660,7 @@ index 5dc2cfdd..01f1b446 100644
          fprintf(stderr, "[RSX metal] texture %ux%u fmt 0x%02X %u level(s)%s at 0x%08X (%s) -> %s\n",
                  w, h, fmt, levels ? levels : 1u, cube ? " cube" : "", ea,
                  (t->format & 3u) == 1u ? "local" : "main",
-@@ -1626,10 +2497,9 @@ static MTLSamplerAddressMode gcm_wrap_to_metal(u32 w)
+@@ -1626,10 +2702,9 @@ static MTLSamplerAddressMode gcm_wrap_to_metal(u32 w)
   * [26:24], and SET_TEXTURE_CONTROL0's max LOD at [18:7] and min LOD at
   * [30:19], both 4.8 fixed point.
   *
@@ -21433,7 +21674,7 @@ index 5dc2cfdd..01f1b446 100644
  static int samp_slot_for(const rsx_texture_state* t)
  {
      const u32 minf = (t->filter >> 16) & 7u, magf = (t->filter >> 24) & 7u;
-@@ -1782,12 +2652,12 @@ static int surface_get(u32 off, u32 w, u32 h, u32 fmt)
+@@ -1782,12 +2857,12 @@ static int surface_get(u32 off, u32 w, u32 h, u32 fmt)
      MTLTextureDescriptor* td =
          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
                                                             width:w height:h mipmapped:NO];
@@ -21451,7 +21692,7 @@ index 5dc2cfdd..01f1b446 100644
          fprintf(stderr, "[RSX metal] surface 0x%08X %ux%u fmt 0x%02X -> %s\n",
                  off, w, h, fmt & 0x1Fu, tex ? "ok" : "FAILED"); }
  
-@@ -1894,6 +2764,16 @@ static void target_for(const rsx_state* st, MtlTarget* t)
+@@ -1894,6 +2969,16 @@ static void target_for(const rsx_state* st, MtlTarget* t)
          if (t->mrt[m]) surface_get(t->mrt[m], t->w, t->h, t->fmt);
  }
  
@@ -21468,7 +21709,7 @@ index 5dc2cfdd..01f1b446 100644
  /* Resolve every enabled texture unit for a guest-program draw. */
  static void textures_for(const rsx_state* st, MtlDraw* d)
  {
-@@ -1907,9 +2787,9 @@ static void textures_for(const rsx_state* st, MtlDraw* d)
+@@ -1907,9 +2992,9 @@ static void textures_for(const rsx_state* st, MtlDraw* d)
           * out black. */
          const int surf = surface_find(t->offset);
          if (surf >= 0) {
@@ -21480,7 +21721,7 @@ index 5dc2cfdd..01f1b446 100644
                      fprintf(stderr, "[RSX metal] unit %u samples the surface the pass "
                                      "draws into (0x%08X); reading the zero texture\n",
                              u, t->offset); }
-@@ -1919,7 +2799,7 @@ static void textures_for(const rsx_state* st, MtlDraw* d)
+@@ -1919,7 +3004,7 @@ static void textures_for(const rsx_state* st, MtlDraw* d)
              continue;
          }
          d->tex[u]  = tex_slot_for(t);
@@ -21489,7 +21730,7 @@ index 5dc2cfdd..01f1b446 100644
      }
      /* Vertex textures go through the same resolve, upload and caches: a
       * vertex unit's registers are decoded into the same rsx_texture_state,
-@@ -2069,7 +2949,7 @@ static int ds_slot_for(const rsx_state* st)
+@@ -2069,7 +3154,7 @@ static int ds_slot_for(const rsx_state* st)
  static void record_draw(const rsx_state* st, u32 prim, u32 base, u32 count,
                          IndexResolver resolve)
  {
@@ -21498,7 +21739,7 @@ index 5dc2cfdd..01f1b446 100644
      if (s_rec_count >= MTL_MAX_RECORDS) { s_dropped_records++; return; }
  
      MtlRecord* r = &s_records[s_rec_count];
-@@ -2193,16 +3073,18 @@ static NSString* const kBuiltinMSL = @
+@@ -2193,16 +3278,18 @@ static NSString* const kBuiltinMSL = @
  "#include <metal_stdlib>\n"
  "using namespace metal;\n"
  "struct VIn  { float4 pos [[attribute(0)]]; float4 col [[attribute(3)]]; float4 tc [[attribute(8)]]; };\n"
@@ -21519,7 +21760,7 @@ index 5dc2cfdd..01f1b446 100644
  
  static u32 blend_key(const MtlDraw* d)
  {
-@@ -2550,47 +3432,130 @@ static void release_surfaces(void)
+@@ -2550,47 +3637,130 @@ static void release_surfaces(void)
   * --------------------------------------------------------------------------*/
  
  #include "rsx_draw_engine.h"
@@ -21664,7 +21905,7 @@ index 5dc2cfdd..01f1b446 100644
  } EngPipeline;
  static EngPipeline s_eng_pipe[ENG_MAX_PIPES];
  static u32 s_eng_pipe_count;
-@@ -2606,13 +3571,24 @@ typedef struct { u64 key; id<MTLSamplerState> samp; } EngSampler;
+@@ -2606,13 +3776,24 @@ typedef struct { u64 key; id<MTLSamplerState> samp; } EngSampler;
  static EngSampler s_eng_samp[ENG_MAX_SAMPLERS];
  static u32 s_eng_samp_count;
  
@@ -21691,7 +21932,7 @@ index 5dc2cfdd..01f1b446 100644
  } EngRecKind;
  
  typedef struct {
-@@ -2623,10 +3599,21 @@ typedef struct {
+@@ -2623,10 +3804,21 @@ typedef struct {
      u32 nrt;
      u32 depth;
      u32 pipeline;
@@ -21713,7 +21954,7 @@ index 5dc2cfdd..01f1b446 100644
      u32 ps_cb_off, ps_cb_bytes;
      u32 tex[RSX_BE_MAX_TEXTURES];
      int samp[RSX_BE_MAX_TEXTURES];
-@@ -2635,30 +3622,160 @@ typedef struct {
+@@ -2635,30 +3827,160 @@ typedef struct {
      float vp[4];
      u32   sc[4];
      u32   stencil_ref;
@@ -21886,7 +22127,7 @@ index 5dc2cfdd..01f1b446 100644
  
  /* What the bind_* calls have accumulated for the next draw. */
  static EngRecord s_eng_pending;
-@@ -2667,61 +3784,27 @@ static EngRecord s_eng_pending;
+@@ -2667,61 +3989,27 @@ static EngRecord s_eng_pending;
  static id<MTLLibrary>             s_eng_helper_lib;
  static id<MTLRenderPipelineState> s_eng_blit_pso;
  static MTLPixelFormat             s_eng_blit_pso_fmt;
@@ -21957,7 +22198,7 @@ index 5dc2cfdd..01f1b446 100644
  
  static float eng_sharpen_from(const char* e)
  {
-@@ -2729,46 +3812,220 @@ static float eng_sharpen_from(const char* e)
+@@ -2729,46 +4017,220 @@ static float eng_sharpen_from(const char* e)
      const double v = strtod(e, NULL);
      return !(v > 0.0) ? 0.0f : v > 1.0 ? 1.0f : (float)v;
  }
@@ -22210,7 +22451,7 @@ index 5dc2cfdd..01f1b446 100644
  static NSString* const kEngHelperMSL = @
  "#include <metal_stdlib>\n"
  "using namespace metal;\n"
-@@ -2779,26 +4036,17 @@ static NSString* const kEngHelperMSL = @
+@@ -2779,26 +4241,17 @@ static NSString* const kEngHelperMSL = @
  "    o.uv = float2(p.x, 1.0 - p.y);\n"
  "    return o;\n"
  "}\n"
@@ -22242,7 +22483,7 @@ index 5dc2cfdd..01f1b446 100644
  "fragment float4 eng_present_fs(BOut i [[stage_in]],\n"
  "                               texture2d<float> src [[texture(0)]],\n"
  "                               sampler s [[sampler(0)]],\n"
-@@ -2823,15 +4071,6 @@ static NSString* const kEngHelperMSL = @
+@@ -2823,15 +4276,6 @@ static NSString* const kEngHelperMSL = @
  "        float3 w = amp * (-1.0 / mix(8.0, 5.0, saturate(p.sharp)));\n"
  "        c.rgb = saturate((b * w + l * w + r * w + h * w + e) / (1.0 + 4.0 * w));\n"
  "    }\n"
@@ -22258,7 +22499,7 @@ index 5dc2cfdd..01f1b446 100644
  "    if (p.gamma != 1.0) c.rgb = pow(max(c.rgb, 0.0), float3(p.gamma));\n"
  "    return c;\n"
  "}\n"
-@@ -2923,45 +4162,122 @@ static NSString* const kEngHelperMSL = @
+@@ -2923,45 +4367,122 @@ static NSString* const kEngHelperMSL = @
  "    else           posM.y += pixelOffsetSubpix * lengthSign;\n"
  "    return float4(t.sample(s, posM).rgb, rgbyM.a);\n"
  "}\n"
@@ -22304,7 +22545,15 @@ index 5dc2cfdd..01f1b446 100644
 +"}\n"
 +"fragment float eng_depth_ms_fs(BOut i [[stage_in]], depth2d_ms<float> src [[texture(0)]]) {\n"
 +"    uint2 p=uint2(i.pos.xy); return src.read(uint2(p.x/2u,p.y),p.x&1u);\n"
-+"}\n"
+ "}\n"
+-"static uint eng_depth_round(float d, uint bits) {\n"
+-"    if (d >= 1.0) return (1u << bits) - 1u;\n"
+-"    if (!(d > 0.0)) return 0u;\n"
+-"    const uint b = as_type<uint>(d);\n"
+-"    const uint e = (b >> 23) & 0xFFu;\n"
+-"    const ulong m = (ulong)((b & 0x7FFFFFu) | (e ? 0x800000u : 0u));\n"
+-"    const uint s = 150u - max(e, 1u);\n"
+-"    return s < 64u ? (uint)(((m << bits) - m + (1ul << (s - 1u))) >> s) : 0u;\n"
 +/* Read the exact stored UNORM bytes and assemble the guest's two big-endian
 + * half-word bit patterns into integer storage. Never evaluate these as half
 + * floats: that could flush subnormals or canonicalize NaNs. */
@@ -22314,7 +22563,11 @@ index 5dc2cfdd..01f1b446 100644
 +"    if(p.x>=dst.get_width() || p.y>=dst.get_height()) return;\n"
 +"    uint4 b=uint4(round(src.read(uint2(float2(p)*scale))*255.0));\n"
 +"    dst.write(uint4((b.a<<8)|b.r,(b.g<<8)|b.b,0,0),p);\n"
-+"}\n"
+ "}\n"
+-"fragment float4 eng_depth_argb_fs(AOut i [[stage_in]],\n"
+-"                                  depth2d<float> src [[texture(0)]]) {\n"
+-"    const uint v = eng_depth_round(src.read(uint2(i.pos.xy)), 24u);\n"
+-"    return float4(float((v >> 8) & 0xFFu), float(v & 0xFFu), 0.0, float(v >> 16)) / 255.0;\n"
 +/* Guest B8 render storage is the blue byte of this backend's RGBA8 target.
 + * Preserve all 256 UNORM codes while making the sampleable resource R8. */
 +"kernel void eng_color_b8(texture2d<float,access::read> src [[texture(0)]],\n"
@@ -22323,7 +22576,10 @@ index 5dc2cfdd..01f1b446 100644
 +"    uint2 p=local+origin;\n"
 +"    if(p.x>=dst.get_width() || p.y>=dst.get_height()) return;\n"
 +"    dst.write(float4(src.read(uint2(float2(p)*scale)).b,0,0,1),p);\n"
-+"}\n"
+ "}\n"
+-"fragment float4 eng_depth_d16_fs(AOut i [[stage_in]],\n"
+-"                                 depth2d<float> src [[texture(0)]]) {\n"
+-"    return float4(float(eng_depth_round(src.read(uint2(i.pos.xy)), 16u)) / 65535.0, 0.0, 0.0, 1.0);\n"
 +"kernel void eng_readback_b8(texture2d<float,access::read> src [[texture(0)]],\n"
 +"    device uchar* dst [[buffer(0)]], uint2 p [[thread_position_in_grid]]) {\n"
 +"    if(p.x>=src.get_width() || p.y>=src.get_height()) return;\n"
@@ -22337,15 +22593,7 @@ index 5dc2cfdd..01f1b446 100644
 +"    uint2 q=uint2(float2(p)*scale);\n"
 +"    uint4 b=uint4(round(src.read(uint2(q.x/2u,q.y),q.x&1u)*255.0));\n"
 +"    dst.write(uint4((b.a<<8)|b.r,(b.g<<8)|b.b,0,0),p);\n"
- "}\n"
--"static uint eng_depth_round(float d, uint bits) {\n"
--"    if (d >= 1.0) return (1u << bits) - 1u;\n"
--"    if (!(d > 0.0)) return 0u;\n"
--"    const uint b = as_type<uint>(d);\n"
--"    const uint e = (b >> 23) & 0xFFu;\n"
--"    const ulong m = (ulong)((b & 0x7FFFFFu) | (e ? 0x800000u : 0u));\n"
--"    const uint s = 150u - max(e, 1u);\n"
--"    return s < 64u ? (uint)(((m << bits) - m + (1ul << (s - 1u))) >> s) : 0u;\n"
++"}\n"
 +"kernel void eng_color_b8_ms(texture2d_ms<float,access::read> src [[texture(0)]],\n"
 +"    texture2d<float,access::write> dst [[texture(1)]], constant float2& scale [[buffer(0)]],\n"
 +"    constant uint2& origin [[buffer(1)]], uint2 local [[thread_position_in_grid]]) {\n"
@@ -22353,11 +22601,7 @@ index 5dc2cfdd..01f1b446 100644
 +"    if(p.x>=dst.get_width() || p.y>=dst.get_height()) return;\n"
 +"    uint2 q=uint2(float2(p)*scale);\n"
 +"    dst.write(float4(src.read(uint2(q.x/2u,q.y),q.x&1u).b,0,0,1),p);\n"
- "}\n"
--"fragment float4 eng_depth_argb_fs(AOut i [[stage_in]],\n"
--"                                  depth2d<float> src [[texture(0)]]) {\n"
--"    const uint v = eng_depth_round(src.read(uint2(i.pos.xy)), 24u);\n"
--"    return float4(float((v >> 8) & 0xFFu), float(v & 0xFFu), 0.0, float(v >> 16)) / 255.0;\n"
++"}\n"
 +/* HUD textures (TODO 2.7): clamped Catmull-Rom upscale on premultiplied
 + * colour; the 2x2 neighbourhood clamp removes the ringing. */
 +"kernel void eng_hud_upscale(texture2d<float> src [[texture(0)]],\n"
@@ -22406,10 +22650,7 @@ index 5dc2cfdd..01f1b446 100644
 +"    uint2 q=p*guest/uint2(dst.get_width(),dst.get_height());\n"
 +"    float b=float(src[q.y*guest.x+q.x])/255.0f;\n"
 +"    dst.write(float4(b,b,b,1.0f),p);\n"
- "}\n"
--"fragment float4 eng_depth_d16_fs(AOut i [[stage_in]],\n"
--"                                 depth2d<float> src [[texture(0)]]) {\n"
--"    return float4(float(eng_depth_round(src.read(uint2(i.pos.xy)), 16u)) / 65535.0, 0.0, 0.0, 1.0);\n"
++"}\n"
 +"fragment float eng_depth_fs(BOut i [[stage_in]],\n"
 +"                            depth2d<float> src [[texture(0)]],\n"
 +"                            sampler s [[sampler(0)]]) {\n"
@@ -22417,7 +22658,7 @@ index 5dc2cfdd..01f1b446 100644
  "}\n";
  
  static u32 eng_obj_add(id<MTLTexture> t)
-@@ -2971,28 +4287,240 @@ static u32 eng_obj_add(id<MTLTexture> t)
+@@ -2971,28 +4492,240 @@ static u32 eng_obj_add(id<MTLTexture> t)
      if (s_eng_obj_free_count) {
          slot = s_eng_obj_free[--s_eng_obj_free_count];
      } else {
@@ -22660,7 +22901,7 @@ index 5dc2cfdd..01f1b446 100644
          s_eng_obj_free[s_eng_obj_free_count++] = i;
      }
  }
-@@ -3013,6 +4541,101 @@ static void eng_obj_release(void* user, u32 handle)
+@@ -3013,6 +4746,101 @@ static void eng_obj_release(void* user, u32 handle)
      eng_collect_retired_objects();
  }
  
@@ -22762,7 +23003,7 @@ index 5dc2cfdd..01f1b446 100644
  static MTLPixelFormat eng_pixel_format(rsx_be_format f)
  {
      switch (f) {
-@@ -3035,74 +4658,102 @@ static MTLPixelFormat eng_pixel_format(rsx_be_format f)
+@@ -3035,74 +4863,102 @@ static MTLPixelFormat eng_pixel_format(rsx_be_format f)
  /* ---- staging ------------------------------------------------------------- */
  
  static void eng_encode_and_commit(id<MTLTexture> present_dst);
@@ -22912,7 +23153,7 @@ index 5dc2cfdd..01f1b446 100644
      }
      *out_off = start;
      s_eng_stage_used = start + bytes;
-@@ -3117,45 +4768,41 @@ static int eng_stage_copy(const void* src, u32 bytes, u32* out_off)
+@@ -3117,45 +4973,41 @@ static int eng_stage_copy(const void* src, u32 bytes, u32* out_off)
      return 1;
  }
  
@@ -22993,7 +23234,7 @@ index 5dc2cfdd..01f1b446 100644
  }
  
  /* ---- lifecycle ----------------------------------------------------------- */
-@@ -3163,15 +4810,90 @@ static int eng_record_room(void)
+@@ -3163,15 +5015,90 @@ static int eng_record_room(void)
  static int eng_init(void* user, u32 width, u32 height)
  {
      (void)user; (void)width; (void)height;
@@ -23085,7 +23326,7 @@ index 5dc2cfdd..01f1b446 100644
      MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
      sd.minFilter = MTLSamplerMinMagFilterNearest;
      sd.magFilter = MTLSamplerMinMagFilterNearest;
-@@ -3184,20 +4906,56 @@ static int eng_init(void* user, u32 width, u32 height)
+@@ -3184,20 +5111,56 @@ static int eng_init(void* user, u32 width, u32 height)
      return s_eng_point_sampler && s_eng_linear_sampler ? 0 : -1;
  }
  
@@ -23149,7 +23390,7 @@ index 5dc2cfdd..01f1b446 100644
      }
      for (u32 i = 0; i < s_eng_func_count; i++) s_eng_func[i].fn = nil;
      for (u32 i = 0; i < s_eng_samp_count; i++) s_eng_samp[i].samp = nil;
-@@ -3205,37 +4963,46 @@ static void eng_shutdown(void* user)
+@@ -3205,37 +5168,46 @@ static void eng_shutdown(void* user)
      memset(s_eng_obj_retired, 0, sizeof s_eng_obj_retired);
      s_eng_pipe_count = s_eng_func_count = s_eng_samp_count = s_eng_view_count = 0;
      s_eng_rec_count = 0;
@@ -23216,7 +23457,7 @@ index 5dc2cfdd..01f1b446 100644
  static void eng_submit_and_wait(void* user, u32 reason)
  {
      (void)user;
-@@ -3253,8 +5020,18 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+@@ -3253,8 +5225,18 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
      MTLTextureDescriptor* td = [MTLTextureDescriptor new];
      td.textureType      = (faces == 6) ? MTLTextureTypeCube : MTLTextureType2D;
      td.pixelFormat      = eng_pixel_format(fmt);
@@ -23237,7 +23478,7 @@ index 5dc2cfdd..01f1b446 100644
      td.mipmapLevelCount = mips ? mips : 1;
      td.usage            = MTLTextureUsageShaderRead;
      /* The crossbar's selectors arrive in its own A,R,G,B field order; destR is
-@@ -3264,7 +5041,10 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+@@ -3264,7 +5246,10 @@ static u32 eng_texture_create(void* user, rsx_be_format fmt, u32 w, u32 h,
      td.swizzle = MTLTextureSwizzleChannelsMake(
          swizzle_sel(sel[1]), swizzle_sel(sel[2]),
          swizzle_sel(sel[3]), swizzle_sel(sel[0]));
@@ -23249,13 +23490,10 @@ index 5dc2cfdd..01f1b446 100644
  }
  
  static void eng_texture_upload(void* user, u32 handle, u32 face, u32 mip,
-@@ -3274,9 +5054,38 @@ static void eng_texture_upload(void* user, u32 handle, u32 face, u32 mip,
+@@ -3274,6 +5259,35 @@ static void eng_texture_upload(void* user, u32 handle, u32 face, u32 mip,
      (void)user; (void)rows;
      id<MTLTexture> t = eng_obj(handle);
      if (!t || !src || !row_bytes) return;
--    [t replaceRegion:MTLRegionMake2D(0, 0, w, h)
--         mipmapLevel:mip
--               slice:face
 +    /* The draw-engine cache uploads replacements into fresh objects. Keep
 +     * the generic backend correct for callers that overwrite an old object. */
 +    if (s_eng_obj_upload_sealed[handle-1]) eng_encode_and_commit(nil);
@@ -23285,13 +23523,10 @@ index 5dc2cfdd..01f1b446 100644
 +               withBytes:fine bytesPerRow:n bytesPerImage:0];
 +        return;
 +    }
-+    [t replaceRegion:MTLRegionMake2D(0, 0, w, h)
-+         mipmapLevel:mip
-+               slice:face
-            withBytes:src
-          bytesPerRow:row_bytes
-        bytesPerImage:0];
-@@ -3302,7 +5111,9 @@ static u32 eng_texture_create_3d(void* user, rsx_be_format fmt, u32 w, u32 h,
+     [t replaceRegion:MTLRegionMake2D(0, 0, w, h)
+          mipmapLevel:mip
+                slice:face
+@@ -3302,7 +5316,9 @@ static u32 eng_texture_create_3d(void* user, rsx_be_format fmt, u32 w, u32 h,
      td.swizzle = MTLTextureSwizzleChannelsMake(
          swizzle_sel(sel[1]), swizzle_sel(sel[2]),
          swizzle_sel(sel[3]), swizzle_sel(sel[0]));
@@ -23302,7 +23537,7 @@ index 5dc2cfdd..01f1b446 100644
  }
  
  static void eng_texture_upload_3d(void* user, u32 handle, u32 z, u32 mip,
-@@ -3311,17 +5122,18 @@ static void eng_texture_upload_3d(void* user, u32 handle, u32 z, u32 mip,
+@@ -3311,17 +5327,18 @@ static void eng_texture_upload_3d(void* user, u32 handle, u32 z, u32 mip,
      (void)user;
      id<MTLTexture> t = eng_obj(handle);
      if (!t || !src || !row_bytes) return;
@@ -23327,7 +23562,7 @@ index 5dc2cfdd..01f1b446 100644
  }
  
  static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
-@@ -3329,73 +5141,386 @@ static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
+@@ -3329,73 +5346,386 @@ static u32 eng_color_target_create(void* user, rsx_be_format fmt, u32 w, u32 h,
  {
      (void)user;
      if (!s_dev || !w || !h) return 0;
@@ -23735,7 +23970,7 @@ index 5dc2cfdd..01f1b446 100644
      return copy;
  }
  
-@@ -3403,147 +5528,263 @@ static u32 eng_depth_target_create(void* user, u32 w, u32 h)
+@@ -3403,147 +5733,263 @@ static u32 eng_depth_target_create(void* user, u32 w, u32 h)
  {
      (void)user;
      if (!s_dev || !w || !h) return 0;
@@ -23924,7 +24159,7 @@ index 5dc2cfdd..01f1b446 100644
 +                [wpos_hlsl insertString:@" input.position.xy *= rsx_wpos_scale.xy;" atIndex:body.location + 1];
 +            if (strstr(hlsl, "rsx_render_position"))
 +                [wpos_hlsl insertString:@" float2 rsx_render_position = input.position.xy;" atIndex:body.location + 1];
-+            [wpos_hlsl insertString:@"cbuffer RsxWposScale : register(b2) { float4 rsx_wpos_scale; };\n" atIndex:0];
++            [wpos_hlsl insertString:@WPOS_SCALE_CBUFFER atIndex:0];
 +            hlsl = wpos_hlsl.UTF8String;
          }
      }
@@ -24081,7 +24316,7 @@ index 5dc2cfdd..01f1b446 100644
  static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_hlsl,
                                 const rsx_be_render_state* rs,
                                 const rsx_vertex_layout_plan* layout,
-@@ -3554,11 +5795,17 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+@@ -3554,11 +6000,17 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
      if (!s_dev || !s_guest_shaders || !vertex_stride) return 0;
      if (!rt_count) rt_count = 1;
      if (rt_count > RSX_BE_MAX_COLOR_TARGETS) rt_count = RSX_BE_MAX_COLOR_TARGETS;
@@ -24100,7 +24335,7 @@ index 5dc2cfdd..01f1b446 100644
  
      /* Attribute index is the layout SLOT, not the guest's ATTRn number.
       * glslang numbers an HLSL input struct's members in DECLARATION order --
-@@ -3632,13 +5879,41 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+@@ -3632,13 +6084,41 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
      }
  
      NSError* err = nil;
@@ -24143,7 +24378,7 @@ index 5dc2cfdd..01f1b446 100644
  
      /* Depth and stencil are pipeline state in D3D12 and an encoder object in
       * Metal, so the engine's render state splits here rather than upstream. */
-@@ -3674,7 +5949,36 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+@@ -3674,7 +6154,36 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
  
      const u32 slot = s_eng_pipe_count++;
      s_eng_pipe[slot].pso = pso;
@@ -24180,7 +24415,7 @@ index 5dc2cfdd..01f1b446 100644
      /* CULL_FACE FRONT=0x0404 BACK=0x0405 FRONT_AND_BACK=0x0408 (front here,
       * as in the D3D12 engine); FRONT_FACE CW=0x0900 CCW=0x0901. */
      s_eng_pipe[slot].cull = MTLCullModeNone;
-@@ -3686,16 +5990,27 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
+@@ -3686,16 +6195,27 @@ static u32 eng_pipeline_create(void* user, const char* vs_hlsl, const char* ps_h
      s_eng_pipe[slot].winding = (rs->front_face == 0x0901u)
                                     ? MTLWindingCounterClockwise
                                     : MTLWindingClockwise;
@@ -24209,7 +24444,7 @@ index 5dc2cfdd..01f1b446 100644
      }
  }
  
-@@ -3705,8 +6020,8 @@ static void eng_pipeline_release(void* user, u32 pipeline)
+@@ -3705,8 +6225,8 @@ static void eng_pipeline_release(void* user, u32 pipeline)
   * linearly through a mip chain, which is where a surface seen at a grazing
   * angle (a road, a wall along the view) blurs. Point-filtered and unmipped
   * samplers -- lookup tables, render targets, UI -- keep their filtering, so
@@ -24220,7 +24455,7 @@ index 5dc2cfdd..01f1b446 100644
  static int eng_aniso_from(const char* e)
  {
      if (!e || !*e) return 0;
-@@ -3716,26 +6031,68 @@ static int eng_aniso_from(const char* e)
+@@ -3716,26 +6236,68 @@ static int eng_aniso_from(const char* e)
  
  static int eng_aniso(void)
  {
@@ -24295,7 +24530,7 @@ index 5dc2cfdd..01f1b446 100644
      MTLSamplerDescriptor* sd = [MTLSamplerDescriptor new];
      sd.minFilter = d->min_linear ? MTLSamplerMinMagFilterLinear
                                   : MTLSamplerMinMagFilterNearest;
-@@ -3749,20 +6106,13 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d)
+@@ -3749,20 +6311,13 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d)
      sd.sAddressMode = gcm_wrap_to_metal(d->wrap_s);
      sd.tAddressMode = gcm_wrap_to_metal(d->wrap_t);
      sd.rAddressMode = gcm_wrap_to_metal(d->wrap_r);
@@ -24323,7 +24558,7 @@ index 5dc2cfdd..01f1b446 100644
      id<MTLSamplerState> s = [s_dev newSamplerStateWithDescriptor:sd];
      if (!s) return -1;
      const int slot = (int)s_eng_samp_count++;
-@@ -3771,6 +6121,13 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d)
+@@ -3771,6 +6326,13 @@ static int eng_sampler_slot(const rsx_be_sampler_desc* d)
      return slot;
  }
  
@@ -24337,7 +24572,7 @@ index 5dc2cfdd..01f1b446 100644
  static void eng_bind_targets(void* user, const u32* surfaces, u32 count,
                               u32 depth)
  {
-@@ -3785,17 +6142,87 @@ static void eng_bind_targets(void* user, const u32* surfaces, u32 count,
+@@ -3785,17 +6347,89 @@ static void eng_bind_targets(void* user, const u32* surfaces, u32 count,
  static void eng_bind_pipeline(void* user, u32 pipeline)
  { (void)user; s_eng_pending.pipeline = pipeline; }
  
@@ -24349,10 +24584,12 @@ index 5dc2cfdd..01f1b446 100644
 +    s_eng_pending.temporal_scene = camera_draw && s_fx_mode == RSX_UPSCALER_TEMPORAL;
 +}
 +
++static id<MTLFXTemporalScaler> s_temporal_scaler;        /* this frame's; nil: no jitter, spatial fallback */
++
 +static void eng_jitter_vs_constants(u8* data, u32 bytes)
 +{
 +    const u32 offset = ENG_TEMPORAL_POSOFFSET * 16;
-+    if (!s_eng_pending.temporal_scene || bytes < offset + 16) return;
++    if (!s_temporal_scaler || !s_eng_pending.temporal_scene || bytes < offset + 16) return;
 +    id<MTLTexture> depth = eng_obj(s_eng_pending.depth);
 +    if (!depth || depth.width < 2) return;
 +    /* The scene depth is packed 2x wide: one portrait pixel per two texels. */
@@ -24426,7 +24663,7 @@ index 5dc2cfdd..01f1b446 100644
      s_eng_pending.ps_cb_bytes = bytes;
  }
  
-@@ -3803,9 +6230,62 @@ static void eng_bind_textures(void* user, const u32* textures,
+@@ -3803,9 +6437,62 @@ static void eng_bind_textures(void* user, const u32* textures,
                                const rsx_be_sampler_desc* samplers, u32 mask)
  {
      (void)user;
@@ -24491,7 +24728,7 @@ index 5dc2cfdd..01f1b446 100644
      }
  }
  
-@@ -3815,6 +6295,7 @@ static void eng_bind_vertex_textures(void* user, const u32* textures,
+@@ -3815,6 +6502,7 @@ static void eng_bind_vertex_textures(void* user, const u32* textures,
      (void)user;
      for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) {
          s_eng_pending.vtex[u]  = ((mask >> u) & 1u) ? textures[u] : 0;
@@ -24499,7 +24736,7 @@ index 5dc2cfdd..01f1b446 100644
          s_eng_pending.vsamp[u] = ((mask >> u) & 1u) ? eng_sampler_slot(&samplers[u]) : -1;
      }
  }
-@@ -3836,17 +6317,30 @@ static void eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
+@@ -3836,17 +6524,30 @@ static void eng_set_scissor(void* user, u32 x, u32 y, u32 w, u32 h)
  static void eng_set_stencil_ref(void* user, u32 ref)
  { (void)user; s_eng_pending.stencil_ref = ref; }
  
@@ -24537,7 +24774,7 @@ index 5dc2cfdd..01f1b446 100644
  }
  
  static void eng_draw(void* user, rsx_topology topology, const void* vertices,
-@@ -3855,18 +6349,12 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices,
+@@ -3855,18 +6556,12 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices,
  {
      (void)user;
      if (!vertex_count || !stride) return;
@@ -24562,32 +24799,21 @@ index 5dc2cfdd..01f1b446 100644
  
      EngRecord* r = &s_eng_rec[s_eng_rec_count++];
      *r = s_eng_pending;
-@@ -3877,31 +6365,183 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices,
+@@ -3877,6 +6572,134 @@ static void eng_draw(void* user, rsx_topology topology, const void* vertices,
      r->vertex_count = vertex_count;
      r->ib_off       = ib_off;
      r->index_count  = indices ? index_count : 0;
 +    r->packed_bytes = 0;
- }
- 
--static void eng_clear_color(void* user, u32 surface, const float rgba[4])
++}
++
 +static int eng_packed_vertices_enabled(void* user)
 +{ (void)user; return s_eng_vertex_unpack && s_eng_vertex_norms; }
 +
 +static void eng_draw_packed_vertices(void* user, rsx_topology topology,
 +    const rsx_packed_vertices* snapshot, u32 count, u32 stride,
 +    const u32* indices, u32 index_count)
- {
-     (void)user;
--    /* The debug hook reports the last colour the guest asked for whether or
--     * not the record stream had room for the clear. */
--    s_clear_argb = ((u32)(rgba[3] * 255.0f + 0.5f) << 24) |
--                   ((u32)(rgba[0] * 255.0f + 0.5f) << 16) |
--                   ((u32)(rgba[1] * 255.0f + 0.5f) <<  8) |
--                    (u32)(rgba[2] * 255.0f + 0.5f);
--    if (!eng_record_room()) return;
--    EngRecord* r = &s_eng_rec[s_eng_rec_count++];
--    memset(r, 0, sizeof *r);
--    r->kind  = ENG_REC_CLEAR_COLOR;
++{
++    (void)user;
 +    if (!snapshot || !snapshot->size || !count || !stride) return;
 +    if (s_eng_rec_count >= ENG_MAX_RECORDS) { s_eng_dropped++; return; }
 +    // Reserve the snapshot, GPU output and indices together: no flush or growth
@@ -24705,23 +24931,19 @@ index 5dc2cfdd..01f1b446 100644
 +    }
 +    [encoder endEncoding];
 +    return 1;
-+}
-+
-+static void eng_clear_color(void* user, u32 surface, const float rgba[4])
-+{
-+    (void)user;
-+    /* The debug hook reports the last colour the guest asked for whether or
-+     * not the record stream had room for the clear. */
-+    s_clear_argb = ((u32)(rgba[3] * 255.0f + 0.5f) << 24) |
-+                   ((u32)(rgba[0] * 255.0f + 0.5f) << 16) |
-+                   ((u32)(rgba[1] * 255.0f + 0.5f) <<  8) |
-+                    (u32)(rgba[2] * 255.0f + 0.5f);
+ }
+ 
+ static void eng_clear_color(void* user, u32 surface, const float rgba[4])
+@@ -3888,7 +6711,7 @@ static void eng_clear_color(void* user, u32 surface, const float rgba[4])
+                    ((u32)(rgba[0] * 255.0f + 0.5f) << 16) |
+                    ((u32)(rgba[1] * 255.0f + 0.5f) <<  8) |
+                     (u32)(rgba[2] * 255.0f + 0.5f);
+-    if (!eng_record_room()) return;
 +    if (s_eng_rec_count >= ENG_MAX_RECORDS) { s_eng_dropped++; return; }
-+    EngRecord* r = &s_eng_rec[s_eng_rec_count++];
-+    memset(r, 0, sizeof *r);
-+    r->kind  = ENG_REC_CLEAR_COLOR;
-     r->rt[0] = surface;
-     r->nrt   = 1;
+     EngRecord* r = &s_eng_rec[s_eng_rec_count++];
+     memset(r, 0, sizeof *r);
+     r->kind  = ENG_REC_CLEAR_COLOR;
+@@ -3897,11 +6720,35 @@ static void eng_clear_color(void* user, u32 surface, const float rgba[4])
      memcpy(r->clear_rgba, rgba, sizeof r->clear_rgba);
  }
  
@@ -24758,7 +24980,7 @@ index 5dc2cfdd..01f1b446 100644
      EngRecord* r = &s_eng_rec[s_eng_rec_count++];
      memset(r, 0, sizeof *r);
      r->kind = ENG_REC_CLEAR_DS;
-@@ -3911,72 +6551,242 @@ static void eng_clear_depth_stencil(void* user, u32 depth, u32 flags,
+@@ -3911,72 +6758,242 @@ static void eng_clear_depth_stencil(void* user, u32 depth, u32 flags,
      r->clear_stencil = stencil;
  }
  
@@ -25045,20 +25267,10 @@ index 5dc2cfdd..01f1b446 100644
      /* An indexed draw is really indexed here: the index buffer is what keeps a
       * strip's shared vertices from being fetched and uploaded per triangle.
       * Only a rebuilt triangle list is ever indexed; points and lines arrive as
-@@ -3992,237 +6802,1591 @@ static void eng_encode_draw(id<MTLRenderCommandEncoder> enc, const EngRecord* r,
-                 vertexStart:0 vertexCount:r->vertex_count];
+@@ -4000,6 +7017,133 @@ static int eng_record_targets_are(const EngRecord* r, const u32* rt, u32 nrt)
+     return 1;
  }
  
--/* Is this record aimed at exactly these colour attachments, in this order? */
--static int eng_record_targets_are(const EngRecord* r, const u32* rt, u32 nrt)
-+/* Is this record aimed at exactly these colour attachments, in this order? */
-+static int eng_record_targets_are(const EngRecord* r, const u32* rt, u32 nrt)
-+{
-+    if (r->nrt != nrt) return 0;
-+    for (u32 k = 0; k < nrt; k++) if (r->rt[k] != rt[k]) return 0;
-+    return 1;
-+}
-+
 +/* RSX_METAL_DEPTH_PFV=1 restores #180 (PixelFormatView on every MSAA depth twin);
 + * default auto adds it only to a twin a pass writes stencil into (#209). */
 +static int eng_depth_pfv_always(void)
@@ -25186,39 +25398,13 @@ index 5dc2cfdd..01f1b446 100644
 +    return 1;
 +}
 +
-+/* A clear names a surface independently of any later draw's attachment set.
-+ * Replay it alone when it cannot be folded into that draw's load actions. */
-+static int eng_encode_clear(id<MTLCommandBuffer> cb, const EngRecord* r)
-+{
-+    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-+    if (r->kind == ENG_REC_CLEAR_COLOR) {
-+        id<MTLTexture> t = eng_obj(r->rt[0]);
-+        if (!t) return 0;
-+        rp.colorAttachments[0].texture = t;
-+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-+        rp.colorAttachments[0].clearColor = MTLClearColorMake(
-+            r->clear_rgba[0], r->clear_rgba[1], r->clear_rgba[2], r->clear_rgba[3]);
-+    } else if (r->kind == ENG_REC_CLEAR_DS) {
-+        id<MTLTexture> t = eng_obj(r->depth);
-+        if (!t) return 0;
-+        rp.depthAttachment.texture = t;
-+        rp.depthAttachment.loadAction = (r->clear_flags & RSX_BE_CLEAR_DEPTH)
-+            ? MTLLoadActionClear : MTLLoadActionLoad;
-+        rp.depthAttachment.storeAction = MTLStoreActionStore;
-+        rp.depthAttachment.clearDepth = r->clear_depth;
-+        rp.stencilAttachment.texture = t;
-+        rp.stencilAttachment.loadAction = (r->clear_flags & RSX_BE_CLEAR_STENCIL)
-+            ? MTLLoadActionClear : MTLLoadActionLoad;
-+        rp.stencilAttachment.storeAction = MTLStoreActionStore;
-+        rp.stencilAttachment.clearStencil = r->clear_stencil;
-+        rp.renderTargetWidth = [t width];
-+        rp.renderTargetHeight = [t height];
-+    } else {
-+        return 0;
-+    }
-+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-+    if (!enc) return 0;
+ /* A clear names a surface independently of any later draw's attachment set.
+  * Replay it alone when it cannot be folded into that draw's load actions. */
+ static int eng_encode_clear(id<MTLCommandBuffer> cb, const EngRecord* r)
+@@ -4033,196 +7177,1458 @@ static int eng_encode_clear(id<MTLCommandBuffer> cb, const EngRecord* r)
+     }
+     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+     if (!enc) return 0;
 +    enc.label = @"clear";
 +    [enc endEncoding];
 +    return 1;
@@ -25248,10 +25434,13 @@ index 5dc2cfdd..01f1b446 100644
 +    [enc setScissorRect:(MTLScissorRect){x0, y0, x1 - x0, y1 - y0}];
 +    [enc setFragmentBytes:r->clear_rgba length:sizeof r->clear_rgba atIndex:0];
 +    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-+    [enc endEncoding];
-+    return 1;
-+}
-+
+     [enc endEncoding];
+     return 1;
+ }
+ 
+-/* The pipeline a rectangle clear of a `fmt` attachment draws with: colour, or
+- * depth and stencil for the zeta format. nil when it cannot be built. */
+-static id<MTLRenderPipelineState> eng_clear_pipeline(MTLPixelFormat fmt, int depth)
 +/* One pass per contiguous run of draws against the same attachments, with any
 + * clears immediately ahead of it folded into its load actions. A clear whose
 + * targets the following draw does not share becomes a pass of its own, which
@@ -25285,7 +25474,10 @@ index 5dc2cfdd..01f1b446 100644
 +}
 +
 +static int eng_msaa_direct_on(void)
-+{
+ {
+-    for (u32 k = 0; k < s_eng_clear_pso_count; k++)
+-        if (s_eng_clear_pso[k].fmt == fmt) return s_eng_clear_pso[k].pso;
+-    if (!s_eng_helper_lib || s_eng_clear_pso_count >= ENG_CLEAR_PSOS) return nil;
 +    static int on = -1;
 +    if (on < 0) { const char* e = getenv("RSX_METAL_MSAA_DIRECT"); on = !(e && *e == '0'); }
 +    return on;
@@ -25295,20 +25487,55 @@ index 5dc2cfdd..01f1b446 100644
 +{
 +    packed = packed ? 1 : 0;
 +    if (s_eng_depth_ms_pso[packed] || !s_eng_helper_lib) return s_eng_depth_ms_pso[packed];
-+    MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
+     MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
+-    pd.vertexFunction = [s_eng_helper_lib newFunctionWithName:@"eng_fullscreen_vs"];
+-    if (depth) {
+-        pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:@"eng_clear_depth_fs"];
+-        pd.depthAttachmentPixelFormat = fmt;
+-        if (fmt == MTLPixelFormatDepth32Float_Stencil8)   /* MTL_DEPTH_FORMAT */
+-            pd.stencilAttachmentPixelFormat = fmt;
+-    } else {
+-        pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:@"eng_clear_fs"];
+-        pd.colorAttachments[0].pixelFormat = fmt;
+-    }
 +    pd.vertexFunction   = [s_eng_helper_lib newFunctionWithName:@"eng_fullscreen_vs"];
 +    pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:packed ? @"eng_depth_packed_ms_fs" : @"eng_depth_ms_fs"];
 +    pd.colorAttachments[0].pixelFormat = packed ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatR32Float;
-+    NSError* err = nil;
+     NSError* err = nil;
+-    id<MTLRenderPipelineState> pso = [s_dev newRenderPipelineStateWithDescriptor:pd error:&err];
+-    if (!pso) {
+-        fprintf(stderr, "[rsx engine/metal] rectangle clear pipeline failed: %s\n",
 +    s_eng_depth_ms_pso[packed] = [s_dev newRenderPipelineStateWithDescriptor:pd error:&err];
 +    if (!s_eng_depth_ms_pso[packed])
 +        fprintf(stderr, "[rsx engine/metal] MSAA depth resolve pipeline failed: %s\n",
-+                [[err localizedDescription] UTF8String]);
+                 [[err localizedDescription] UTF8String]);
+-        return nil;
+-    }
+-    s_eng_clear_pso[s_eng_clear_pso_count].fmt = fmt;
+-    s_eng_clear_pso[s_eng_clear_pso_count].pso = pso;
+-    s_eng_clear_pso_count++;
+-    return pso;
 +    return s_eng_depth_ms_pso[packed];
-+}
-+
+ }
+ 
+-/* A clear limited to the record's rectangle (sc): the attachment is loaded,
+- * and a full-target triangle under that scissor writes the clear colour, or
+- * the depth and stencil values with the test always passing. What lies
+- * outside the rectangle is kept -- the half of a split-screen target the
+- * other player's view was already drawn into. */
+-static int eng_encode_clear_rect(id<MTLCommandBuffer> cb, const EngRecord* r)
 +static id<MTLComputePipelineState> eng_color_ms_pso(int b8)
-+{
+ {
+-    const int depth = r->kind == ENG_REC_CLEAR_DS;
+-    id<MTLTexture> t = eng_obj(depth ? r->depth : r->rt[0]);
+-    if (!t) return 0;
+-    const NSUInteger tw = [t width], th = [t height];
+-    if (r->sc[0] >= tw || r->sc[1] >= th) return 1;      /* nothing inside */
+-    MTLScissorRect sc = { r->sc[0], r->sc[1], r->sc[2], r->sc[3] };
+-    if (sc.x + sc.width > tw)  sc.width  = tw - sc.x;
+-    if (sc.y + sc.height > th) sc.height = th - sc.y;
+-    id<MTLRenderPipelineState> pso = eng_clear_pipeline([t pixelFormat], depth);
+-    if (!pso) return 0;
 +    if (s_eng_color_ms_pso[b8] || !s_eng_helper_lib) return s_eng_color_ms_pso[b8];
 +    NSError* err = nil;
 +    id<MTLFunction> fn = [s_eng_helper_lib newFunctionWithName:b8 ? @"eng_color_b8_ms" : @"eng_color_rg16_ms"];
@@ -25318,7 +25545,18 @@ index 5dc2cfdd..01f1b446 100644
 +                err ? [[err localizedDescription] UTF8String] : "no function");
 +    return s_eng_color_ms_pso[b8];
 +}
-+
+ 
+-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+-    id<MTLDepthStencilState> ds = nil;
+-    const int has_stencil = [t pixelFormat] == MTLPixelFormatDepth32Float_Stencil8;
+-    if (depth) {
+-        rp.depthAttachment.texture     = t;
+-        rp.depthAttachment.loadAction  = MTLLoadActionLoad;
+-        rp.depthAttachment.storeAction = MTLStoreActionStore;
+-        if (has_stencil) {
+-            rp.stencilAttachment.texture     = t;
+-            rp.stencilAttachment.loadAction  = MTLLoadActionLoad;
+-            rp.stencilAttachment.storeAction = MTLStoreActionStore;
 +#if !TARGET_OS_IPHONE
 +/* ---- MetalFX Spatial at the HUD split (TODO 3.1-3.3) ----
 + * The presented surface's last pass is the game's composite (one opaque draw
@@ -25375,10 +25613,43 @@ index 5dc2cfdd..01f1b446 100644
 +            if (!warned++) fprintf(stderr, "[RSX metalfx] spatial scaler creation failed; upscaler off\n");
 +            if (s_fx_mode == RSX_UPSCALER_SPATIAL) s_fx_output_scale = 0.0f;
 +            return nil;
-+        }
+         }
+-        const u32 k = r->clear_flags & (RSX_BE_CLEAR_DEPTH | RSX_BE_CLEAR_STENCIL);
+-        if (!s_eng_clear_ds[k]) {
+-            MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
+-            dd.depthCompareFunction = MTLCompareFunctionAlways;
+-            dd.depthWriteEnabled = (k & RSX_BE_CLEAR_DEPTH) != 0;
+-            MTLStencilDescriptor* st = [MTLStencilDescriptor new];
+-            st.stencilCompareFunction    = MTLCompareFunctionAlways;
+-            st.stencilFailureOperation   = MTLStencilOperationKeep;
+-            st.depthFailureOperation     = MTLStencilOperationReplace;
+-            st.depthStencilPassOperation = MTLStencilOperationReplace;
+-            st.readMask  = 0xFF;
+-            st.writeMask = (k & RSX_BE_CLEAR_STENCIL) ? 0xFF : 0x00;
+-            dd.frontFaceStencil = st;
+-            dd.backFaceStencil  = st;
+-            s_eng_clear_ds[k] = [s_dev newDepthStencilStateWithDescriptor:dd];
+-        }
+-        ds = s_eng_clear_ds[k];
+-        if (!ds) return 0;
+-    } else {
+-        rp.colorAttachments[0].texture     = t;
+-        rp.colorAttachments[0].loadAction  = MTLLoadActionLoad;
+-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
 +        fprintf(stderr, "[RSX metalfx] spatial %lux%lu -> %lux%lu\n", (unsigned long)low.width,
 +                (unsigned long)low.height, (unsigned long)ow, (unsigned long)oh);
-+    }
+     }
+-    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+-    if (!enc) return 0;
+-    [enc setRenderPipelineState:pso];
+-    [enc setScissorRect:sc];
+-    if (depth) {
+-        const float z = r->clear_depth;
+-        [enc setDepthStencilState:ds];
+-        [enc setStencilReferenceValue:r->clear_stencil];
+-        [enc setFragmentBytes:&z length:sizeof z atIndex:0];
+-    } else {
+-        [enc setFragmentBytes:r->clear_rgba length:sizeof r->clear_rgba atIndex:0];
 +    if ((low.usage & s_fx_scaler.colorTextureUsage) != s_fx_scaler.colorTextureUsage) return nil;
 +    if (!s_fx_out) {
 +        MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:low.pixelFormat
@@ -25388,22 +25659,35 @@ index 5dc2cfdd..01f1b446 100644
 +        s_fx_out = [s_dev newTextureWithDescriptor:td];
 +        if (!s_fx_out) return nil;
 +        s_fx_out.label = @"MetalFX output (display)";
-+    }
+     }
+-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+-    [enc endEncoding];
+-    return 1;
 +    s_fx_scaler.colorTexture = low;
 +    s_fx_scaler.outputTexture = s_fx_out;
 +    s_fx_scaler.inputContentWidth = low.width;
 +    s_fx_scaler.inputContentHeight = low.height;
 +    [s_fx_scaler encodeToCommandBuffer:cb];
 +    return s_fx_out;
-+}
-+
+ }
+ 
+-/* A clear record that covers only part of its target. */
+-static int eng_record_is_rect_clear(const EngRecord* r)
 +static int eng_hud_sharp_on(void)
-+{
+ {
+-    return (r->kind == ENG_REC_CLEAR_COLOR || r->kind == ENG_REC_CLEAR_DS) && r->sc[2];
 +    return atomic_load_explicit(&s_hud_sharp_live, memory_order_relaxed) > 0;
-+}
-+
+ }
+ 
+-/* One pass per contiguous run of draws against the same attachments, with any
+- * clears immediately ahead of it folded into its load actions. A clear whose
+- * targets the following draw does not share becomes a pass of its own, which
+- * is what keeps a mid-frame clear ordered against the draws around it. */
+-static u32 s_ft_passes, s_ft_resolves, s_ft_copies;   /* PS3_FTRACE: per command buffer */
+-static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
 +static int eng_temporal_no_hud_split(void)
-+{
+ {
+-    u32 i = 0;
 +    static int on = -1;
 +    if (on < 0) { const char* e = getenv("RSX_METAL_TEMPORAL_NO_HUD_SPLIT"); on = !(e && *e == '0'); }
 +    return on;
@@ -25427,7 +25711,6 @@ index 5dc2cfdd..01f1b446 100644
 +static MTLPixelFormat s_motion_view_format;
 +static id<MTLBuffer> s_motion_bins, s_motion_sums;
 +
-+static id<MTLFXTemporalScaler> s_temporal_scaler;
 +static id<MTLTexture> s_temporal_depth, s_temporal_out, s_temporal_present;
 +static id<MTLTexture> s_temporal_opaque, s_temporal_reactive;
 +static id<MTLComputePipelineState> s_temporal_depth_pso[2], s_temporal_motion_sum;
@@ -25457,11 +25740,8 @@ index 5dc2cfdd..01f1b446 100644
 +static EngTemporalCamera s_temporal_camera, s_temporal_prev_camera;
 +static int s_temporal_depth_ready, s_temporal_encoded, s_temporal_history, s_temporal_log;
 +static float s_temporal_motion_sign = 1.0f, s_temporal_mean, s_temporal_reactive_mean;
-+static unsigned s_temporal_resets;
++static unsigned s_temporal_resets, s_temporal_waited;     /* waited: scene frames without a scaler */
 +static double s_temporal_log_time;
-+/* Cache the last descriptor attempt, even if the driver refused it. */
-+static NSUInteger s_temporal_w, s_temporal_h, s_temporal_ow, s_temporal_oh;
-+static MTLPixelFormat s_temporal_format;
 +
 +static void eng_temporal_invalidate_history(void)
 +{
@@ -25517,8 +25797,7 @@ index 5dc2cfdd..01f1b446 100644
 +        s_temporal_readbacks[i].seq = 0;
 +    }
 +    eng_temporal_invalidate_history();
-+    s_temporal_w = s_temporal_h = s_temporal_ow = s_temporal_oh = 0;
-+    s_temporal_encoded = s_temporal_resets = 0;
++    s_temporal_encoded = s_temporal_resets = s_temporal_waited = 0;
 +    s_temporal_log_time = 0.0;
 +}
 +
@@ -25553,6 +25832,12 @@ index 5dc2cfdd..01f1b446 100644
 +        s_temporal_scene_low = nil;
 +    }
 +    if (++s_temporal_jitter_index == 0) s_temporal_jitter_index = 1;
++    /* Between frames, so that a frame's jitter and its scaler always agree. */
++    RsxSession* s = current_session();
++    if (!s) return;
++    [s->lock lock];
++    s_temporal_scaler = s->scaler;
++    [s->lock unlock];
 +}
 +
 +static int eng_temporal_camera_cut(const EngTemporalCamera* prev, const EngTemporalCamera* cur)
@@ -25857,6 +26142,57 @@ index 5dc2cfdd..01f1b446 100644
 +    return 1;
 +}
 +
++static id<MTLFXTemporalScaler> eng_temporal_scaler_new(id<MTLDevice> device, RsxTemporalKey key)
++{
++    MTLFXTemporalScalerDescriptor* d = [NSClassFromString(@"MTLFXTemporalScalerDescriptor") new];
++    d.inputWidth = key.w; d.inputHeight = key.h;
++    d.outputWidth = key.ow; d.outputHeight = key.oh;
++    d.colorTextureFormat = d.outputTextureFormat = key.format;
++    d.depthTextureFormat = MTLPixelFormatR32Float;
++    d.motionTextureFormat = MTLPixelFormatRG16Float;
++    d.reactiveMaskTextureEnabled = YES;
++    d.reactiveMaskTextureFormat = MTLPixelFormatR8Unorm;
++    d.autoExposureEnabled = YES;
++    return [d newTemporalScalerWithDevice:device];
++}
++
++static BOOL session_wants_scaler(RsxSession* s, RsxTemporalKey key)   /* with s->lock held */
++{
++    return !s->closed && !memcmp(&s->scaler_key, &key, sizeof key);
++}
++
++/* The session's scaler if it is this one, else nil and one background creation:
++ * MetalFX compiles its own pipelines inside the create call, 12-16 s when the
++ * system's Metal cache does not have them, and the guest gives up on a present
++ * after about 4 s (#567, #621). A refused one is not tried again. */
++static id<MTLFXTemporalScaler> eng_temporal_scaler(RsxTemporalKey key)
++{
++    RsxSession* s = current_session();
++    if (!s) return nil;
++    NSData* id_of_key = [NSData dataWithBytes:&key length:sizeof key];
++    [s->lock lock];
++    const BOOL create = !s->closed && !session_wants_scaler(s, key);
++    if (create) { s->scaler_key = key; s->scaler = nil; }
++    id<MTLFXTemporalScaler> scaler = s->scaler;
++    [s->lock unlock];
++    if (create) dispatch_async(s->scaler_queue, ^{
++        [s->lock lock];
++        const BOOL wanted = session_wants_scaler(s, key) && !s->scaler && ![s->refused_scalers containsObject:id_of_key];
++        [s->lock unlock];
++        if (!wanted) return;
++        const CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
++        id<MTLFXTemporalScaler> made = eng_temporal_scaler_new(s->device, key);
++        [s->lock lock];
++        if (session_wants_scaler(s, key)) s->scaler = made;
++        if (!made) [s->refused_scalers addObject:id_of_key];
++        [s->lock unlock];
++        fprintf(stderr, "[RSX metalfx] temporal scaler %lux%lu -> %lux%lu %s in %.0f ms (background)\n",
++                (unsigned long)key.w, (unsigned long)key.h, (unsigned long)key.ow, (unsigned long)key.oh,
++                made ? "prepared" : "creation failed", (CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
++    });
++    return scaler;
++}
++
 +/* MetalFX Temporal on the resolved scene colour, before the game's post FX:
 + * the composite (motion blur, bloom, soft particles, exposure) then samples
 + * the output-resolution image. */
@@ -25868,30 +26204,9 @@ index 5dc2cfdd..01f1b446 100644
 +    if (!low || ow <= low.width || s_temporal_scene_handle || !s_temporal_depth_ready ||
 +        !s_temporal_reactive_pso) return;
 +    const NSUInteger w = low.width, h = low.height;
-+    if (s_temporal_w != w || s_temporal_h != h ||
-+        s_temporal_ow != ow || s_temporal_oh != oh || s_temporal_format != low.pixelFormat) {
-+        s_temporal_w = w; s_temporal_h = h;
-+        s_temporal_ow = ow; s_temporal_oh = oh; s_temporal_format = low.pixelFormat;
-+        eng_temporal_invalidate_history();
-+        MTLFXTemporalScalerDescriptor* d = [NSClassFromString(@"MTLFXTemporalScalerDescriptor") new];
-+        d.inputWidth = w; d.inputHeight = h;
-+        d.outputWidth = ow; d.outputHeight = oh;
-+        d.colorTextureFormat = d.outputTextureFormat = low.pixelFormat;
-+        d.depthTextureFormat = MTLPixelFormatR32Float;
-+        d.motionTextureFormat = MTLPixelFormatRG16Float;
-+        d.reactiveMaskTextureEnabled = YES;
-+        d.reactiveMaskTextureFormat = MTLPixelFormatR8Unorm;
-+        d.autoExposureEnabled = YES;
-+        s_temporal_scaler = [d newTemporalScalerWithDevice:s_dev];
-+        if (!s_temporal_scaler)
-+            fprintf(stderr, "[RSX metalfx] temporal scaler creation failed for %lux%lu -> %lux%lu\n",
-+                    (unsigned long)w, (unsigned long)h, (unsigned long)ow, (unsigned long)oh);
-+        else
-+            fprintf(stderr, "[RSX metalfx] temporal (scene, portrait) %lux%lu -> %lux%lu, reactive mask\n",
-+                    (unsigned long)w, (unsigned long)h, (unsigned long)ow, (unsigned long)oh);
-+    }
-+    id<MTLFXTemporalScaler> fx = s_temporal_scaler;
-+    if (!fx || (low.usage & fx.colorTextureUsage) != fx.colorTextureUsage ||
++    id<MTLFXTemporalScaler> fx = eng_temporal_scaler((RsxTemporalKey){ w, h, ow, oh, low.pixelFormat });
++    if (!fx || fx != s_temporal_scaler) { s_temporal_waited++; return; }   /* one that just came starts next frame */
++    if ((low.usage & fx.colorTextureUsage) != fx.colorTextureUsage ||
 +        (s_temporal_depth.usage & fx.depthTextureUsage) != fx.depthTextureUsage ||
 +        (s_motion.usage & fx.motionTextureUsage) != fx.motionTextureUsage) return;
 +    s_temporal_reactive = eng_temporal_texture(s_temporal_reactive, MTLPixelFormatR8Unorm, w, h,
@@ -25938,6 +26253,10 @@ index 5dc2cfdd..01f1b446 100644
 +    fx.reset = reset;
 +    [fx encodeToCommandBuffer:cb];
 +    if (!eng_temporal_restore_alpha(cb, low, s_temporal_out)) return;
++    if (!s_temporal_resets || s_temporal_waited)
++        fprintf(stderr, "[RSX metalfx] temporal (scene, portrait) %lux%lu -> %lux%lu, reactive mask, after %u frames without it\n",
++                (unsigned long)w, (unsigned long)h, (unsigned long)ow, (unsigned long)oh, s_temporal_waited);
++    s_temporal_waited = 0;
 +    if (reset) ++s_temporal_resets;
 +    s_temporal_prev_camera = s_temporal_camera;
 +    s_temporal_encoded = 1;
@@ -26337,83 +26656,23 @@ index 5dc2cfdd..01f1b446 100644
 +
 +/* After the present: the surface's own (input-scale) texture again. */
 +static void eng_fx_restore(void)
- {
--    if (r->nrt != nrt) return 0;
--    for (u32 k = 0; k < nrt; k++) if (r->rt[k] != rt[k]) return 0;
--    return 1;
++{
 +    s_hud_target = 0;
 +    if (!s_fx_swapped) return;
 +    s_eng_obj[s_fx_swapped - 1] = s_fx_low;
 +    s_fx_low = nil;
 +    s_fx_swapped = 0;
- }
++}
 +#endif
- 
--/* A clear names a surface independently of any later draw's attachment set.
-- * Replay it alone when it cannot be folded into that draw's load actions. */
--static int eng_encode_clear(id<MTLCommandBuffer> cb, const EngRecord* r)
++
 +static u32 eng_base_obj(u32 h)
- {
--    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
--    if (r->kind == ENG_REC_CLEAR_COLOR) {
--        id<MTLTexture> t = eng_obj(r->rt[0]);
--        if (!t) return 0;
--        rp.colorAttachments[0].texture = t;
--        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
--        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
--        rp.colorAttachments[0].clearColor = MTLClearColorMake(
--            r->clear_rgba[0], r->clear_rgba[1], r->clear_rgba[2], r->clear_rgba[3]);
--    } else if (r->kind == ENG_REC_CLEAR_DS) {
--        id<MTLTexture> t = eng_obj(r->depth);
--        if (!t) return 0;
--        rp.depthAttachment.texture = t;
--        rp.depthAttachment.loadAction = (r->clear_flags & RSX_BE_CLEAR_DEPTH)
--            ? MTLLoadActionClear : MTLLoadActionLoad;
--        rp.depthAttachment.storeAction = MTLStoreActionStore;
--        rp.depthAttachment.clearDepth = r->clear_depth;
--        rp.stencilAttachment.texture = t;
--        rp.stencilAttachment.loadAction = (r->clear_flags & RSX_BE_CLEAR_STENCIL)
--            ? MTLLoadActionClear : MTLLoadActionLoad;
--        rp.stencilAttachment.storeAction = MTLStoreActionStore;
--        rp.stencilAttachment.clearStencil = r->clear_stencil;
--        rp.renderTargetWidth = [t width];
--        rp.renderTargetHeight = [t height];
--    } else {
--        return 0;
--    }
--    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
--    if (!enc) return 0;
--    [enc endEncoding];
--    return 1;
++{
 +    return h && h <= s_eng_obj_count && s_eng_view_parent[h - 1] ? s_eng_view_parent[h - 1] : h;
- }
- 
--/* The pipeline a rectangle clear of a `fmt` attachment draws with: colour, or
-- * depth and stencil for the zeta format. nil when it cannot be built. */
--static id<MTLRenderPipelineState> eng_clear_pipeline(MTLPixelFormat fmt, int depth)
++}
++
 +/* Colour targets a record writes; a colour clear names its one in rt[0]. */
 +static u32 eng_record_nrt(const EngRecord* r)
- {
--    for (u32 k = 0; k < s_eng_clear_pso_count; k++)
--        if (s_eng_clear_pso[k].fmt == fmt) return s_eng_clear_pso[k].pso;
--    if (!s_eng_helper_lib || s_eng_clear_pso_count >= ENG_CLEAR_PSOS) return nil;
--    MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
--    pd.vertexFunction = [s_eng_helper_lib newFunctionWithName:@"eng_fullscreen_vs"];
--    if (depth) {
--        pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:@"eng_clear_depth_fs"];
--        pd.depthAttachmentPixelFormat = fmt;
--        if (fmt == MTLPixelFormatDepth32Float_Stencil8)   /* MTL_DEPTH_FORMAT */
--            pd.stencilAttachmentPixelFormat = fmt;
--    } else {
--        pd.fragmentFunction = [s_eng_helper_lib newFunctionWithName:@"eng_clear_fs"];
--        pd.colorAttachments[0].pixelFormat = fmt;
--    }
--    NSError* err = nil;
--    id<MTLRenderPipelineState> pso = [s_dev newRenderPipelineStateWithDescriptor:pd error:&err];
--    if (!pso) {
--        fprintf(stderr, "[rsx engine/metal] rectangle clear pipeline failed: %s\n",
--                [[err localizedDescription] UTF8String]);
--        return nil;
++{
 +    return r->kind == ENG_REC_CLEAR_COLOR ? 1 : r->nrt;
 +}
 +
@@ -26424,47 +26683,16 @@ index 5dc2cfdd..01f1b446 100644
 +    if (r->kind == ENG_REC_DRAW) {
 +        for (u32 u = 0; u < RSX_BE_MAX_TEXTURES; u++) if (eng_base_obj(r->tex[u]) == obj) return 1;
 +        for (u32 u = 0; u < RSX_BE_MAX_VERTEX_TEXTURES; u++) if (eng_base_obj(r->vtex[u]) == obj) return 1;
-     }
--    s_eng_clear_pso[s_eng_clear_pso_count].fmt = fmt;
--    s_eng_clear_pso[s_eng_clear_pso_count].pso = pso;
--    s_eng_clear_pso_count++;
--    return pso;
++    }
 +    return 0;
- }
- 
--/* A clear limited to the record's rectangle (sc): the attachment is loaded,
-- * and a full-target triangle under that scissor writes the clear colour, or
-- * the depth and stencil values with the test always passing. What lies
-- * outside the rectangle is kept -- the half of a split-screen target the
-- * other player's view was already drawn into. */
--static int eng_encode_clear_rect(id<MTLCommandBuffer> cb, const EngRecord* r)
++}
++
 +static int eng_hoistable_record(EngRecKind kind)
- {
--    const int depth = r->kind == ENG_REC_CLEAR_DS;
--    id<MTLTexture> t = eng_obj(depth ? r->depth : r->rt[0]);
--    if (!t) return 0;
--    const NSUInteger tw = [t width], th = [t height];
--    if (r->sc[0] >= tw || r->sc[1] >= th) return 1;      /* nothing inside */
--    MTLScissorRect sc = { r->sc[0], r->sc[1], r->sc[2], r->sc[3] };
--    if (sc.x + sc.width > tw)  sc.width  = tw - sc.x;
--    if (sc.y + sc.height > th) sc.height = th - sc.y;
--    id<MTLRenderPipelineState> pso = eng_clear_pipeline([t pixelFormat], depth);
--    if (!pso) return 0;
++{
 +    return (kind == ENG_REC_CUBE_SNAPSHOT && s_eng_hoist_cubes) ||
 +           (kind == ENG_REC_DEPTH_RESOLVE && s_eng_hoist_resolves);
 +}
- 
--    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
--    id<MTLDepthStencilState> ds = nil;
--    const int has_stencil = [t pixelFormat] == MTLPixelFormatDepth32Float_Stencil8;
--    if (depth) {
--        rp.depthAttachment.texture     = t;
--        rp.depthAttachment.loadAction  = MTLLoadActionLoad;
--        rp.depthAttachment.storeAction = MTLStoreActionStore;
--        if (has_stencil) {
--            rp.stencilAttachment.texture     = t;
--            rp.stencilAttachment.loadAction  = MTLLoadActionLoad;
--            rp.stencilAttachment.storeAction = MTLStoreActionStore;
++
 +static int eng_same_draw_pass(const EngRecord* r, const EngRecord* draw)
 +{
 +    return r->kind == ENG_REC_DRAW && eng_record_targets_are(r, draw->rt, draw->nrt) &&
@@ -26496,55 +26724,15 @@ index 5dc2cfdd..01f1b446 100644
 +                for (u32 t = 0; t < eng_record_nrt(crossed); t++)
 +                    if (eng_base_obj(crossed->rt[t]) == src) return first;
 +            }
-         }
--        const u32 k = r->clear_flags & (RSX_BE_CLEAR_DEPTH | RSX_BE_CLEAR_STENCIL);
--        if (!s_eng_clear_ds[k]) {
--            MTLDepthStencilDescriptor* dd = [MTLDepthStencilDescriptor new];
--            dd.depthCompareFunction = MTLCompareFunctionAlways;
--            dd.depthWriteEnabled = (k & RSX_BE_CLEAR_DEPTH) != 0;
--            MTLStencilDescriptor* st = [MTLStencilDescriptor new];
--            st.stencilCompareFunction    = MTLCompareFunctionAlways;
--            st.stencilFailureOperation   = MTLStencilOperationKeep;
--            st.depthFailureOperation     = MTLStencilOperationReplace;
--            st.depthStencilPassOperation = MTLStencilOperationReplace;
--            st.readMask  = 0xFF;
--            st.writeMask = (k & RSX_BE_CLEAR_STENCIL) ? 0xFF : 0x00;
--            dd.frontFaceStencil = st;
--            dd.backFaceStencil  = st;
--            s_eng_clear_ds[k] = [s_dev newDepthStencilStateWithDescriptor:dd];
--        }
--        ds = s_eng_clear_ds[k];
--        if (!ds) return 0;
--    } else {
--        rp.colorAttachments[0].texture     = t;
--        rp.colorAttachments[0].loadAction  = MTLLoadActionLoad;
--        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
--    }
--    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
--    if (!enc) return 0;
--    [enc setRenderPipelineState:pso];
--    [enc setScissorRect:sc];
--    if (depth) {
--        const float z = r->clear_depth;
--        [enc setDepthStencilState:ds];
--        [enc setStencilReferenceValue:r->clear_stencil];
--        [enc setFragmentBytes:&z length:sizeof z atIndex:0];
--    } else {
--        [enc setFragmentBytes:r->clear_rgba length:sizeof r->clear_rgba atIndex:0];
-     }
--    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
--    [enc endEncoding];
--    return 1;
++        }
++    }
 +    return start;
- }
- 
--/* A clear record that covers only part of its target. */
--static int eng_record_is_rect_clear(const EngRecord* r)
++}
++
 +/* At prepare_draw the next attachment tuple has yet to be recorded. Defer
 + * only when the trailing run can cross the preceding draws. */
 +static int eng_hoist_early_resolve(void)
- {
--    return (r->kind == ENG_REC_CLEAR_COLOR || r->kind == ENG_REC_CLEAR_DS) && r->sc[2];
++{
 +    u32 first = s_eng_rec_count - 1;
 +    while (first && eng_hoistable_record(s_eng_rec[first - 1].kind)) first--;
 +    return eng_hoist_begin(s_eng_rec, first, s_eng_rec_count) < first;
@@ -26576,16 +26764,11 @@ index 5dc2cfdd..01f1b446 100644
 +        }
 +        first = end;
 +    }
- }
- 
--/* One pass per contiguous run of draws against the same attachments, with any
-- * clears immediately ahead of it folded into its load actions. A clear whose
-- * targets the following draw does not share becomes a pass of its own, which
-- * is what keeps a mid-frame clear ordered against the draws around it. */
--static u32 s_ft_passes, s_ft_resolves, s_ft_copies;   /* PS3_FTRACE: per command buffer */
- static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
- {
-     u32 i = 0;
++}
++
++static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
++{
++    u32 i = 0;
      s_ft_passes = s_ft_resolves = s_ft_copies = 0;
 -    while (i < s_eng_rec_count) {
 -        if (s_eng_rec[i].kind == ENG_REC_COLOR_SNAPSHOT) {
@@ -26819,7 +27002,7 @@ index 5dc2cfdd..01f1b446 100644
          /* The clears queued ahead of this pass. A colour clear names one
           * surface and an MRT set arrives as one clear per target, so they are
           * collected rather than compared: they become load actions on the
-@@ -4235,12 +8399,10 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4235,12 +8641,10 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
          u32 cd = 0, ds_flags = 0;
          float cdepth = 1.0f;
          u8 cstencil = 0;
@@ -26836,7 +27019,7 @@ index 5dc2cfdd..01f1b446 100644
              if (r->kind == ENG_REC_CLEAR_COLOR) {
                  u32 k = 0;
                  while (k < n_cc && cc_surf[k] != r->rt[0]) k++;
-@@ -4248,6 +8410,9 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4248,6 +8652,9 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
                      if (n_cc == RSX_BE_MAX_COLOR_TARGETS) break;
                      cc_surf[n_cc++] = r->rt[0];
                  }
@@ -26846,7 +27029,7 @@ index 5dc2cfdd..01f1b446 100644
                  memcpy(cc_rgba[k], r->clear_rgba, sizeof cc_rgba[k]);
              } else {
                  if (have_clear_ds && r->depth != cd) break;
-@@ -4269,9 +8434,9 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4269,9 +8676,9 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
          for (u32 k = 0; k < n_cc; k++) rt[k] = cc_surf[k];
          u32 depth = have_clear_ds ? cd : 0;
          int fold_clears = 0;
@@ -26859,7 +27042,7 @@ index 5dc2cfdd..01f1b446 100644
              int covered = 1;
              for (u32 k = 0; k < n_cc && covered; k++) {
                  int found = 0;
-@@ -4292,11 +8457,28 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4292,11 +8699,28 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
           * must each be cleared over their full extent, in record order. */
          if (!fold_clears && i > clear_start) {
              for (u32 c = clear_start; c < i; c++) {
@@ -26889,7 +27072,7 @@ index 5dc2cfdd..01f1b446 100644
          /* Metal wants every attachment the same size, and the engine registers
           * an MRT set's members at target A's, so a set whose members disagree
           * is one this frame cannot honour: it stops at the gap, as the vtable
-@@ -4311,11 +8493,46 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4311,11 +8735,46 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
              tex[attach++] = t;
          }
          id<MTLTexture> zbuf = eng_obj(depth);
@@ -26937,7 +27120,7 @@ index 5dc2cfdd..01f1b446 100644
  
          MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
          for (u32 k = 0; k < attach; k++) {
-@@ -4332,7 +8549,14 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4332,7 +8791,14 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
                  rp.colorAttachments[k].loadAction = MTLLoadActionLoad;
              }
          }
@@ -26953,7 +27136,7 @@ index 5dc2cfdd..01f1b446 100644
              const int clear_here = have_clear_ds && depth == cd;
              rp.depthAttachment.texture       = zbuf;
              rp.depthAttachment.storeAction   = MTLStoreActionStore;
-@@ -4352,26 +8576,236 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
+@@ -4352,26 +8818,236 @@ static void eng_encode_records(id<MTLCommandBuffer> cb, id<MTLBuffer> stage)
              rp.renderTargetHeight = [zbuf height];
          }
  
@@ -27198,7 +27381,7 @@ index 5dc2cfdd..01f1b446 100644
      }
  }
  
-@@ -4390,7 +8824,7 @@ static id<MTLTexture> eng_fxaa(id<MTLCommandBuffer> cb, id<MTLTexture> src)
+@@ -4390,7 +9066,7 @@ static id<MTLTexture> eng_fxaa(id<MTLCommandBuffer> cb, id<MTLTexture> src)
          if (!s_eng_fxaa_pso) {
              fprintf(stderr, "[rsx engine/metal] FXAA pipeline failed (FXAA off): %s\n",
                      [[err localizedDescription] UTF8String]);
@@ -27207,17 +27390,17 @@ index 5dc2cfdd..01f1b446 100644
              return nil;
          }
          s_eng_fxaa_pso_fmt = fmt;
-@@ -4410,237 +8844,33 @@ static id<MTLTexture> eng_fxaa(id<MTLCommandBuffer> cb, id<MTLTexture> src)
-     rp.colorAttachments[0].loadAction  = MTLLoadActionDontCare;
+@@ -4411,236 +9087,32 @@ static id<MTLTexture> eng_fxaa(id<MTLCommandBuffer> cb, id<MTLTexture> src)
      rp.colorAttachments[0].storeAction = MTLStoreActionStore;
      id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
--    if (!e) return nil;
--    const float rcp[2] = { 1.0f / (float)[src width], 1.0f / (float)[src height] };
--    [e setRenderPipelineState:s_eng_fxaa_pso];
--    [e setFragmentTexture:src atIndex:0];
--    [e setFragmentSamplerState:s_eng_linear_sampler atIndex:0];
--    [e setFragmentBytes:rcp length:sizeof rcp atIndex:0];
--    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+     if (!e) return nil;
++    e.label = @"fxaa";
+     const float rcp[2] = { 1.0f / (float)[src width], 1.0f / (float)[src height] };
+     [e setRenderPipelineState:s_eng_fxaa_pso];
+     [e setFragmentTexture:src atIndex:0];
+     [e setFragmentSamplerState:s_eng_linear_sampler atIndex:0];
+     [e setFragmentBytes:rcp length:sizeof rcp atIndex:0];
+     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 -    [e endEncoding];
 -    return s_eng_fxaa_tex;
 -}
@@ -27411,14 +27594,6 @@ index 5dc2cfdd..01f1b446 100644
 -    (void)cb; (void)src; (void)ow; (void)oh;
 -    eng_upscale_off("needs MetalFX, macOS 13 or later");
 -    return nil;
-+    if (!e) return nil;
-+    e.label = @"fxaa";
-+    const float rcp[2] = { 1.0f / (float)[src width], 1.0f / (float)[src height] };
-+    [e setRenderPipelineState:s_eng_fxaa_pso];
-+    [e setFragmentTexture:src atIndex:0];
-+    [e setFragmentSamplerState:s_eng_linear_sampler atIndex:0];
-+    [e setFragmentBytes:rcp length:sizeof rcp atIndex:0];
-+    [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 +    [e endEncoding];
 +    return s_eng_fxaa_tex;
  }
@@ -27461,7 +27636,7 @@ index 5dc2cfdd..01f1b446 100644
      if (!s_eng_blit_pso || s_eng_blit_pso_fmt != [dst pixelFormat]) {
          MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
          pd.vertexFunction   = [s_eng_helper_lib newFunctionWithName:@"eng_fullscreen_vs"];
-@@ -4655,27 +8885,46 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
+@@ -4655,27 +9127,46 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
          }
          s_eng_blit_pso_fmt = [dst pixelFormat];
      }
@@ -27518,7 +27693,7 @@ index 5dc2cfdd..01f1b446 100644
        [e setFragmentBytes:&p length:sizeof p atIndex:0]; }
      [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
      [e endEncoding];
-@@ -4683,115 +8932,497 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
+@@ -4683,115 +9174,497 @@ static void eng_blit_to_display(id<MTLCommandBuffer> cb, id<MTLTexture> src,
  
  /* Encode everything recorded so far and commit it.
   *
@@ -28064,7 +28239,7 @@ index 5dc2cfdd..01f1b446 100644
  }
  
  /* Opt-in readback of the game surface, useful on a locked Mac or in CI.
-@@ -4800,21 +9431,62 @@ static void eng_dump_frame(id<MTLTexture> src)
+@@ -4800,21 +9673,62 @@ static void eng_dump_frame(id<MTLTexture> src)
  {
      const char* path = getenv("PS3RECOMP_METAL_FRAME_DUMP");
      if (!path || !*path) return;
@@ -28134,7 +28309,7 @@ index 5dc2cfdd..01f1b446 100644
      FILE* f = fopen(path, "wb");
      if (f) {
          fprintf(f, "P6\n%zu %zu\n255\n", w, h);
-@@ -4830,239 +9502,108 @@ static void eng_dump_frame(id<MTLTexture> src)
+@@ -4830,239 +9744,108 @@ static void eng_dump_frame(id<MTLTexture> src)
      free(rgba);
  }
  
@@ -28298,16 +28473,16 @@ index 5dc2cfdd..01f1b446 100644
 -}
 -
 -static void eng_pt_discard(void *user, uint32_t slot)
--{
--    (void)user; (void)slot;   /* the staging texture stays for the slot's next frame */
--}
--
--static void eng_pt_start(void)
 +/* Capture complete present-to-present Metal work, including intermediate
 + * commits. Opt-in diagnostics only; the resulting trace excludes PPU/RSX
 + * CPU execution and is replayed by Xcode, not a game save state. */
 +static void eng_capture_boundary(void)
  {
+-    (void)user; (void)slot;   /* the staging texture stays for the slot's next frame */
+-}
+-
+-static void eng_pt_start(void)
+-{
 -    if (s_pt) return;
 -    if (s_host) {
 -        rsx_present_thread_unsupported("metal", "host-surface mode");
@@ -28456,7 +28631,7 @@ index 5dc2cfdd..01f1b446 100644
  }
  
  static void eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
-@@ -5071,16 +9612,39 @@ static void eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
+@@ -5071,16 +9854,39 @@ static void eng_readback(void* user, u32 surface, u32 x, u32 y, u32 w, u32 h,
      (void)user;
      id<MTLTexture> t = eng_obj(surface);
      if (!t || !out || !out_pitch || !w || !h) return;
@@ -28501,7 +28676,7 @@ index 5dc2cfdd..01f1b446 100644
   * until both the resolve and the copy have completed successfully. */
  static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
                                float* out, u32 out_pitch)
-@@ -5090,8 +9654,8 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
+@@ -5090,8 +9896,8 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
          s_eng_obj_retired[depth - 1u] || [src pixelFormat] != MTL_DEPTH_FORMAT ||
          [src textureType] != MTLTextureType2D || [src sampleCount] != 1 ||
          [src width] > UINT32_MAX || [src height] > UINT32_MAX ||
@@ -28512,7 +28687,7 @@ index 5dc2cfdd..01f1b446 100644
          w > UINT32_MAX / sizeof(float) || out_pitch < w * sizeof(float))
          return -1;
      const size_t row_bytes = (size_t)w * sizeof(float);
-@@ -5101,17 +9665,40 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
+@@ -5101,17 +9907,40 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
          (size_t)(h - 1u) > (SIZE_MAX - row_bytes) / out_pitch)
          return -1;
      @autoreleasepool {
@@ -28559,7 +28734,7 @@ index 5dc2cfdd..01f1b446 100644
          id<MTLCommandBuffer> cb = [s_queue commandBuffer];
          id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
          if (!resolved || [resolved pixelFormat] != MTLPixelFormatR32Float || !cb || !blit) {
-@@ -5122,6 +9709,7 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
+@@ -5122,6 +9951,7 @@ static int eng_depth_readback(void* user, u32 depth, u32 x, u32 y, u32 w, u32 h,
                      toBuffer:staging destinationOffset:0
           destinationBytesPerRow:copy_pitch destinationBytesPerImage:copy_pitch * h];
          [blit endEncoding];
@@ -28567,7 +28742,7 @@ index 5dc2cfdd..01f1b446 100644
          [cb commit]; [cb waitUntilCompleted];
          const int ok = [cb status] == MTLCommandBufferStatusCompleted && ![cb error];
          if (ok) {
-@@ -5146,20 +9734,30 @@ static const rsx_draw_backend s_engine_backend = {
+@@ -5146,20 +9976,30 @@ static const rsx_draw_backend s_engine_backend = {
      .texture_create_3d    = eng_texture_create_3d,
      .texture_upload_3d    = eng_texture_upload_3d,
      .color_target_create  = eng_color_target_create,
@@ -28600,7 +28775,7 @@ index 5dc2cfdd..01f1b446 100644
      .bind_ps_constants    = eng_bind_ps_constants,
      .bind_textures        = eng_bind_textures,
      .bind_vertex_textures = eng_bind_vertex_textures,
-@@ -5167,13 +9765,28 @@ static const rsx_draw_backend s_engine_backend = {
+@@ -5167,23 +10007,154 @@ static const rsx_draw_backend s_engine_backend = {
      .set_scissor          = eng_set_scissor,
      .set_stencil_ref      = eng_set_stencil_ref,
      .set_depth_bias       = eng_set_depth_bias,
@@ -28631,7 +28806,11 @@ index 5dc2cfdd..01f1b446 100644
  };
  
  /* ---- public API ---------------------------------------------------------- */
-@@ -5184,6 +9797,122 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+ 
+-int rsx_metal_backend_init(u32 width, u32 height, const char* title)
++static int backend_init(u32 width, u32 height, const char* title)
+ {
+     @autoreleasepool {
          if (width)  s_width  = width;
          if (height) s_height = height;
  
@@ -28754,7 +28933,7 @@ index 5dc2cfdd..01f1b446 100644
          const char* hl = getenv("PS3RECOMP_METAL_HEADLESS");
          s_headless = (hl && *hl && *hl != '0');
  
-@@ -5197,25 +9926,90 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5197,25 +10168,99 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
              fprintf(stderr, "[RSX metal] could not create command queue\n");
              return -1;
          }
@@ -28820,7 +28999,16 @@ index 5dc2cfdd..01f1b446 100644
 +                        s_lod_bias_descriptor ? "descriptor with shader fallback" : "shader");
 +        }
 +#endif
++        session_open();
 +        prebuild_guest_libraries();
++#if !TARGET_OS_IPHONE
++        if (atomic_load(&s_eng_lod_bias) != 0.0f) set_mip_bias(atomic_load(&s_eng_lod_bias));
++        /* The game renders its scene in portrait. */
++        if (s_fx_mode == RSX_UPSCALER_TEMPORAL)
++            eng_temporal_scaler((RsxTemporalKey){ res_scaled(s_height), res_scaled(s_width),
++                                                  (NSUInteger)lroundf(s_height * s_fx_output_scale),
++                                                  (NSUInteger)lroundf(s_width * s_fx_output_scale), MTLPixelFormatRGBA8Unorm });
++#endif
  
          int rc;
  #if TARGET_OS_IPHONE
@@ -28860,7 +29048,7 @@ index 5dc2cfdd..01f1b446 100644
  #endif
          if (rc != 0) {
              fprintf(stderr, "[RSX metal] surface creation failed\n");
-@@ -5260,7 +10054,7 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5260,7 +10305,7 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
           * instead of the rsx_state vtable. The vtable stays registered only on
           * the path that uses it: the FIFO walker feeds both models, so leaving
           * both live would record every draw twice. */
@@ -28869,7 +29057,7 @@ index 5dc2cfdd..01f1b446 100644
          rsx_draw_engine_set_backend(&s_engine_backend);
          /* The engine is this backend's default now that every host mode
           * passes both ways. PS3RECOMP_RSX_ENGINE=vtable is the way back, and
-@@ -5269,14 +10063,11 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5269,14 +10314,11 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
          if (rsx_draw_engine_enabled() &&
              rsx_draw_engine_init(s_width, s_height) == 0) {
              s_eng_active = 1;
@@ -28885,7 +29073,17 @@ index 5dc2cfdd..01f1b446 100644
                  [[s_dev name] UTF8String], s_width, s_height,
                  s_guest_shaders ? "on" : (rsx_hlsl_to_msl_available() ? "off (env)" : "off (translator not built)"),
                  s_eng_active ? "register-file draw engine" : "vtable");
-@@ -5287,7 +10078,7 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+@@ -5284,12 +10326,20 @@ int rsx_metal_backend_init(u32 width, u32 height, const char* title)
+     }
+ }
+ 
++int rsx_metal_backend_init(u32 width, u32 height, const char* title)
++{
++    const int rc = backend_init(width, height, title);
++    if (rc != 0) session_close();                        /* no caller shuts down after a failed start */
++    return rc;
++}
++
  void rsx_metal_backend_shutdown(void)
  {
      @autoreleasepool {
@@ -28893,8 +29091,11 @@ index 5dc2cfdd..01f1b446 100644
 +        if (atomic_exchange(&s_ready, 0)) rsx_set_backend(NULL);
          if (s_eng_active) rsx_draw_engine_shutdown();
          rsx_draw_engine_set_backend(NULL);
++        session_close();
          /* Reclaim every in-flight slot so no command buffer is still
-@@ -5302,15 +10093,21 @@ void rsx_metal_backend_shutdown(void)
+          * referencing the device, queue or textures when they are released,
+          * then hand the slots back. libdispatch traps if a semaphore is
+@@ -5302,15 +10352,21 @@ void rsx_metal_backend_shutdown(void)
                  dispatch_semaphore_signal(s_inflight);
              s_inflight = nil;
          }
@@ -28919,7 +29120,7 @@ index 5dc2cfdd..01f1b446 100644
              };
              if ([NSThread isMainThread]) stop_window();
              else dispatch_sync(dispatch_get_main_queue(), stop_window);
-@@ -5332,14 +10129,65 @@ void rsx_metal_backend_shutdown(void)
+@@ -5332,14 +10388,65 @@ void rsx_metal_backend_shutdown(void)
          s_depth     = nil;
          s_queue     = nil;
          s_dev       = nil;
@@ -28987,7 +29188,7 @@ index 5dc2cfdd..01f1b446 100644
      @autoreleasepool {
          for (;;) {
              NSEvent* ev = [NSApp nextEventMatchingMask:NSEventMaskAny
-@@ -5347,32 +10195,31 @@ static int pump_messages_impl(void)
+@@ -5347,32 +10454,31 @@ static int pump_messages_impl(void)
                                                  inMode:NSDefaultRunLoopMode
                                                 dequeue:YES];
              if (!ev) break;
@@ -29040,7 +29241,7 @@ index 5dc2cfdd..01f1b446 100644
      }
  #endif
      return atomic_load(&s_closed) ? -1 : 0;
-@@ -5380,7 +10227,7 @@ static int pump_messages_impl(void)
+@@ -5380,7 +10486,7 @@ static int pump_messages_impl(void)
  
  int rsx_metal_backend_pump_messages(void)
  {
@@ -29049,7 +29250,7 @@ index 5dc2cfdd..01f1b446 100644
  #if !TARGET_OS_IPHONE
      if ([NSThread isMainThread])
          return pump_messages_impl();
-@@ -5396,7 +10243,7 @@ int rsx_metal_backend_pump_messages(void)
+@@ -5396,7 +10502,7 @@ int rsx_metal_backend_pump_messages(void)
  
  void rsx_metal_backend_present(void)
  {
@@ -29058,7 +29259,7 @@ index 5dc2cfdd..01f1b446 100644
      /* Under the draw engine the frame belongs to it: a host that drives the
       * flip itself (the harness, the boot smoke title) calls here, and a title
       * whose FIFO carries 0xE944 presents through the engine's own sink. */
-@@ -5406,26 +10253,14 @@ void rsx_metal_backend_present(void)
+@@ -5406,26 +10512,14 @@ void rsx_metal_backend_present(void)
          if (ft_t0) ps3_ft_span(PS3_FT_PRESENT, 0, 0, 0, ft_t0, ps3_ft_now());
          return;
      }
@@ -29085,7 +29286,7 @@ index 5dc2cfdd..01f1b446 100644
          } else {
              drawable = [s_layer nextDrawable];
              if (!drawable) {            /* compositor is busy; skip this frame */
-@@ -5496,7 +10331,7 @@ void rsx_metal_backend_present(void)
+@@ -5496,7 +10590,7 @@ void rsx_metal_backend_present(void)
          }
          if (enc) [enc endEncoding];
  
@@ -29094,7 +29295,7 @@ index 5dc2cfdd..01f1b446 100644
  
          if (s_headless) {
              /* The readback below must see a completed frame. */
-@@ -5504,10 +10339,8 @@ void rsx_metal_backend_present(void)
+@@ -5504,10 +10598,8 @@ void rsx_metal_backend_present(void)
              [cb waitUntilCompleted];
          } else {
              dispatch_semaphore_t sem = s_inflight;
@@ -30729,13 +30930,18 @@ index 00000000..3ed1cb1d
 +
 +#endif
 diff --git a/libs/video/rsx_shader_msl.cpp b/libs/video/rsx_shader_msl.cpp
-index 9a05f999..2b50a225 100644
+index 9a05f999..fae723a7 100644
 --- a/libs/video/rsx_shader_msl.cpp
 +++ b/libs/video/rsx_shader_msl.cpp
-@@ -29,6 +29,14 @@
+@@ -29,6 +29,19 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
++#ifndef _WIN32
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
 +#ifdef __APPLE__
 +#include <TargetConditionals.h>
 +#endif
@@ -30747,16 +30953,34 @@ index 9a05f999..2b50a225 100644
  
  #if defined(PS3RECOMP_HAVE_MSL_TRANSLATION)
  
-@@ -45,6 +53,9 @@
- 
- namespace {
- 
-+std::mutex translation_lock;
-+RsxMslCacheStats cache_stats={};
-+
- void put_log(char* log, u32 log_size, const char* what, const char* detail)
+@@ -114,21 +127,19 @@ bool hlsl_to_spirv(const char* hlsl, EShLanguage lang, std::vector<unsigned int>
+ /* PS3RECOMP_MSL_FAST=1: keep spirv-cross's fast:: math (see spirv_to_msl). */
+ bool msl_keep_fast()
  {
-     if (!log || log_size == 0) return;
+-    static int keep_fast = -1;
+-    if (keep_fast < 0) keep_fast = getenv("PS3RECOMP_MSL_FAST") ? 1 : 0;
+-    return keep_fast != 0;
++    static const bool keep_fast = getenv("PS3RECOMP_MSL_FAST") != nullptr;
++    return keep_fast;
+ }
+ 
+ /* PS3RECOMP_MSL_INVARIANT=0: a vertex program's position is not marked
+  * [[invariant]] (see spirv_to_msl). */
+ bool msl_invariant()
+ {
+-    static int on = -1;
+-    if (on < 0) {
++    static const bool on = [] {
+         const char* e = getenv("PS3RECOMP_MSL_INVARIANT");
+-        on = !(e && *e && atoi(e) == 0);
+-    }
+-    return on != 0;
++        return !(e && *e && atoi(e) == 0);
++    }();
++    return on;
+ }
+ 
+ /* SPIR-V -> MSL into `out`. Returns false with the reason in `log`. */
 @@ -162,7 +173,12 @@ bool spirv_to_msl(const std::vector<unsigned int>& spirv, bool vertex, char* out
      /* MSL 2.1: arrays of textures need 2.0, and every Apple Silicon Mac
       * speaks 2.3 or later, so nothing in range is excluded. */
@@ -30771,7 +30995,30 @@ index 9a05f999..2b50a225 100644
      spvc_compiler_options_set_bool(opt, SPVC_COMPILER_OPTION_MSL_ENABLE_DECORATION_BINDING, SPVC_TRUE);
      /* A vertex function's PointSize built-in is emitted as [[point_size]] only
       * with this on; Metal's point size is undefined unless one is written. */
-@@ -278,15 +294,6 @@ std::string cache_key(const char* hlsl, int stage)
+@@ -243,7 +259,10 @@ const char kTranslatorBuild[24] = __DATE__ " " __TIME__;
+ #endif
+ 
+ struct Cache {
+-    std::mutex lock;
++    /* One translation at a time: neither glslang's process state nor its use
++     * beside spirv-cross is documented as thread-safe. Taken before `lock`. */
++    std::mutex translating;
++    std::mutex lock;                   /* everything below; never held across a translation or file access */
+     std::unordered_map<std::string, std::string> map;
+     std::string dir;
+     bool dir_read = false;
+@@ -256,8 +275,9 @@ Cache& cache()
+     return c;
+ }
+ 
+-const std::string& cache_dir(Cache& c)
++std::string cache_dir(Cache& c)
+ {
++    std::lock_guard<std::mutex> guard(c.lock);
+     if (!c.dir_read) {
+         const char* e = getenv("PS3RECOMP_MSL_CACHE");
+         c.dir = (e && *e) ? e : "";
+@@ -278,15 +298,6 @@ std::string cache_key(const char* hlsl, int stage)
      return key;
  }
  
@@ -30787,7 +31034,7 @@ index 9a05f999..2b50a225 100644
  /* Header: magic, format, glslang major/minor/patch, spirv-cross C API
   * major/minor/patch, translator build (six words), key bytes, MSL bytes;
   * then the key and the MSL. */
-@@ -304,6 +311,26 @@ void cache_header(u32 hdr[kHeaderWords], const std::string& key, size_t msl_byte
+@@ -304,9 +315,44 @@ void cache_header(u32 hdr[kHeaderWords], const std::string& key, size_t msl_byte
      hdr[14] = (u32)key.size(); hdr[15] = (u32)msl_bytes;
  }
  
@@ -30811,16 +31058,112 @@ index 9a05f999..2b50a225 100644
 +    return dir + name;
 +}
 +
++/* Regular files only: opening a FIFO would wait for a writer forever. */
++FILE* cache_open(const char* path)
++{
++#ifdef _WIN32
++    return fopen(path, "rb");
++#else
++    const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    if (fd < 0) return nullptr;
++    struct stat st;
++    FILE* f = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? fdopen(fd, "rb") : nullptr;
++    if (!f) close(fd);
++    return f;
++#endif
++}
++
  bool cache_load(const std::string& path, const std::string& key, std::string& msl)
  {
-     FILE* f = fopen(path.c_str(), "rb");
-@@ -427,8 +454,39 @@ extern "C" void rsx_hlsl_to_msl_cache_reset(void)
+-    FILE* f = fopen(path.c_str(), "rb");
++    FILE* f = cache_open(path.c_str());
+     if (!f) return false;
+     u32 want[kHeaderWords], hdr[kHeaderWords];
+     cache_header(want, key, 0);
+@@ -332,7 +378,8 @@ void cache_store(const std::string& path, const std::string& key, const std::str
+     char suffix[48];
+     snprintf(suffix, sizeof suffix, ".%zx.tmp", std::hash<std::thread::id>{}(std::this_thread::get_id()));
+     const std::string tmp = path + suffix;
+-    FILE* f = fopen(tmp.c_str(), "wb");
++    remove(tmp.c_str());
++    FILE* f = fopen(tmp.c_str(), "wbx");                /* always a new file, never a FIFO left there */
+     if (!f) return;
+     u32 hdr[kHeaderWords];
+     cache_header(hdr, key, msl.size());
+@@ -381,28 +428,43 @@ extern "C" int rsx_hlsl_to_msl(const char* hlsl, int stage,
+         return -1;
+     }
+ 
+-    /* One lock around the whole lookup and translation: glslang's process
+-     * state is not documented as thread-safe either. */
+     Cache& c = cache();
+-    std::lock_guard<std::mutex> guard(c.lock);
+     const std::string key = cache_key(hlsl, stage);
+-    auto it = c.map.find(key);
+-    if (it != c.map.end()) {
++    std::string msl;
++    auto in_memory = [&] {
++        std::lock_guard<std::mutex> guard(c.lock);
++        auto it = c.map.find(key);
++        if (it == c.map.end()) return false;
+         c.stats.memory_hits++;
+-    } else {
+-        std::string msl;
+-        const std::string& dir = cache_dir(c);
++        msl = it->second;
++        return true;
++    };
++    auto remember = [&](u32 RsxMslCacheStats::* counter) {
++        std::lock_guard<std::mutex> guard(c.lock);
++        c.stats.*counter += 1;
++        c.map.emplace(key, msl);
++    };
++    auto translating = [&](u32 on) {
++        std::lock_guard<std::mutex> guard(c.lock);
++        c.stats.translating = on;
++    };
++    if (!in_memory()) {
++        const std::string dir = cache_dir(c);
+         const std::string path = dir.empty() ? std::string() : cache_path(dir, key);
+         if (!dir.empty() && cache_load(path, key, msl)) {
+-            c.stats.disk_hits++;
++            remember(&RsxMslCacheStats::disk_hits);
+         } else {
+-            if (!translate(hlsl, stage, msl, log, log_size)) return -1;
+-            c.stats.translations++;
+-            if (!dir.empty()) cache_store(path, key, msl);
++            std::lock_guard<std::mutex> one(c.translating);
++            if (!in_memory()) {        /* the translation waited for may have been this one */
++                translating(1);
++                const bool ok = translate(hlsl, stage, msl, log, log_size);
++                translating(0);
++                if (!ok) return -1;
++                remember(&RsxMslCacheStats::translations);
++                if (!dir.empty()) cache_store(path, key, msl);
++            }
+         }
+-        it = c.map.emplace(key, std::move(msl)).first;
+     }
+-    const std::string& msl = it->second;
+     if (msl.size() + 1 > out_size) {
+         put_log(log, log_size, "MSL output buffer too small", nullptr);
+         return -1;
+@@ -427,8 +489,53 @@ extern "C" void rsx_hlsl_to_msl_cache_reset(void)
      c.stats = {};
  }
  
-+extern "C" char* rsx_hlsl_to_msl_cache_file(const char* path)
++static char* copy_text(const char* text)
 +{
-+    FILE* f = path ? fopen(path, "rb") : nullptr;
++    const size_t bytes = strlen(text) + 1;
++    char* out = (char*)malloc(bytes);
++    if (out) memcpy(out, text, bytes);
++    return out;
++}
++
++extern "C" char* rsx_hlsl_to_msl_cache_file(const char* path, char** fragment_hlsl)
++{
++    if (fragment_hlsl) *fragment_hlsl = nullptr;
++    FILE* f = path ? cache_open(path) : nullptr;
 +    if (!f) return nullptr;
 +    u32 hdr[kHeaderWords], want[kHeaderWords];
 +    cache_header(want, std::string(), 0);
@@ -30840,32 +31183,54 @@ index 9a05f999..2b50a225 100644
 +    /* Only what a request under the current switches (cache_key) is served. */
 +    const std::string now = cache_key("", RSX_SHADER_STAGE_VERTEX);
 +    ok = ok && (key[0] == '0' + RSX_SHADER_STAGE_VERTEX || key[0] == '0' + RSX_SHADER_STAGE_FRAGMENT) &&
-+         key.compare(1, 2, now, 1, 2) == 0 && msl.find('\0') == std::string::npos;
++         key.compare(1, 2, now, 1, 2) == 0 && key.find('\0') == std::string::npos &&
++         msl.find('\0') == std::string::npos;
 +    if (!ok) return nullptr;
-+    char* out = (char*)malloc(msl.size() + 1);
-+    if (out) memcpy(out, msl.c_str(), msl.size() + 1);
-+    return out;
++    if (fragment_hlsl && key[0] == '0' + RSX_SHADER_STAGE_FRAGMENT) *fragment_hlsl = copy_text(key.c_str() + 3);
++    return copy_text(msl.c_str());
 +}
 +
  #else /* !PS3RECOMP_HAVE_MSL_TRANSLATION */
  
-+extern "C" char* rsx_hlsl_to_msl_cache_file(const char* path) { (void)path; return NULL; }
++extern "C" char* rsx_hlsl_to_msl_cache_file(const char* path, char** fragment_hlsl)
++{
++    (void)path;
++    if (fragment_hlsl) *fragment_hlsl = NULL;
++    return NULL;
++}
 +
  extern "C" int rsx_hlsl_to_msl_available(void) { return 0; }
  
  extern "C" void rsx_hlsl_to_msl_cache_stats(RsxMslCacheStats* out)
 diff --git a/libs/video/rsx_shader_msl.h b/libs/video/rsx_shader_msl.h
-index 67bd0f65..61cf6f8c 100644
+index 67bd0f65..2641ad91 100644
 --- a/libs/video/rsx_shader_msl.h
 +++ b/libs/video/rsx_shader_msl.h
-@@ -70,6 +70,11 @@ void rsx_hlsl_to_msl_cache_stats(RsxMslCacheStats* out);
+@@ -57,10 +57,13 @@ int rsx_hlsl_to_msl(const char* hlsl, int stage,
+ 
+ /* The translation cache (rsx_shader_msl.cpp). A request is answered from
+  * memory, else from PS3RECOMP_MSL_CACHE's directory, else by glslang and
+- * spirv-cross. Deleting the directory is always safe. */
++ * spirv-cross. Deleting the directory is always safe. Callable from any
++ * thread: translations run one at a time, and a request memory or disk can
++ * answer does not wait for one. */
+ typedef struct RsxMslCacheStats {
+     u32 memory_hits;
+     u32 disk_hits;
++    u32 translating;    /* 1 while a translation runs */
+     u32 translations;   /* glslang + spirv-cross runs that succeeded */
+ } RsxMslCacheStats;
+ 
+@@ -70,6 +73,13 @@ void rsx_hlsl_to_msl_cache_stats(RsxMslCacheStats* out);
   * PS3RECOMP_MSL_CACHE again on the next request. Disk files stay. */
  void rsx_hlsl_to_msl_cache_reset(void);
  
 +/* The MSL a PS3RECOMP_MSL_CACHE file holds, malloc'd (caller frees), or NULL
 + * when it is missing, damaged, or not what this translator under the current
-+ * switches would serve. For boot pre-warm, which has no HLSL to ask with. */
-+char* rsx_hlsl_to_msl_cache_file(const char* path);
++ * switches would serve. For boot pre-warm, which has no HLSL to ask with.
++ * fragment_hlsl (may be NULL) gets the HLSL the same read found, malloc'd, or
++ * NULL for a vertex program or a file that is not served. */
++char* rsx_hlsl_to_msl_cache_file(const char* path, char** fragment_hlsl);
 +
  #ifdef __cplusplus
  }
@@ -36308,10 +36673,10 @@ index 00000000..9ca22486
 +} }
 diff --git a/libs/video/tests/test_metal_msl_prewarm.m b/libs/video/tests/test_metal_msl_prewarm.m
 new file mode 100644
-index 00000000..4a60aee1
+index 00000000..1f015064
 --- /dev/null
 +++ b/libs/video/tests/test_metal_msl_prewarm.m
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,478 @@
 +/* The boot pre-warm's scan of the MSL cache directory (#96): the current
 + * translator's file is compiled, a legacy <key hash>.msl the translator wrote is
 + * deleted, everything else is left alone, and each is counted as what it is. */
@@ -36319,11 +36684,308 @@ index 00000000..4a60aee1
 +#include <assert.h>
 +#include <sys/stat.h>
 +
++/* rsx_metal_backend_init() links these; no case here draws. */
++u8* vm_base;
++u32 cellGcmResolveOffset(u32 offset) { return offset; }
++u32 cellGcmResolveLocated(int local, u32 offset) { (void)local; return offset; }
++int cellGcmOffsetIsDisplay(u32 offset) { (void)offset; return 0; }
++float cellAvconfExt_display_gamma(void) { return 1.0f; }
++void rsx_set_backend(rsx_backend* backend) { (void)backend; }
++void rsx_draw_engine_set_backend(const rsx_draw_backend* backend) { (void)backend; }
++void rsx_draw_engine_set_default(int on) { (void)on; }
++int rsx_draw_engine_enabled(void) { return 0; }
++int rsx_draw_engine_init(u32 width, u32 height) { (void)width; (void)height; return -1; }
++
 +static NSString* s_cache;
 +
 +static NSString* in_cache(NSString* name) { return [s_cache stringByAppendingPathComponent:name]; }
 +static BOOL exists(NSString* name) { return [[NSFileManager defaultManager] fileExistsAtPath:in_cache(name)]; }
 +static void put(NSString* name, NSData* data) { assert([data writeToFile:in_cache(name) atomically:NO]); }
++
++#if !TARGET_OS_IPHONE
++/* A device that compiles nothing until release_libraries. */
++typedef void (^LibraryDone)(id<MTLLibrary>, NSError*);
++static NSMutableArray<void (^)(BOOL)>* s_held;
++@interface HoldCompiler : NSObject
++@end
++@implementation HoldCompiler
++- (void)newLibraryWithSource:(NSString*)source options:(MTLCompileOptions*)options completionHandler:(LibraryDone)done
++{
++    @synchronized (s_held) {
++        [s_held addObject:^(BOOL works) {
++            id<MTLLibrary> lib = works ? [s_dev newLibraryWithSource:source options:options error:nil] : nil;
++            assert(!works || lib);
++            done(lib, nil);
++        }];
++    }
++}
++@end
++static void hold_libraries(void) { s_held = [NSMutableArray new]; s_session->device = (id<MTLDevice>)[HoldCompiler new]; }
++static void release_libraries(BOOL work) { for (void (^finish)(BOOL) in s_held) finish(work); [s_held removeAllObjects]; }
++
++/* Every compile on the calling thread is counted and fails while this is on. */
++static unsigned s_sync_compiles;
++NS_RETURNS_RETAINED static id refuse_compile(id self, SEL op, NSString* source, MTLCompileOptions* options, NSError** error)
++{
++    (void)self; (void)op; (void)source; (void)options; (void)error;
++    s_sync_compiles++;
++    return nil;
++}
++static void refuse_sync_compiles(BOOL on)
++{
++    static IMP real;
++    Method m = class_getInstanceMethod(object_getClass(s_dev), @selector(newLibraryWithSource:options:error:));
++    assert(m);
++    if (on) { s_sync_compiles = 0; real = method_setImplementation(m, (IMP)refuse_compile); }
++    else method_setImplementation(m, real);
++}
++static void drain(dispatch_queue_t q) { dispatch_sync(q, ^{}); }
++static float applied_bias(void) { return atomic_load(&s_eng_lod_bias); }
++
++/* MetalFX's create call, held until the test lets it finish. */
++static dispatch_semaphore_t s_create;
++static atomic_uint s_creates;
++static id s_created;                                             /* what it returns */
++NS_RETURNS_RETAINED static id held_create(id self, SEL op, id device)
++{
++    (void)self; (void)op; (void)device;
++    atomic_fetch_add(&s_creates, 1);
++    dispatch_semaphore_wait(s_create, DISPATCH_TIME_FOREVER);
++    return s_created;
++}
++static void finish_create(RsxSession* s, id made)
++{
++    s_created = made;
++    dispatch_semaphore_signal(s_create);
++    drain(s->scaler_queue);
++}
++static void wait_creates(unsigned n) { while (atomic_load(&s_creates) < n) usleep(1000); assert(atomic_load(&s_creates) == n); }
++static RsxTemporalKey scaler_key(NSUInteger w) { return (RsxTemporalKey){ w, 640, w * 2, 1280, MTLPixelFormatRGBA8Unorm }; }
++
++static BOOL jitters(void)
++{
++    float c[(ENG_TEMPORAL_POSOFFSET + 1) * 4] = {0};
++    eng_jitter_vs_constants((u8*)c, sizeof c);
++    for (unsigned i = 0; i < sizeof c / sizeof *c; i++) if (c[i] != 0.0f) return YES;
++    return NO;
++}
++
++/* #621, #623: the draw thread asks for a scaler and never waits for it. A wait
++ * here would hang until the alarm, as nothing lets the creation finish. */
++static void test_scaler(void)
++{
++    const RsxMetalCaps caps = rsx_macos_probe_caps(s_dev);       /* loads MetalFX, as the backend does */
++    Class cls = NSClassFromString(@"MTLFXTemporalScalerDescriptor");
++    if (!caps.metalfx_temporal || !cls) { puts("NOT TESTED: this Mac does not support MetalFX Temporal"); return; }
++    Method create = class_getInstanceMethod(cls, @selector(newTemporalScalerWithDevice:));
++    assert(create);
++    const IMP real = method_setImplementation(create, (IMP)held_create);
++    s_create = dispatch_semaphore_create(0);
++
++    MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
++                                                                                 width:64 height:64 mipmapped:NO];
++    s_eng_obj[0] = [s_dev newTextureWithDescriptor:d];
++    s_eng_obj_count = 1;
++    s_eng_pending.depth = 1;
++    s_eng_pending.temporal_scene = 1;
++
++    /* Delayed: no scaler and no jitter until it is there and a frame has ended. */
++    session_open();
++    id first = [NSObject new], second = [NSObject new];
++    for (int i = 0; i < 3; i++) { assert(!eng_temporal_scaler(scaler_key(360))); eng_temporal_end_frame(nil); }
++    wait_creates(1);
++    assert(!s_temporal_scaler && !jitters());
++    finish_create(s_session, first);
++    assert(eng_temporal_scaler(scaler_key(360)) == first);
++    assert(!s_temporal_scaler && !jitters());                    /* the frame in progress keeps its state */
++    eng_temporal_end_frame(nil);
++    assert(s_temporal_scaler == first && jitters());
++
++    /* Other sizes: the old scaler goes, and one creation starts. */
++    for (int i = 0; i < 3; i++) { assert(!eng_temporal_scaler(scaler_key(400))); eng_temporal_end_frame(nil); }
++    wait_creates(2);
++    assert(!s_temporal_scaler && !jitters());
++    /* Sizes that change again meanwhile: the late one is dropped. */
++    assert(!eng_temporal_scaler(scaler_key(440)));
++    s_created = first;
++    dispatch_semaphore_signal(s_create);
++    wait_creates(3);
++    assert(!eng_temporal_scaler(scaler_key(440)));
++    finish_create(s_session, second);
++    assert(eng_temporal_scaler(scaler_key(440)) == second);
++
++    /* Refused: asked for once. */
++    assert(!eng_temporal_scaler(scaler_key(480)));
++    finish_create(s_session, nil);
++    for (int i = 0; i < 3; i++) { assert(!eng_temporal_scaler(scaler_key(480))); eng_temporal_end_frame(nil); }
++    drain(s_session->scaler_queue);
++    wait_creates(4);
++    assert(!s_temporal_scaler);
++
++    /* Refused while asked for again, with another size in between: still once. */
++    assert(!eng_temporal_scaler(scaler_key(600)));
++    wait_creates(5);
++    assert(!eng_temporal_scaler(scaler_key(640)) && !eng_temporal_scaler(scaler_key(600)));
++    dispatch_semaphore_signal(s_create);                         /* for a second creation, were there one */
++    finish_create(s_session, nil);
++    wait_creates(5);
++    dispatch_semaphore_wait(s_create, DISPATCH_TIME_FOREVER);
++
++    /* Finished after its session: changes neither that one nor the next. */
++    assert(!eng_temporal_scaler(scaler_key(520)));
++    wait_creates(6);
++    RsxSession* old = s_session;
++    session_close();                                             /* does not wait for it */
++    assert(!eng_temporal_scaler(scaler_key(560)));               /* closed: starts nothing */
++    session_open();
++    finish_create(old, first);
++    assert(!old->scaler && !s_session->scaler);
++    wait_creates(6);
++
++    /* A closed session goes, with its device and queues, when its work is done. */
++    __weak RsxSession* gone;
++    @autoreleasepool {
++        assert(!eng_temporal_scaler(scaler_key(560)));
++        wait_creates(7);
++        gone = s_session;
++        session_close();
++        assert(gone);
++        finish_create(gone, first);
++    }
++    while (gone) usleep(1000);                                   /* the alarm ends a leak */
++
++    method_setImplementation(create, real);
++    s_eng_obj[0] = nil;
++    s_eng_obj_count = 0;
++    s_eng_pending.depth = s_eng_pending.temporal_scene = 0;
++    session_open();
++    assert(!eng_temporal_scaler(scaler_key(360)));
++    drain(s_session->scaler_queue);
++    assert([eng_temporal_scaler(scaler_key(360)) conformsToProtocol:@protocol(MTLFXTemporalScaler)]);
++    puts("MetalFX Temporal: delayed, mismatching, refused, late and real creation ok");
++}
++
++/* #622, #623: a bias applies when its libraries are compiled; the latest wins. */
++static void test_bias_changes(void)
++{
++    atomic_store(&s_eng_lod_bias, 0.0f);
++    session_open();
++    hold_libraries();
++    set_mip_bias(-0.5f);
++    set_mip_bias(-1.0f);
++    set_mip_bias(-0.25f);
++    drain(s_session->bias_queue);
++    assert(s_held.count > 0 && applied_bias() == 0.0f);
++    release_libraries(YES);
++    while (applied_bias() == 0.0f) usleep(1000);
++    drain(s_session->bias_queue);
++    assert(applied_bias() == -0.25f);
++
++    /* Off applies at once, and the change it overtook does not come back. */
++    session_open();
++    hold_libraries();
++    set_mip_bias(-1.0f);
++    drain(s_session->bias_queue);
++    assert(s_held.count > 0);
++    set_mip_bias(0.0f);
++    assert(applied_bias() == 0.0f);
++    release_libraries(YES);
++    drain(s_session->bias_queue);
++    drain(s_session->bias_queue);
++    assert(applied_bias() == 0.0f);
++
++    /* Libraries that finish after their session touch nothing in the next one. */
++    session_open();
++    hold_libraries();
++    set_mip_bias(-1.0f);
++    drain(s_session->bias_queue);
++    assert(s_held.count > 0);
++    RsxSession* old = s_session;
++    NSArray<NSString*>* keys = old->libraries.allKeys;
++    session_open();
++    for (NSString* key in keys) s_session->libraries[key] = @"new session";
++    release_libraries(YES);
++    drain(old->bias_queue);
++    drain(old->bias_queue);
++    assert(applied_bias() == 0.0f && !old->libraries);
++    for (NSString* key in keys) assert([s_session->libraries[key] isEqual:@"new session"]);
++    puts("bias changes: compiled first, latest wins, late session ignored");
++}
++
++/* Variants that Metal refused: the bias applies as set, and a draw that wants
++ * one gets nil, its normal pipeline, without a compile on its own thread. */
++static void test_refused_variants(const char* const programs[2])
++{
++    atomic_store(&s_eng_lod_bias, 0.0f);
++    session_open();
++    hold_libraries();
++    set_mip_bias(-0.75f);
++    drain(s_session->bias_queue);
++    assert(s_held.count == 2 && applied_bias() == 0.0f);
++    release_libraries(NO);
++    while (applied_bias() == 0.0f) usleep(1000);
++    assert(applied_bias() == -0.75f);
++    s_eng_func_count = 0;                                        /* forget what earlier draws made */
++    refuse_sync_compiles(YES);
++    for (int i = 0; i < 2; i++) {
++        u32 implicit, descriptor;
++        char* variant = rsx_fp_mip_bias_variant(programs[i], 0, &implicit, &descriptor);
++        assert(variant && !eng_function(variant, RSX_SHADER_STAGE_FRAGMENT, "fp_mip_bias"));
++        free(variant);
++    }
++    assert(s_sync_compiles == 0);
++    refuse_sync_compiles(NO);
++    /* Any other program has no fallback, so its draw still tries. */
++    assert(queue_guest_library(s_session, @"void other() {}", nil));
++    release_libraries(NO);
++    assert(!prebuilt_guest_library(@"void other() {}"));
++    s_eng_func_count = 0;
++    atomic_store(&s_eng_lod_bias, 0.0f);
++    puts("refused variants: bias applied, no compile at the draw");
++}
++
++/* A start that fails after its session opened leaves none behind. */
++static void test_failed_init(void)
++{
++    setenv("PS3RECOMP_METAL_HEADLESS", "1", 1);
++    setenv("PS3RECOMP_METAL_RES_SCALE", "1", 1);
++    refuse_sync_compiles(YES);
++    assert(rsx_metal_backend_init(64, 64, "test_metal_msl_prewarm") == -1);
++    assert(s_sync_compiles == 1);                                /* the built-in shader, after session_open */
++    refuse_sync_compiles(NO);
++    assert(!s_session);
++}
++
++/* #625: an MSAA twin in the cache gives the HUD mask the draw path took from the
++ * program it was made from, whichever unit the twin taps. */
++static void test_twin_hud_mask(void)
++{
++    static const char head[] =
++        "Texture2D    rsx_tex[16] : register(t0);\n"
++        "SamplerState rsx_samp[16] : register(s0);\n"
++        "struct PSInput { float4 position : SV_Position; float4 tc0 : TEXCOORD0; };\n"
++        "float4 main(PSInput input) : SV_Target0 {\n";
++    static const char ramp[] = "float4 _v = (float4)((float4)((x) <  (fp_constants[1]))); if (x) discard;\n";
++    const MTLTextureSwizzleChannels rgba = { MTLTextureSwizzleRed, MTLTextureSwizzleGreen,
++                                             MTLTextureSwizzleBlue, MTLTextureSwizzleAlpha };
++    unsigned hud = 0;
++    for (int units = 2; units <= 4; units++) for (int discards = 0; discards < 2; discards++) {
++        NSMutableString* program = [NSMutableString stringWithFormat:@"%s%sreturn 0", head, discards ? ramp : ""];
++        for (int i = 0; i < units; i++)
++            [program appendFormat:@" +\n(rsx_tex[%d].Sample(rsx_samp[%d], ((input.tc0).xyzw).xy))", i, i];
++        [program appendString:@"; }\n"];
++        const u32 drawn = rsx_hlsl_hud_ramp_units(program.UTF8String);
++        hud += drawn != 0;
++        assert(cached_hud_ramp_units(program.UTF8String) == drawn);
++        for (u32 tap = 0; tap < (u32)units; tap++) {
++            char* twin = eng_ms_tap_hlsl(program.UTF8String, tap, rgba);
++            assert(twin && cached_hud_ramp_units(twin) == drawn);
++            free(twin);
++        }
++    }
++    assert(hud > 0);                                             /* both kinds were compared */
++}
++#endif
 +
 +int main(void)
 +{ @autoreleasepool {
@@ -36407,8 +37069,13 @@ index 00000000..4a60aee1
 +    put(locked, good);
 +    assert(chflags(in_cache(locked).fileSystemRepresentation, UF_IMMUTABLE) == 0);
 +
-+    const unsigned skipped = 1 + (unsigned)unknown.count + (unsigned)unverified.count + 3;
++    /* Under a name this build reads: skipped, here and by every bias change below. */
++    NSString* currentFifo = [@"00000000000000c1" stringByAppendingString:suffix];
++    assert(mkfifo(in_cache(currentFifo).fileSystemRepresentation, 0600) == 0);
++
++    const unsigned skipped = 1 + (unsigned)unknown.count + (unsigned)unverified.count + 4;
 +    alarm(60);                                                   /* opening a FIFO would hang */
++    session_open();
 +    PrebuildCounts n = prebuild_guest_libraries();
 +    assert(n.queued == 1 && n.legacy_purged == legacy.count && n.legacy_kept == 1);
 +    assert(n.other_translator == 2 && n.damaged == skipped);
@@ -36417,20 +37084,71 @@ index 00000000..4a60aee1
 +        assert([[NSData dataWithContentsOfFile:in_cache(name)] isEqual:unverified[name]]);
 +    assert(lstat(in_cache(link).fileSystemRepresentation, &st) == 0 && S_ISLNK(st.st_mode));
 +    assert([[NSData dataWithContentsOfFile:in_cache(link)] isEqual:good]);
-+    assert(exists(folder) && exists(fifo) && exists(otherFifo) && exists(locked) && exists(current) && exists(other) && exists(damaged));
++    assert(exists(folder) && exists(fifo) && exists(otherFifo) && exists(currentFifo) && exists(locked) && exists(current) && exists(other) && exists(damaged));
 +    assert(exists(@"0123456789abcdef.txt"));
 +    for (NSString* name in unknown) assert(exists(name));
 +
 +    /* The queued library is the one the draw asks for. */
 +    assert(prebuilt_guest_library([NSString stringWithUTF8String:s_msl]));
 +
++    session_open();
 +    n = prebuild_guest_libraries();
 +    assert(n.queued == 1 && n.legacy_purged == 0 && n.legacy_kept == 1);
 +    assert(prebuilt_guest_library([NSString stringWithUTF8String:s_msl]));
 +
 +    /* A miss logs its size and origin (read by eye; the log is stderr). */
-+    s_prebuilt = nil;
++    session_close();
++    assert(!prebuilt_guest_library([NSString stringWithUTF8String:s_msl]));
 +    assert(compile_guest_function(s_msl, kMslDisk, "test program"));
++
++#if !TARGET_OS_IPHONE
++    /* #567: with a bias set, the variant a biased draw asks for is ready before
++     * that draw, with and without the position scale; without one, it is not compiled. */
++    static const char* const programs[] = {
++        "Texture2D rsx_tex[16] : register(t0); SamplerState rsx_samp[16] : register(s0);\n"
++        "struct PSInput { float4 position : SV_Position; float4 tc0 : TEXCOORD0; };\n"
++        "float4 main(PSInput input) : SV_Target0 { return rsx_tex[1].Sample(rsx_samp[1], input.tc0.xy); }\n",
++        "Texture2D rsx_tex[16] : register(t0); SamplerState rsx_samp[16] : register(s0);\n"
++        "struct PSInput { float4 position : SV_Position; float4 tc0 : TEXCOORD0; };\n"
++        "float4 main(PSInput input) : SV_Target0 { return rsx_tex[2].Sample(rsx_samp[2], input.position.xy); }\n" };
++    for (int i = 0; i < 2; i++) assert(eng_function(programs[i], RSX_SHADER_STAGE_FRAGMENT, "fp"));
++    session_open();
++    n = prebuild_guest_libraries();
++    assert(n.queued == 3 && n.unbiased == 0);
++    s_lod_bias_descriptor = 1;
++    assert(prebuild_mip_bias_variants(s_session, s_session->bias_request) == 0);                   /* the sampler carries the bias */
++    s_lod_bias_descriptor = 0;
++    assert(prebuild_mip_bias_variants(s_session, s_session->bias_request) == 2);
++    assert(prebuild_mip_bias_variants(s_session, s_session->bias_request) == 0);
++    for (int i = 0; i < 2; i++) {
++        RsxMslCacheStats before, after;
++        u32 implicit, descriptor;
++        char* variant = rsx_fp_mip_bias_variant(programs[i], 0, &implicit, &descriptor);
++        assert(variant);
++        rsx_hlsl_to_msl_cache_stats(&before);
++        assert(eng_function(variant, RSX_SHADER_STAGE_FRAGMENT, "fp_mip_bias"));
++        rsx_hlsl_to_msl_cache_stats(&after);
++        assert(after.translations == before.translations);
++        assert(prebuilt_guest_library([NSString stringWithUTF8String:s_msl]));
++        free(variant);
++    }
++    session_open();
++    n = prebuild_guest_libraries();
++    assert(n.queued == 3 && n.unbiased == 2);
++    /* A bias set later queues those two from the cache (#625). */
++    assert(prebuild_mip_bias_variants(s_session, s_session->bias_request) == 2);
++    atomic_store(&s_eng_lod_bias, -0.5f);
++    session_open();
++    n = prebuild_guest_libraries();
++    assert(n.queued == 5 && n.unbiased == 0);
++
++    test_twin_hud_mask();
++    test_bias_changes();
++    test_refused_variants(programs);
++    alarm(120);                                                  /* a cold real creation takes 16 s */
++    test_scaler();
++    test_failed_init();
++#endif
 +
 +    assert(chflags(in_cache(locked).fileSystemRepresentation, 0) == 0);
 +    assert([[NSFileManager defaultManager] removeItemAtPath:s_cache error:nil]);
@@ -41343,13 +42061,132 @@ index 00000000..06f0ec52
 +    return g_failures ? 1 : 0;
 +}
 diff --git a/libs/video/tests/test_shader_msl.c b/libs/video/tests/test_shader_msl.c
-index ce9d4420..62ff3d80 100644
+index ce9d4420..b2dd2b7b 100644
 --- a/libs/video/tests/test_shader_msl.c
 +++ b/libs/video/tests/test_shader_msl.c
-@@ -213,6 +213,75 @@ static void test_cache(void)
+@@ -42,6 +42,10 @@
+ #include <string.h>
+ #ifndef _WIN32
+ #include <dirent.h>
++#include <pthread.h>
++#include <sys/stat.h>
++#include <stdatomic.h>
++#include <time.h>
+ #include <unistd.h>
+ #endif
+ 
+@@ -125,6 +129,8 @@ static void check_true(const char* what, int ok)
+     if (ok) g_pass++; else g_fail++;
+ }
+ 
++static char g_msl2[65536];
++
+ static RsxMslCacheStats cache_stats(void)
+ {
+     RsxMslCacheStats s;
+@@ -133,6 +139,67 @@ static RsxMslCacheStats cache_stats(void)
+ }
+ 
+ #ifndef _WIN32
++/* #624: a request the memory cache answers does not wait for a translation on
++ * another thread. */
++static double now_ms(void)
++{
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
++}
++
++static atomic_int g_translating;   /* 1 running, 2 finished */
++static double g_translate_ms;
++
++static void* translate_long_program(void* hlsl)
++{
++    static char msl[1 << 20];
++    char log[256];
++    atomic_store(&g_translating, 1);
++    const double t0 = now_ms();
++    const int rc = rsx_hlsl_to_msl(hlsl, RSX_SHADER_STAGE_FRAGMENT, msl, sizeof msl, log, sizeof log);
++    g_translate_ms = now_ms() - t0;
++    atomic_store(&g_translating, 2);
++    return rc == 0 ? hlsl : NULL;
++}
++
++static void check_hit_during_translation(const char* cached)
++{
++    enum { kLines = 3000, kBytes = kLines * 48 + 256 };
++    char* hlsl = malloc(kBytes);
++    size_t n = (size_t)snprintf(hlsl, kBytes, "float4 main(float4 c : COLOR0) : SV_Target0 {\nfloat4 r = c;\n");
++    for (int i = 0; i < kLines; i++)
++        n += (size_t)snprintf(hlsl + n, kBytes - n, "r = r.yzwx * c + %d.5;\n", i);
++    snprintf(hlsl + n, kBytes - n, "return r; }\n");
++
++    int ok = rsx_hlsl_to_msl(cached, RSX_SHADER_STAGE_FRAGMENT, g_msl, sizeof g_msl, g_log, sizeof g_log) == 0;
++    pthread_t thread;
++    void* translated = NULL;
++    double longest = 0;
++    unsigned overlapped = 0;
++    atomic_store(&g_translating, 0);
++    ok = ok && pthread_create(&thread, NULL, translate_long_program, hlsl) == 0;
++    if (ok) {
++        while (atomic_load(&g_translating) != 2) {
++            const RsxMslCacheStats before = cache_stats();
++            const double t0 = now_ms();
++            ok = ok && rsx_hlsl_to_msl(cached, RSX_SHADER_STAGE_FRAGMENT, g_msl2, sizeof g_msl2, g_log, sizeof g_log) == 0;
++            const double waited = now_ms() - t0;
++            if (waited > longest) longest = waited;
++            const RsxMslCacheStats after = cache_stats();
++            /* The same translation ran before and after the hit, so it ran throughout. */
++            overlapped += before.translating && after.translating && after.translations == before.translations &&
++                          after.memory_hits == before.memory_hits + 1;
++        }
++        pthread_join(thread, &translated);
++    }
++    printf("memory hit during a %.1f ms translation: %u overlapped it, longest %.3f ms\n",
++           g_translate_ms, overlapped, longest);
++    check_true("cache: a memory hit does not wait for a translation",
++               ok && translated && strcmp(g_msl, g_msl2) == 0 && overlapped > 0 && !cache_stats().translating);
++    free(hlsl);
++}
++
+ /* The one .msl file in dir, or "" when there is not exactly one. */
+ static void only_msl_file(const char* dir, char* out, size_t size)
+ {
+@@ -153,7 +220,6 @@ static void only_msl_file(const char* dir, char* out, size_t size)
+ }
+ #endif
+ 
+-static char g_msl2[65536];
+ 
+ static void test_cache(void)
+ {
+@@ -194,6 +260,8 @@ static void test_cache(void)
+                cache_stats().translations == before);
+ 
+ #ifndef _WIN32
++    check_hit_during_translation(kPS);
++
+     char dir[] = "/tmp/ps3recomp_msl_cache_XXXXXX";
+     if (!mkdtemp(dir)) { check_true("cache: mkdtemp", 0); return; }
+     setenv("PS3RECOMP_MSL_CACHE", dir, 1);
+@@ -213,6 +281,93 @@ static void test_cache(void)
      check_true("cache: ... from the file, no translation", s.disk_hits == 1 && s.translations == 0);
      check_true("cache: ... with the same MSL", strcmp(g_msl, g_msl2) == 0);
  
++    /* A FIFO under the file's name is not waited for, and is replaced. */
++    if (path[0]) {
++        struct stat st;
++        unlink(path);
++        const int made = mkfifo(path, 0600) == 0;
++        rsx_hlsl_to_msl_cache_reset();
++        alarm(30);
++        const int rc = rsx_hlsl_to_msl(kPS, RSX_SHADER_STAGE_FRAGMENT, g_msl2, sizeof g_msl2, g_log, sizeof g_log);
++        alarm(0);
++        check_true("cache: a FIFO in place of the file is translated over",
++                   made && rc == 0 && cache_stats().translations == 1 && strcmp(g_msl, g_msl2) == 0 &&
++                   stat(path, &st) == 0 && S_ISREG(st.st_mode));
++    }
++
 +    /* #96: another translator build's file for the same text, under the old
 +     * key-only name (what binaries before this change write), is neither
 +     * served nor overwritten; ours goes next to it. */
@@ -41382,11 +42219,14 @@ index ce9d4420..62ff3d80 100644
 +     * text the request returns (the Metal backend keys libraries by it); any
 +     * damaged, stale or other-switch file is NULL, never wrong MSL. */
 +    if (path[0]) {
-+        char* text = rsx_hlsl_to_msl_cache_file(path);
++        char* hlsl = NULL;
++        char* text = rsx_hlsl_to_msl_cache_file(path, &hlsl);
 +        check_true("prewarm: file -> the request's exact MSL", text && strcmp(text, g_msl) == 0);
++        check_true("prewarm: ... and its HLSL", hlsl && strcmp(hlsl, kPS) == 0);
 +        free(text);
-+        check_true("prewarm: missing file", rsx_hlsl_to_msl_cache_file("/nonexistent/x.msl") == NULL &&
-+                                            rsx_hlsl_to_msl_cache_file(NULL) == NULL);
++        free(hlsl);
++        check_true("prewarm: missing file", rsx_hlsl_to_msl_cache_file("/nonexistent/x.msl", NULL) == NULL &&
++                                            rsx_hlsl_to_msl_cache_file(NULL, NULL) == NULL);
 +        FILE* f = fopen(path, "rb");
 +        static char bytes[65536];
 +        const size_t n = f ? fread(bytes, 1, sizeof bytes, f) : 0;
@@ -41401,6 +42241,7 @@ index ce9d4420..62ff3d80 100644
 +            { "prewarm: other math switch",      16 * 4 + 1, 'f' ^ 'p', 0 },
 +            { "prewarm: other invariant switch", 16 * 4 + 2, 'i' ^ 'n', 0 },
 +            { "prewarm: unknown stage",          16 * 4, 0x40, 0 },
++            { "prewarm: NUL in the HLSL",        16 * 4 + 3, 'f', 0 },   /* kPS starts with 'f' */
 +        };
 +        char bad_path[1100];
 +        snprintf(bad_path, sizeof bad_path, "%s/bad.msl", dir);
@@ -41412,8 +42253,8 @@ index ce9d4420..62ff3d80 100644
 +            copy[bad[i].at] ^= (char)bad[i].flip;
 +            FILE* w = fopen(bad_path, "wb");
 +            if (w) { fwrite(copy, 1, len, w); fclose(w); }
-+            text = rsx_hlsl_to_msl_cache_file(bad_path);
-+            check_true(bad[i].what, n > 16 * 4 && w && text == NULL);
++            text = rsx_hlsl_to_msl_cache_file(bad_path, &hlsl);
++            check_true(bad[i].what, n > 16 * 4 && w && text == NULL && hlsl == NULL);
 +            free(text);
 +        }
 +        unlink(bad_path);
@@ -41422,7 +42263,7 @@ index ce9d4420..62ff3d80 100644
      /* Damage the stored key: the file no longer matches the request. */
      if (path[0]) {
          FILE* f = fopen(path, "r+b");
-@@ -805,6 +874,62 @@ int main(int argc, char** argv)
+@@ -805,6 +960,62 @@ int main(int argc, char** argv)
              check("dbounds cube FP MSL", g_msl, "[[texture(15)]]");
      }
  
