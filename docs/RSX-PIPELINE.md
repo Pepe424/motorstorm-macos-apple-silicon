@@ -291,7 +291,8 @@ log the number, so a silent zero is caught.
 Issue #567: with a texture LOD bias set (MetalFX, or the View menu), a background queue
 also makes the mip-bias variant of every cached fragment program, and compiles the
 variants that are cached already. The bias, at boot or from the menu, applies only
-when those libraries are compiled, and only if it is still the latest one chosen.
+when Metal has compiled or refused each of them, and only if it is still the latest one
+chosen. A refused variant is logged, and its draws keep the game's own LOD.
 With no bias the variants are skipped.
 
 MetalFX Temporal's scaler is always created in the background, from boot: its create
