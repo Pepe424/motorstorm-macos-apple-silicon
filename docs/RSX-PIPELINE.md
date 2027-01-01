@@ -288,6 +288,15 @@ never matched the translator's `.msl` files, so every boot logged
 `pre-compiling 0`. Rule for any backend: count pre-warmed pipelines at boot and
 log the number, so a silent zero is caught.
 
+Issue #567: with a texture LOD bias set (MetalFX, or the View menu), a background queue
+also makes the mip-bias variant of every cached fragment program, so the first
+biased draw finds it. A live menu change applies the bias when that is done.
+With no bias the variants are skipped. MetalFX Temporal's scaler is created in the
+background at boot for the same reason: its create call compiles MetalFX's own
+pipelines, 12-16 s when the system's Metal cache lacks them. Not covered: a first
+run with an empty MSL cache still translates on demand, and pipeline state objects
+are made at the first draw.
+
 ### 3.10 HD texture packs: dump -> upscale -> load (#469)
 
 Everything stays on the Mac. Dumps and packs are game-derived data: keep them
