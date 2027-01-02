@@ -1,6 +1,6 @@
 #!/bin/sh
-# Metal GPU tests registered in the runtime CMake: point size (#81) and the
-# translated shadow comparison; under Metal API validation in assert mode,
+# Metal GPU tests registered in the runtime CMake: point size (#81), the fog
+# factor (#634) and the translated shadow comparison; under Metal API validation in assert mode,
 # the B5 particle shaders, 2x MSAA twins (#180), the twin tap (#36 B)
 # the boot pre-warm cache scan (#96), and texture dumps and BC7 packs (#469).
 # Needs glslang and spirv-cross, like test_shader_msl.
@@ -8,7 +8,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 b=build/test-shader-msl
-plain="test_metal_point_size test_shadow_compare_metal"
+plain="test_metal_point_size test_metal_fog test_shadow_compare_metal"
 validated="test_metal_particle test_metal_msaa_samples test_metal_plain_taps test_metal_ms_tap test_metal_msl_prewarm test_metal_hd_textures"
 mkdir -p "$b"
 { cmake -S vendor/ps3recomp -B "$b" -G Ninja -DPS3RECOMP_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Debug &&
